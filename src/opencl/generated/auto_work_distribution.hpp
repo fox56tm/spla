@@ -442,4 +442,71 @@ __kernel void wd_state_kernel(__global int* g_work_sum,
     }
 }
 
+__kernel void wd_consumer_smoke_kernel(__global const int* g_counts,
+                                       __global int*       g_stream_slots,
+                                       __global int*       g_stream_within,
+                                       __global int*       g_result,
+                                       const int           num_distribute) {
+    const uint lid = get_local_id(0);
+
+    __local int s_work_sum[LM_SIZE(WD_THREADS * WD_ELEMENTS_PER_THREAD_IN + 1u)];
+    __local int s_scan_sum[LM_SIZE(WD_SCAN_SUM_SIZE)];
+    __local int s_work_offsets[LM_SIZE(WD_THREADS * WD_MAX_ELEMENTS_PER_THREAD_OUT)];
+    __local int s_scan_max[LM_SIZE(WD_SCAN_MAX_SIZE)];
+
+    int counts[WD_ELEMENTS_PER_THREAD_IN];
+    for (uint i = 0; i < WD_ELEMENTS_PER_THREAD_IN; ++i) {
+#if WD_BLOCKIN == 0
+        counts[i] = g_counts[lid + i * WD_THREADS];
+#else
+        counts[i] = g_counts[lid * WD_ELEMENTS_PER_THREAD_IN + i];
+#endif
+    }
+
+    wd_initialize(s_work_sum, s_scan_sum, counts, lid);
+
+    const int available = wd_work_available(s_work_sum);
+
+    int work_element_out[WD_MAX_ELEMENTS_PER_THREAD_OUT];
+    int within_element_id[WD_MAX_ELEMENTS_PER_THREAD_OUT];
+#if WD_BLOCKOUT == 0
+    const int out_elements = wd_assign_striped(s_work_sum,
+                                               s_work_offsets,
+                                               s_scan_max,
+                                               work_element_out,
+                                               within_element_id,
+                                               num_distribute,
+                                               lid);
+#else
+    const int out_elements = wd_assign_blocked(s_work_sum,
+                                               s_work_offsets,
+                                               s_scan_max,
+                                               work_element_out,
+                                               within_element_id,
+                                               num_distribute,
+                                               lid);
+#endif
+    (void)out_elements;
+
+    const int limit = min(num_distribute, available);
+    for (uint j = 0; j < WD_MAX_ELEMENTS_PER_THREAD_OUT; ++j) {
+#if WD_BLOCKOUT == 0
+        const uint q = j * WD_THREADS + lid;
+#else
+        const uint q = lid * WD_MAX_ELEMENTS_PER_THREAD_OUT + j;
+#endif
+        if (q < (uint)limit) {
+            g_stream_slots[q]  = work_element_out[j];
+            g_stream_within[q] = within_element_id[j];
+        } else {
+            g_stream_slots[q]  = -1;
+            g_stream_within[q] = -1;
+        }
+    }
+
+    if (lid == 0) {
+        g_result[0] = wd_work_available(s_work_sum);
+    }
+}
+
 )";

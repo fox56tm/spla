@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -426,6 +427,92 @@ static StateRunResult run_state_case(const WorkDistributionConfig&  config,
         queue.enqueueReadBuffer(result_buffer, CL_TRUE, 0, sizeof(int), &run.available);
     }
     return run;
+}
+
+static std::vector<int> make_counts_for_layout(const WorkDistributionConfig& config,
+                                               const std::vector<int>&       logical_counts) {
+    const std::size_t count_slots = work_sum_slots(config) - 1u;
+    std::vector<int>  result(count_slots, 0);
+    const std::size_t copy_count = std::min(logical_counts.size(), count_slots);
+    for (std::size_t i = 0; i < copy_count; ++i) {
+        result[i] = logical_counts[i];
+    }
+    return result;
+}
+
+struct ConsumerRunResult {
+    spla::Status                     status;
+    std::vector<ReferenceAssignment> entries;
+    int                              remaining;
+};
+
+static ConsumerRunResult run_consumer_case(const WorkDistributionConfig& config,
+                                           const std::vector<int>&       logical_counts,
+                                           int                           num_distribute) {
+    auto* accelerator = spla::get_acc_cl();
+    auto* allocator   = accelerator->get_alloc_tmp();
+    auto& queue       = accelerator->get_queue_default();
+
+    const std::size_t count_slots  = work_sum_slots(config) - 1u;
+    const std::size_t stream_slots = work_offsets_slots(config);
+    std::vector<int>  host_counts  = make_counts_for_layout(config, logical_counts);
+
+    std::vector<int> host_slots(stream_slots, -1);
+    std::vector<int> host_within(stream_slots, -1);
+    int              host_remaining = -1;
+
+    WorkDistributionBuffers buffers = make_scan_buffers(allocator, config);
+
+    cl::Buffer counts_buffer(accelerator->get_context(),
+                             CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
+                             count_slots * sizeof(int),
+                             host_counts.data());
+    cl::Buffer slots_buffer(accelerator->get_context(),
+                            CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
+                            stream_slots * sizeof(int),
+                            host_slots.data());
+    cl::Buffer within_buffer(accelerator->get_context(),
+                             CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
+                             stream_slots * sizeof(int),
+                             host_within.data());
+    cl::Buffer result_buffer(accelerator->get_context(), CL_MEM_READ_WRITE, sizeof(int));
+
+    ConsumerRunResult run;
+    run.remaining = -1;
+    run.status    = run_consumer_smoke(queue,
+                                       config,
+                                       buffers,
+                                       counts_buffer,
+                                       slots_buffer,
+                                       within_buffer,
+                                       result_buffer,
+                                       num_distribute);
+    if (run.status == spla::Status::Ok) {
+        queue.enqueueReadBuffer(slots_buffer, CL_TRUE, 0, stream_slots * sizeof(int), host_slots.data());
+        queue.enqueueReadBuffer(within_buffer, CL_TRUE, 0, stream_slots * sizeof(int), host_within.data());
+        queue.enqueueReadBuffer(result_buffer, CL_TRUE, 0, sizeof(int), &host_remaining);
+        run.entries.resize(stream_slots);
+        for (std::size_t i = 0; i < stream_slots; ++i) {
+            run.entries[i] = ReferenceAssignment{host_slots[i], host_within[i]};
+        }
+        run.remaining = host_remaining;
+    }
+    return run;
+}
+
+static std::vector<ReferenceAssignment> compact_reference(const WorkDistributionConfig& config,
+                                                          const std::vector<int>&       logical_counts,
+                                                          int                           num_distribute) {
+    const std::vector<int> prefix = build_prefix(logical_counts);
+    const int              limit  = std::min<int>(num_distribute, prefix.back());
+
+    std::vector<ReferenceAssignment> result(work_offsets_slots(config), ReferenceAssignment{-1, -1});
+    for (int q = 0; q < limit; ++q) {
+        const int owner                     = owner_for(config, prefix, q);
+        const int within                    = prefix[static_cast<std::size_t>(owner) + 1u] - q - 1;
+        result[static_cast<std::size_t>(q)] = ReferenceAssignment{owner, within};
+    }
+    return result;
 }
 
 TEST(config, default_matches_galatic) {
@@ -1284,6 +1371,68 @@ TEST(state, explicit_barrier_contract) {
     EXPECT_EQ(run.available, 7);
     EXPECT_EQ(run.work_sum, std::vector<int>({0, 0, 0, 0, 2, 4, 6, 7, 7}));
     EXPECT_EQ(run_state_case(config, prefix, WORK_STATE_REMOVE, -1).status, spla::Status::InvalidArgument);
+}
+
+TEST(consumer, smoke_production_config) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(128u, 2u, 3u);
+    const std::vector<int>       above  = std::vector<int>(256u, 2);
+    const ConsumerRunResult      run    = run_consumer_case(config, above, 384);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    expect_assignments_equal(run.entries, compact_reference(config, above, 384));
+    EXPECT_EQ(run.remaining, 128);
+
+    std::vector<int> below(256u, 0);
+    for (std::size_t i = 0; i < below.size(); i += 3u) {
+        below[i] = 1;
+    }
+    const ConsumerRunResult partial = run_consumer_case(config, below, 384);
+    ASSERT_EQ(partial.status, spla::Status::Ok);
+    expect_assignments_equal(partial.entries, compact_reference(config, below, 384));
+    EXPECT_EQ(partial.remaining, 0);
+}
+
+TEST(consumer, smoke_layout_variants) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const std::vector<int> logical_counts = {2, 0, 3, 2, 2, 2, 1, 0};
+    ConsumerRunResult      baseline{spla::Status::InvalidArgument, {}, -1};
+    for (uint block_in = 0; block_in <= 1u; ++block_in) {
+        for (uint block_out = 0; block_out <= 1u; ++block_out) {
+            const WorkDistributionConfig config = make_config(4u, 2u, 3u, block_in, block_out);
+            const ConsumerRunResult      run    = run_consumer_case(config, logical_counts, 7);
+            ASSERT_EQ(run.status, spla::Status::Ok) << block_in << " " << block_out;
+            expect_assignments_equal(run.entries, compact_reference(config, logical_counts, 7));
+            EXPECT_EQ(run.remaining, 5) << block_in << " " << block_out;
+
+            if (baseline.status == spla::Status::Ok) {
+                expect_assignments_equal(run.entries, baseline.entries);
+                EXPECT_EQ(run.remaining, baseline.remaining);
+            } else {
+                baseline = run;
+            }
+        }
+    }
+}
+
+TEST(consumer, include_reuse) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const std::string source = source_work_distribution;
+    EXPECT_EQ(source.find("void wd_scan_sum("), source.rfind("void wd_scan_sum("));
+    EXPECT_EQ(source.find("void wd_scan_max("), source.rfind("void wd_scan_max("));
+
+    const WorkDistributionConfig config = make_config(4u, 2u, 3u);
+    const ConsumerRunResult      run    = run_consumer_case(config, {2, 0, 3, 2, 2, 2, 1, 0}, 12);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    EXPECT_EQ(run.remaining, 0);
 }
 
 SPLA_GTEST_MAIN_WITH_FINALIZE

@@ -459,6 +459,19 @@ The deprecated GALATIC function remains out of scope because the user explicitly
 - All kernel variants use one work-group per `WorkDistribution` instance, as GALATIC's class is block-collective; multi-block distribution is outside this subtask.
 - The last commit of the S4 increment carries `Closes #252` as a standalone line only if every planned subtask in this task is complete and the full gate passes.
 
+### S4h implementation decisions
+
+The consumer kernel is a test-only integration seam in `work_distribution.cl`; it reuses `wd_initialize`, `wd_assign_striped`/`wd_assign_blocked` and `wd_work_available` without duplicating scan code or adding row-routing logic. The host counts array is indexed by work index for both `BLOCKIN` values; `wd_initialize` performs the striped-to-blocked transpose internally when `WD_BLOCKIN == 0`. This is why `make_counts_for_layout` copies logical counts directly for both layouts.
+
+Both output layouts write the compacted `(slot, within)` stream in work-index order `q`: striped uses `q = j*T + lid`, blocked uses `q = M*lid + j`. Entries beyond `min(num_distribute, available)` are explicitly `-1/-1` so each variant returns the same logical stream. The consumer wrapper validates counts, stream and result buffer sizes; it does not allocate kernel scratch because all WorkDistribution state remains local to the single work-group.
+
+### S4h verification
+
+- Targeted build: `python3 ./build.py --build-dir=build --build-type=Release --nt=4 --tests=YES --target=test_opencl_work_distribution` — passed.
+- Targeted tests: `./build/tests/test_opencl_work_distribution --gtest_filter='config.*:reference.*:scan_sum.*:initialize.*:max_scan.*:assign_striped.*:assign_blocked.*:state.*:consumer.*'` — 49 tests passed, 0 skipped.
+- Style: `clang-format --dry-run -Werror src/opencl/cl_work_distribution.hpp tests/test_opencl_work_distribution.cpp` — passed.
+- Full quality gate: build, all unit tests (0 failures, 0 skipped), clang-format v21 over `include/`, `src/`, `tests/`, `examples/`, Doxygen, pdoc and `git diff --check` — passed.
+
 ## Design Notes (discovered during implementation)
 
 ### Authoritative user guidance

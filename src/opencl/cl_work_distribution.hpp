@@ -329,6 +329,46 @@ namespace spla {
             return Status::Ok;
         }
 
+        static inline Status run_consumer_smoke(cl::CommandQueue&              queue,
+                                                const WorkDistributionConfig&  config,
+                                                const WorkDistributionBuffers& buffers,
+                                                cl::Buffer&                    counts,
+                                                cl::Buffer&                    stream_slots,
+                                                cl::Buffer&                    stream_within,
+                                                cl::Buffer&                    result,
+                                                int                            num_distribute) {
+            if (get_acc_cl() == nullptr) {
+                return Status::NoAcceleration;
+            }
+            if (num_distribute < 0 || validate_config(config) != Status::Ok ||
+                validate_buffers(config, buffers) != Status::Ok) {
+                return Status::InvalidArgument;
+            }
+
+            const std::size_t counts_bytes = (work_sum_slots(config) - 1u) * sizeof(int);
+            const std::size_t stream_bytes = work_offsets_slots(config) * sizeof(int);
+            if (counts.get() == nullptr || stream_slots.get() == nullptr || stream_within.get() == nullptr ||
+                result.get() == nullptr || counts.getInfo<CL_MEM_SIZE>() < counts_bytes ||
+                stream_slots.getInfo<CL_MEM_SIZE>() < stream_bytes ||
+                stream_within.getInfo<CL_MEM_SIZE>() < stream_bytes || result.getInfo<CL_MEM_SIZE>() < sizeof(int)) {
+                return Status::InvalidArgument;
+            }
+
+            auto builder = make_work_distribution_program(config);
+            auto kernel  = builder.make_kernel("wd_consumer_smoke_kernel");
+            kernel.setArg(0, counts);
+            kernel.setArg(1, stream_slots);
+            kernel.setArg(2, stream_within);
+            kernel.setArg(3, result);
+            kernel.setArg(4, num_distribute);
+
+            queue.enqueueNDRangeKernel(kernel,
+                                       cl::NDRange(),
+                                       cl::NDRange(config.threads),
+                                       cl::NDRange(config.threads));
+            return Status::Ok;
+        }
+
         static inline Status run_initialize(cl::CommandQueue&              queue,
                                             const WorkDistributionConfig&  config,
                                             const WorkDistributionBuffers& buffers,
