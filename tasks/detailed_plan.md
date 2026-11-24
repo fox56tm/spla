@@ -384,7 +384,7 @@ The test helper first read the scalar work-element buffer directly into an array
 
 **Tests:** extend `tests/test_opencl_work_distribution.cpp` with `assign_blocked.*` cases.
 - `assign_blocked.full_distribution`: the S4e `P` example, `num_distribute=12`; expected per-thread owners `[(0,0,2),(2,2,3),(3,4,4),(5,5,6)]` and exact `within` values `[1,0,2,2,1,0,1,0,1,0,1,0]` in blocked order, all `outElements=3`.
-- `assign_blocked.partial_distribution`: `num_distribute=7`; `outElements=3,2,1,0`. Invalid entries keep their prefix-max owner and computed `within`; expected stale pairs include `(5,1)` at `q=9`, `(6,0)` at `q=11` and `(4,0)` at `q=8`.
+- `assign_blocked.partial_distribution`: `num_distribute=7`; `outElements=3,3,1,0` (blocked layout keeps all three `q=3,4,5` slots for thread 1). Invalid entries keep their prefix-max owner and computed `within`; expected stale pairs include `(5,1)` at `q=9`, `(6,0)` at `q=11` and `(4,0)` at `q=8`.
 - `assign_blocked.zero_total`: all zeros; owners are `0`, `outElements=0`, and `within` values are negative (`-q-1`), matching the unguarded GALATIC write at `:178`.
 - `assign_blocked.reverse_within`: single producer with four work elements; blocked `within` sequence is `3,2,1,0`.
 - `assign_blocked.equivalence_with_striped`: for every valid `q`, the owner and `within` from `assign_blocked` equal the corresponding values from `assign_striped` after translating `q=M*lid+j` to `q=lid+j*T`; invalid-entry behaviour is compared only where the layouts intentionally differ.
@@ -395,6 +395,19 @@ The test helper first read the scalar work-element buffer directly into an array
 - No shared transpose is performed in this branch; the prefix-max result is consumed directly per thread.
 - `within_element_id[j]` is written unconditionally before the `workoffset>=num_distribute` check, preserving GALATIC's stale-value behaviour.
 - The same prefix-consumption loop as S4e runs after the block; both branches must leave identical `work_sum` for the same `num_distribute`.
+
+### S4f implementation decisions
+
+The common start-map, scan and prefix-consumption steps were factored into `wd_assign_prepare()` and `wd_assign_consume()`. Explicit `wd_assign_striped()` and `wd_assign_blocked()` helpers select the materialisation branch, and a macro generates the two kernel entry points; `WD_BLOCKOUT` remains a validated config value but does not select logic inside a shared kernel. This keeps both entry points usable from one compiled program.
+
+Blocked output deliberately keeps stale owner values for invalid slots and writes `within` unconditionally, matching `WorkDistribution.cuh:175-181`. The earlier partial-distribution note listed `outElements=3,2,1,0`; the correct blocked result is `3,3,1,0` because all of thread 1's `q=3,4,5` are below the limit.
+
+### S4f verification
+
+- Targeted build: `python3 ./build.py --build-dir=build --build-type=Release --nt=4 --tests=YES --target=test_opencl_work_distribution` — passed.
+- Targeted tests: `./build/tests/test_opencl_work_distribution --gtest_filter='config.*:reference.*:scan_sum.*:initialize.*:max_scan.*:assign_striped.*:assign_blocked.*'` — 40 tests passed, 0 skipped.
+- Style: `clang-format --dry-run -Werror src/opencl/cl_work_distribution.hpp tests/test_opencl_work_distribution.cpp` — passed.
+- Full quality gate: build, all unit tests (0 failures, 0 skipped), clang-format v21 over `include/`, `src/`, `tests/`, `examples/`, Doxygen and pdoc — passed.
 
 #### S4g: `workAvailable` and `removework` state operations
 

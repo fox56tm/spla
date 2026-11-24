@@ -294,11 +294,12 @@ struct AssignStripedRunResult {
     std::vector<uint>                out_elements;
 };
 
-static AssignStripedRunResult run_assign_striped_case(const WorkDistributionConfig&  config,
-                                                      const std::vector<int>&        initial_work_sum,
-                                                      int                            num_distribute,
-                                                      const WorkDistributionBuffers* override_buffers      = nullptr,
-                                                      std::size_t                    work_sum_buffer_slots = 0) {
+static AssignStripedRunResult run_assign_case(const WorkDistributionConfig&  config,
+                                              const std::vector<int>&        initial_work_sum,
+                                              int                            num_distribute,
+                                              bool                           blocked_out,
+                                              const WorkDistributionBuffers* override_buffers      = nullptr,
+                                              std::size_t                    work_sum_buffer_slots = 0) {
     auto* accelerator = spla::get_acc_cl();
     auto* allocator   = accelerator->get_alloc_tmp();
     auto& queue       = accelerator->get_queue_default();
@@ -328,14 +329,22 @@ static AssignStripedRunResult run_assign_striped_case(const WorkDistributionConf
                                    static_cast<std::size_t>(config.threads) * sizeof(uint));
 
     AssignStripedRunResult run;
-    run.status = run_assign_striped(queue,
-                                    config,
-                                    buffers,
-                                    work_sum_buffer,
-                                    work_element_buffer,
-                                    within_buffer,
-                                    out_elements_buffer,
-                                    num_distribute);
+    run.status = blocked_out ? run_assign_blocked(queue,
+                                                  config,
+                                                  buffers,
+                                                  work_sum_buffer,
+                                                  work_element_buffer,
+                                                  within_buffer,
+                                                  out_elements_buffer,
+                                                  num_distribute)
+                             : run_assign_striped(queue,
+                                                  config,
+                                                  buffers,
+                                                  work_sum_buffer,
+                                                  work_element_buffer,
+                                                  within_buffer,
+                                                  out_elements_buffer,
+                                                  num_distribute);
     if (run.status == spla::Status::Ok) {
         run.work_sum.assign(sum_slots, 0);
         run.entries.assign(out_slots, ReferenceAssignment{-1, -1});
@@ -352,6 +361,24 @@ static AssignStripedRunResult run_assign_striped_case(const WorkDistributionConf
                                 static_cast<std::size_t>(config.threads) * sizeof(uint), run.out_elements.data());
     }
     return run;
+}
+
+static AssignStripedRunResult run_assign_striped_case(const WorkDistributionConfig&  config,
+                                                      const std::vector<int>&        initial_work_sum,
+                                                      int                            num_distribute,
+                                                      const WorkDistributionBuffers* override_buffers      = nullptr,
+                                                      std::size_t                    work_sum_buffer_slots = 0) {
+    return run_assign_case(config, initial_work_sum, num_distribute, false, override_buffers,
+                           work_sum_buffer_slots);
+}
+
+static AssignStripedRunResult run_assign_blocked_case(const WorkDistributionConfig&  config,
+                                                      const std::vector<int>&        initial_work_sum,
+                                                      int                            num_distribute,
+                                                      const WorkDistributionBuffers* override_buffers      = nullptr,
+                                                      std::size_t                    work_sum_buffer_slots = 0) {
+    return run_assign_case(config, initial_work_sum, num_distribute, true, override_buffers,
+                           work_sum_buffer_slots);
 }
 
 TEST(config, default_matches_galatic) {
@@ -1006,6 +1033,93 @@ TEST(assign_striped, buffer_validation) {
     EXPECT_EQ(run_assign_striped_case(config, prefix, -1).status, spla::Status::InvalidArgument);
     EXPECT_EQ(run_assign_striped_case(config, prefix, 7, nullptr, work_sum_slots(config) - 1u).status,
               spla::Status::InvalidArgument);
+}
+
+TEST(assign_blocked, full_distribution) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(4u, 2u, 3u, 0u, 1u);
+    const std::vector<int>       prefix = build_prefix({2, 0, 3, 2, 2, 2, 1, 0});
+    const AssignStripedRunResult run    = run_assign_blocked_case(config, prefix, 12);
+    const ReferenceResult        ref    = assign_reference_from_prefix(config, prefix, 12, true);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    expect_assignments_equal(run.entries, ref.entries);
+    EXPECT_EQ(run.out_elements, std::vector<uint>({3u, 3u, 3u, 3u}));
+    EXPECT_EQ(run.work_sum, std::vector<int>(work_sum_slots(config), 0));
+}
+
+TEST(assign_blocked, partial_distribution) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(4u, 2u, 3u, 0u, 1u);
+    const std::vector<int>       prefix = build_prefix({2, 0, 3, 2, 2, 2, 1, 0});
+    const AssignStripedRunResult run    = run_assign_blocked_case(config, prefix, 7);
+    const ReferenceResult        ref    = assign_reference_from_prefix(config, prefix, 7, true);
+    const ReferenceResult        full   = assign_reference_from_prefix(config, prefix, 12, true);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    expect_assignments_equal(run.entries, full.entries);
+    EXPECT_EQ(run.out_elements, ref.out_elements);
+    EXPECT_EQ(run.work_sum, consume_prefix(prefix, 7));
+}
+
+TEST(assign_blocked, zero_total) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig     config = make_config(4u, 2u, 3u, 0u, 1u);
+    const std::vector<int>           prefix = build_prefix(std::vector<int>(8, 0));
+    const AssignStripedRunResult     run    = run_assign_blocked_case(config, prefix, 12);
+    std::vector<ReferenceAssignment> expected;
+    for (int q = 0; q < static_cast<int>(work_offsets_slots(config)); ++q) {
+        expected.push_back({0, -q - 1});
+    }
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    expect_assignments_equal(run.entries, expected);
+    EXPECT_EQ(run.out_elements, std::vector<uint>(4u, 0u));
+    EXPECT_EQ(run.work_sum, prefix);
+}
+
+TEST(assign_blocked, reverse_within) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(4u, 2u, 3u, 0u, 1u);
+    const std::vector<int>       prefix = build_prefix({4, 0, 0, 0, 0, 0, 0, 0});
+    const AssignStripedRunResult run    = run_assign_blocked_case(config, prefix, 4);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    for (int q = 0; q < 4; ++q) {
+        EXPECT_EQ(run.entries[static_cast<std::size_t>(q)].within, 3 - q);
+    }
+}
+
+TEST(assign_blocked, equivalence_with_striped) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig striped_config = make_config(4u, 2u, 3u, 0u, 0u);
+    const WorkDistributionConfig blocked_config = make_config(4u, 2u, 3u, 0u, 1u);
+    const std::vector<int>       prefix         = build_prefix({2, 0, 3, 2, 2, 2, 1, 0});
+    const AssignStripedRunResult striped        = run_assign_striped_case(striped_config, prefix, 7);
+    const AssignStripedRunResult blocked        = run_assign_blocked_case(blocked_config, prefix, 7);
+    ASSERT_EQ(striped.status, spla::Status::Ok);
+    ASSERT_EQ(blocked.status, spla::Status::Ok);
+
+    const std::vector<ReferenceAssignment> striped_stream_values =
+            striped_stream(striped.entries, striped_config.threads, striped_config.max_elements_per_thread_out, 0u,
+                           7u);
+    for (int q = 0; q < 7; ++q) {
+        EXPECT_EQ(blocked.entries[static_cast<std::size_t>(q)].slot, striped_stream_values[static_cast<std::size_t>(q)].slot);
+        EXPECT_EQ(blocked.entries[static_cast<std::size_t>(q)].within,
+                  striped_stream_values[static_cast<std::size_t>(q)].within);
+    }
+    EXPECT_EQ(blocked.work_sum, striped.work_sum);
 }
 
 SPLA_GTEST_MAIN_WITH_FINALIZE

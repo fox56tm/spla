@@ -207,14 +207,15 @@ namespace spla {
             return Status::Ok;
         }
 
-        static inline Status run_assign_striped(cl::CommandQueue&              queue,
-                                                const WorkDistributionConfig&  config,
-                                                const WorkDistributionBuffers& buffers,
-                                                cl::Buffer&                    work_sum,
-                                                cl::Buffer&                    work_element_out,
-                                                cl::Buffer&                    within_element_id,
-                                                cl::Buffer&                    out_elements,
-                                                int                            num_distribute) {
+        static inline Status run_assign_impl(cl::CommandQueue&              queue,
+                                             const WorkDistributionConfig&  config,
+                                             const WorkDistributionBuffers& buffers,
+                                             cl::Buffer&                    work_sum,
+                                             cl::Buffer&                    work_element_out,
+                                             cl::Buffer&                    within_element_id,
+                                             cl::Buffer&                    out_elements,
+                                             int                            num_distribute,
+                                             const char*                    kernel_name) {
             if (get_acc_cl() == nullptr) {
                 return Status::NoAcceleration;
             }
@@ -236,7 +237,7 @@ namespace spla {
             }
 
             auto builder = make_work_distribution_program(config);
-            auto kernel  = builder.make_kernel("wd_assign_striped_kernel");
+            auto kernel  = builder.make_kernel(kernel_name);
             kernel.setArg(0, work_sum);
             kernel.setArg(1, work_element_out);
             kernel.setArg(2, within_element_id);
@@ -248,6 +249,44 @@ namespace spla {
                                        cl::NDRange(config.threads),
                                        cl::NDRange(config.threads));
             return Status::Ok;
+        }
+
+        static inline Status run_assign_striped(cl::CommandQueue&              queue,
+                                                const WorkDistributionConfig&  config,
+                                                const WorkDistributionBuffers& buffers,
+                                                cl::Buffer&                    work_sum,
+                                                cl::Buffer&                    work_element_out,
+                                                cl::Buffer&                    within_element_id,
+                                                cl::Buffer&                    out_elements,
+                                                int                            num_distribute) {
+            return run_assign_impl(queue,
+                                   config,
+                                   buffers,
+                                   work_sum,
+                                   work_element_out,
+                                   within_element_id,
+                                   out_elements,
+                                   num_distribute,
+                                   "wd_assign_striped_kernel");
+        }
+
+        static inline Status run_assign_blocked(cl::CommandQueue&              queue,
+                                                const WorkDistributionConfig&  config,
+                                                const WorkDistributionBuffers& buffers,
+                                                cl::Buffer&                    work_sum,
+                                                cl::Buffer&                    work_element_out,
+                                                cl::Buffer&                    within_element_id,
+                                                cl::Buffer&                    out_elements,
+                                                int                            num_distribute) {
+            return run_assign_impl(queue,
+                                   config,
+                                   buffers,
+                                   work_sum,
+                                   work_element_out,
+                                   within_element_id,
+                                   out_elements,
+                                   num_distribute,
+                                   "wd_assign_blocked_kernel");
         }
 
         static inline Status run_initialize(cl::CommandQueue&              queue,
