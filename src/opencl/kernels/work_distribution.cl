@@ -92,3 +92,71 @@ __kernel void wd_scan_sum_kernel(__global const int* g_values,
         }
     }
 }
+
+void wd_initialize(volatile __local int* work_sum,
+                   volatile __local int* scan,
+                   __private int*        thread_work_count,
+                   const uint            lid) {
+#if WD_BLOCKIN == 0
+    if (WD_ELEMENTS_PER_THREAD_IN > 1) {
+        for (uint i = 0; i < WD_ELEMENTS_PER_THREAD_IN; ++i) {
+            work_sum[LM_ADDR(lid + i * WD_THREADS + 1u)] = thread_work_count[i];
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+        for (uint i = 0; i < WD_ELEMENTS_PER_THREAD_IN; ++i) {
+            thread_work_count[i] = work_sum[LM_ADDR(lid * WD_ELEMENTS_PER_THREAD_IN + i + 1u)];
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+#endif
+
+    for (uint i = 0; i < WD_ELEMENTS_PER_THREAD_IN; ++i) {
+        scan[LM_ADDR(lid * WD_ELEMENTS_PER_THREAD_IN + i)] = thread_work_count[i];
+    }
+    for (uint slot = lid; slot < WD_SCAN_SUM_SIZE; slot += WD_THREADS) {
+        if (slot >= WD_THREADS * WD_ELEMENTS_PER_THREAD_IN) {
+            scan[LM_ADDR(slot)] = 0;
+        }
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    wd_scan_sum(scan, lid);
+
+    for (uint i = 0; i < WD_ELEMENTS_PER_THREAD_IN; ++i) {
+        const uint slot   = lid * WD_ELEMENTS_PER_THREAD_IN + i;
+        const int  prefix = scan[LM_ADDR(slot)] + thread_work_count[i];
+        work_sum[LM_ADDR(slot + 1u)] = prefix;
+        thread_work_count[i]         = prefix;
+    }
+    if (lid == 0) {
+        work_sum[LM_ADDR(0)] = 0;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+}
+
+__kernel void wd_initialize_kernel(__global const int* g_counts,
+                                   __global int*       g_work_sum,
+                                   __global int*       g_thread_work_count) {
+    const uint lid = get_local_id(0);
+
+    __local int s_work_sum[LM_SIZE(WD_THREADS * WD_ELEMENTS_PER_THREAD_IN + 1u)];
+    __local int s_scan[LM_SIZE(WD_SCAN_SUM_SIZE)];
+
+    int thread_work_count[WD_ELEMENTS_PER_THREAD_IN];
+    for (uint i = 0; i < WD_ELEMENTS_PER_THREAD_IN; ++i) {
+#if WD_BLOCKIN == 0
+        thread_work_count[i] = g_counts[lid + i * WD_THREADS];
+#else
+        thread_work_count[i] = g_counts[lid * WD_ELEMENTS_PER_THREAD_IN + i];
+#endif
+    }
+
+    wd_initialize(s_work_sum, s_scan, thread_work_count, lid);
+
+    for (uint i = 0; i < WD_ELEMENTS_PER_THREAD_IN; ++i) {
+        g_thread_work_count[lid * WD_ELEMENTS_PER_THREAD_IN + i] = thread_work_count[i];
+    }
+    for (uint slot = lid; slot <= WD_THREADS * WD_ELEMENTS_PER_THREAD_IN; slot += WD_THREADS) {
+        g_work_sum[slot] = s_work_sum[LM_ADDR(slot)];
+    }
+}

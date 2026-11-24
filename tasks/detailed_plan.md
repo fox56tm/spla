@@ -295,7 +295,7 @@ Doxygen, README or Python doc update is required.
 
 **Tests:** extend `tests/test_opencl_work_distribution.cpp` with `initialize.*` cases.
 - `initialize.blockin_true`: the S4b blocked example; assert the full nine-entry `work_sum` is `[0,1,1,3,4,4,7,11,11]` and that each thread's returned `thread_work_count` equals its inclusive prefixes `[1,1]`, `[3,4]`, `[4,7]`, `[11,11]`.
-- `initialize.blockin_false_transpose`: the same logical counts supplied interleaved as `thread_work_count[tid,i]=C[i*T+tid]`, i.e. `i=0:[1,2,0,4]`, `i=1:[0,1,3,0]`; assert byte-for-byte identical `work_sum` and blocked clobbered counts to `blockin_true`.
+- `initialize.blockin_false_transpose`: the same logical counts supplied in the interleaved layout `thread_work_count[tid,i]=C[i*T+tid]`, i.e. `i=0:[1,0,2,1]`, `i=1:[0,3,4,0]`; assert byte-for-byte identical `work_sum` and blocked clobbered counts to `blockin_true`.
 - `initialize.e1_layouts_identical`: `E=1`, `T=8`, both `BLOCKIN=0` and `BLOCKIN=1`; assert identical outputs and that no transpose-only barriers change results.
 - `initialize.zero_counts`: all counts zero; assert every prefix is zero.
 - `initialize.non_power_of_two_slots`: `T=4,E=3`, non-trivial counts; assert only the 12 real prefixes are written and the sentinel remains zero after padding.
@@ -523,7 +523,8 @@ prefix cases were short by their own count.
 `CLProgramBuilder` name for every S4 kernel; only defines and kernel name change,
 so the cached-program model stays intact. `src/opencl/generated/auto_work_distribution.hpp`
 is produced by `python3 ./generate.py`; unrelated tracked generated headers are
-restored with `git checkout -- src/opencl/generated` after generation. Tests use
+restored individually with `git checkout -- <file>` after generation, leaving
+`auto_work_distribution.hpp` intact. Tests use
 direct host-visible `cl::Buffer` objects because `CLAlloc` buffers are created
 with `CL_MEM_HOST_NO_ACCESS`.
 
@@ -532,3 +533,35 @@ with `CL_MEM_HOST_NO_ACCESS`.
 - Targeted build: `python3 ./build.py --build-dir=build --build-type=Release --nt=4 --tests=YES --target=test_opencl_work_distribution` — passed.
 - Targeted tests: `./build/tests/test_opencl_work_distribution --gtest_filter='config.*:reference.*:scan_sum.*'` — 13 tests passed, 0 skipped.
 - Style: `clang-format --dry-run -Werror src/opencl/cl_work_distribution.hpp tests/test_opencl_work_distribution.cpp` — passed.
+- Full quality gate: build, all unit tests (0 failures, 0 skipped), clang-format v21 over `include/`, `src/`, `tests/`, `examples/`, Doxygen and pdoc — passed.
+
+### S4c implementation decisions
+
+The `BLOCKIN` flag changes only how a thread slices the global counts buffer:
+`g_counts[lid + i*T]` for the interleaved layout and `g_counts[lid*E + i]` for
+the blocked layout. The logical slot index is the same integer in both layouts.
+The earlier plan example swapped those axes; it is corrected above to
+`C[i*T+tid]`, matching `WorkDistribution.cuh:72-82`. The first failed run of
+`initialize.blockin_false_transpose` traced directly to that inversion.
+
+The S4b scan helper works on absolute logical indices, so the scan scratch is
+filled at logical slot `lid*E+i` and read back from the same slot. An attempted
+interleaved scratch layout produced correct `E=1` results but wrong prefixes for
+`E>1`, which confirmed that the helper's tree indexing is independent of thread
+ownership. `thread_work_count` is overwritten in-place with the inclusive
+prefixes and returned in blocked per-thread order; later SpGEMM stages must
+reload original counts where needed.
+
+`run_initialize()` validates declared `WorkDistributionBuffers` capacities and
+the actual `cl::Buffer` sizes. This covers a short input counts buffer without
+adding a new capacity field to the S4a host contract. Regeneration now restores
+only unrelated generated headers; a blanket `git checkout -- src/opencl/generated`
+had reverted the tracked `auto_work_distribution.hpp` and produced a stale
+kernel that returned all-zero results.
+
+### S4c verification
+
+- Targeted build: `python3 ./build.py --build-dir=build --build-type=Release --nt=4 --tests=YES --target=test_opencl_work_distribution` — passed.
+- Targeted tests: `./build/tests/test_opencl_work_distribution --gtest_filter='config.*:reference.*:scan_sum.*:initialize.*'` — 19 tests passed, 0 skipped.
+- Style: `clang-format --dry-run -Werror src/opencl/cl_work_distribution.hpp tests/test_opencl_work_distribution.cpp` — passed.
+- Full quality gate: build, all unit tests (0 failures, 0 skipped), clang-format v21 over `include/`, `src/`, `tests/`, `examples/`, Doxygen and pdoc — passed.

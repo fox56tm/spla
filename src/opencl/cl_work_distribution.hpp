@@ -177,6 +177,40 @@ namespace spla {
             return Status::Ok;
         }
 
+        static inline Status run_initialize(cl::CommandQueue&              queue,
+                                            const WorkDistributionConfig&  config,
+                                            const WorkDistributionBuffers& buffers,
+                                            cl::Buffer&                    counts,
+                                            cl::Buffer&                    work_sum,
+                                            cl::Buffer&                    thread_work_count) {
+            if (get_acc_cl() == nullptr) {
+                return Status::NoAcceleration;
+            }
+            if (validate_config(config) != Status::Ok || validate_buffers(config, buffers) != Status::Ok) {
+                return Status::InvalidArgument;
+            }
+
+            const std::size_t sum_bytes   = work_sum_slots(config) * sizeof(int);
+            const std::size_t count_bytes = (work_sum_slots(config) - 1u) * sizeof(int);
+            if (counts.get() == nullptr || work_sum.get() == nullptr || thread_work_count.get() == nullptr ||
+                counts.getInfo<CL_MEM_SIZE>() < count_bytes || work_sum.getInfo<CL_MEM_SIZE>() < sum_bytes ||
+                thread_work_count.getInfo<CL_MEM_SIZE>() < count_bytes) {
+                return Status::InvalidArgument;
+            }
+
+            auto builder = make_work_distribution_program(config);
+            auto kernel  = builder.make_kernel("wd_initialize_kernel");
+            kernel.setArg(0, counts);
+            kernel.setArg(1, work_sum);
+            kernel.setArg(2, thread_work_count);
+
+            queue.enqueueNDRangeKernel(kernel,
+                                       cl::NDRange(),
+                                       cl::NDRange(config.threads),
+                                       cl::NDRange(config.threads));
+            return Status::Ok;
+        }
+
     }// namespace cl_mxm
 }// namespace spla
 
