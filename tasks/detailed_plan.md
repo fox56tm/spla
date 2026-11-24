@@ -14,11 +14,11 @@ module with `ChunkPoolTraits`, `ChunkPoolInput`, `ChunkPoolEstimate` and
 `CMakeLists.txt`. Reuses `spla::Status` from `include/spla/config.hpp` and
 `aligns()` from `src/core/common.hpp`.
 
-**Tests:** `tests/test_mxm_chunk_estimate.cpp` — 13 GoogleTest cases registered
+**Tests:** `tests/test_mxm_chunk_estimate.cpp` — 15 GoogleTest cases registered
 as `test_mxm_chunk_estimate` in `tests/CMakeLists.txt`. Covers all zero inputs,
-invalid dimensions, invalid device memory, reference values, dense overlap,
-early break, both memory caps and non-default value width. No OpenCL context is
-created.
+invalid dimensions, invalid device memory, zero value/index width, reference
+values, dense overlap, early break, both memory caps and non-default value
+width. No OpenCL context is created.
 
 **Docs:** this file is the record of the internal contract; no public API is
 introduced, so no `include/` API reference or README navigation change is
@@ -62,8 +62,9 @@ Reuses `CLAlloc` from `src/opencl/cl_alloc.hpp` and the S1 estimate type.
 
 **Tests:** `tests/test_opencl_mxm_chunk_pool.cpp` — three tests registered as
 `test_opencl_mxm_chunk_pool` in `tests/CMakeLists.txt`. Verifies both requested
-buffer sizes, zero-plan no-op, real device cap and idempotent cleanup;
-`RecordingAlloc` records sizes without reserving multi-gigabyte buffers.
+buffer sizes, zero-plan no-op, aligned real device cap and idempotent cleanup;
+`RecordingAlloc` records sizes without reserving multi-gigabyte buffers and
+`CountingAlloc` asserts that repeated cleanup does not free twice.
 
 **Docs:** this file records the buffer-ownership contract; the module stays
 internal, so no public documentation is added.
@@ -110,6 +111,17 @@ In `estimate.early_chunk_break`, the initial expected value
 `index_bytes=4` and `expected_nnz=220'000'004`, the GALATIC formula gives
 `8 * 220'000'004 = 1'760'000'032`. The implementation was already correct; the
 test and the external implementation plan were corrected to the computed value.
+
+### Review fixes
+
+Code review found three test-side issues, fixed in follow-up commits:
+- `c8430374` — compare the capped pool size against the 16-byte-aligned limit,
+  matching the estimator and avoiding failures on devices with unaligned
+  `global / 3`.
+- `1659ff4f` — cover zero `value_bytes` and zero `index_bytes` InvalidArgument
+  branches.
+- `67e7a6e2` — count allocator frees through `CountingAlloc` and assert that a
+  repeated `free_chunk_pool` call is a no-op.
 
 ### Verification
 
