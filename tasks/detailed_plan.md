@@ -216,7 +216,7 @@ in `cub/cub/block/block_scan.cuh` (array `InclusiveSum` and `InclusiveScan` with
 `cub::Max`, blocked arrangement) and is reimplemented with local-memory scans,
 not by adding a CUDA/CUB dependency to spla.
 
-#### S4a: Host-side WorkDistribution contract and CPU reference model
+#### S4a: Host-side WorkDistribution contract and CPU reference model [done f6022a3b]
 
 **Code:** new `src/opencl/cl_work_distribution.hpp` in `spla::cl_mxm` with
 `WorkDistributionConfig`, `WorkDistributionBuffers`, `validate_config()`,
@@ -268,7 +268,7 @@ Doxygen, README or Python doc update is required.
 - The CPU reference reproduces `GALATIC/include/device/WorkDistribution.cuh:109-119` exactly: a slot `k` contributes `work_offsets[P[k]]=k` only when `C[k]>0` and `P[k] < M*T`; owner of work index `q` is the maximum such `k` with `P[k]<=q`, with `0` when none exists.
 - The CPU reference reproduces the reverse `within` index from `:158` and `:178`: `within=P[owner+1]-q-1`, so the last work element of a producer has `within=0` and the first has `within=C[owner]-1`.
 
-#### S4b: Local-memory inclusive-sum scan (CUB `InclusiveSum` equivalent)
+#### S4b: Local-memory inclusive-sum scan (CUB `InclusiveSum` equivalent) [done 5cb0ec10]
 
 **Code:** add `src/opencl/kernels/work_distribution.cl` with `wd_scan_sum(...)`, a block-collective inclusive scan over `WD_SCAN_SUM_SIZE` local `int` values, and a `wd_scan_sum_kernel` test entry point. Generate `src/opencl/generated/auto_work_distribution.hpp` with `python3 ./generate.py` (never edit by hand). Extend `cl_work_distribution.hpp` with `run_scan_sum(...)` using `CLProgramBuilder` (`name="work_distribution"`, defines `WD_THREADS`, `WD_ELEMENTS_PER_THREAD_IN`, `WD_MAX_ELEMENTS_PER_THREAD_OUT`, `WD_SCAN_SUM_SIZE`, `WD_SCAN_MAX_SIZE`, `WD_BLOCKIN`, `WD_BLOCKOUT`, `WARP_SIZE`, `LM_NUM_MEM_BANKS`) and a single-work-group launch. Reuse the unrolled Blelloch sweep structure and `LM_ADDR`/`LM_SIZE` bank-conflict avoidance from `src/opencl/kernels/prefix_sum.cl:35-114` and `src/opencl/kernels/common_func.cl:30-34`.
 
