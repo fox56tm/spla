@@ -381,6 +381,53 @@ static AssignStripedRunResult run_assign_blocked_case(const WorkDistributionConf
                            work_sum_buffer_slots);
 }
 
+struct StateRunResult {
+    spla::Status     status;
+    std::vector<int> work_sum;
+    int              available;
+};
+
+static StateRunResult run_state_case(const WorkDistributionConfig&  config,
+                                     const std::vector<int>&        initial_work_sum,
+                                     int                            op,
+                                     int                            amount,
+                                     const WorkDistributionBuffers* override_buffers      = nullptr,
+                                     std::size_t                    work_sum_buffer_slots = 0) {
+    auto* accelerator = spla::get_acc_cl();
+    auto* allocator   = accelerator->get_alloc_tmp();
+    auto& queue       = accelerator->get_queue_default();
+
+    const std::size_t sum_slots        = work_sum_slots(config);
+    const std::size_t allocation_slots = work_sum_buffer_slots == 0 ? sum_slots : work_sum_buffer_slots;
+
+    std::vector<int>  host_work_sum(allocation_slots, 0);
+    const std::size_t copy_count = std::min(initial_work_sum.size(), allocation_slots);
+    for (std::size_t i = 0; i < copy_count; ++i) {
+        host_work_sum[i] = initial_work_sum[i];
+    }
+
+    WorkDistributionBuffers buffers = make_scan_buffers(allocator, config);
+    if (override_buffers != nullptr) {
+        buffers = *override_buffers;
+    }
+
+    cl::Buffer work_sum_buffer(accelerator->get_context(),
+                               CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
+                               allocation_slots * sizeof(int),
+                               host_work_sum.data());
+    cl::Buffer result_buffer(accelerator->get_context(), CL_MEM_READ_WRITE, sizeof(int));
+
+    StateRunResult run;
+    run.available = -1;
+    run.status    = run_state(queue, config, buffers, work_sum_buffer, result_buffer, op, amount);
+    if (run.status == spla::Status::Ok) {
+        run.work_sum.assign(sum_slots, 0);
+        queue.enqueueReadBuffer(work_sum_buffer, CL_TRUE, 0, sum_slots * sizeof(int), run.work_sum.data());
+        queue.enqueueReadBuffer(result_buffer, CL_TRUE, 0, sizeof(int), &run.available);
+    }
+    return run;
+}
+
 TEST(config, default_matches_galatic) {
     const WorkDistributionConfig config = from_work_split(WorkSplitConfig{});
 
@@ -1120,6 +1167,123 @@ TEST(assign_blocked, equivalence_with_striped) {
                   striped_stream_values[static_cast<std::size_t>(q)].within);
     }
     EXPECT_EQ(blocked.work_sum, striped.work_sum);
+}
+
+TEST(state, available_after_initialize) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(4u, 2u, 3u);
+    const InitializeRunResult    init   = run_initialize_case(config, {2, 0, 3, 2, 2, 2, 1, 0});
+    ASSERT_EQ(init.status, spla::Status::Ok);
+
+    const StateRunResult available = run_state_case(config, init.work_sum, WORK_STATE_AVAILABLE, 0);
+    ASSERT_EQ(available.status, spla::Status::Ok);
+    EXPECT_EQ(available.available, 12);
+    EXPECT_EQ(available.work_sum, init.work_sum);
+}
+
+TEST(state, remove_zero) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(4u, 2u, 3u);
+    const std::vector<int>       prefix = build_prefix({2, 0, 3, 2, 2, 2, 1, 0});
+    const StateRunResult         run    = run_state_case(config, prefix, WORK_STATE_REMOVE, 0);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    EXPECT_EQ(run.work_sum, prefix);
+}
+
+TEST(state, remove_exact_and_above_total) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(4u, 2u, 3u);
+    const std::vector<int>       prefix = build_prefix({2, 0, 3, 2, 2, 2, 1, 0});
+    const StateRunResult         exact  = run_state_case(config, prefix, WORK_STATE_REMOVE, 5);
+    ASSERT_EQ(exact.status, spla::Status::Ok);
+    EXPECT_EQ(exact.work_sum, std::vector<int>({0, 0, 0, 0, 2, 4, 6, 7, 7}));
+
+    const StateRunResult above = run_state_case(config, exact.work_sum, WORK_STATE_REMOVE, 20);
+    ASSERT_EQ(above.status, spla::Status::Ok);
+    EXPECT_EQ(above.work_sum, std::vector<int>(work_sum_slots(config), 0));
+
+    const StateRunResult idempotent = run_state_case(config, above.work_sum, WORK_STATE_REMOVE, 20);
+    ASSERT_EQ(idempotent.status, spla::Status::Ok);
+    EXPECT_EQ(idempotent.work_sum, above.work_sum);
+}
+
+TEST(state, remove_before_assign) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config  = make_config(4u, 2u, 3u);
+    const std::vector<int>       prefix  = build_prefix({2, 0, 3, 2, 2, 2, 1, 0});
+    const StateRunResult         removed = run_state_case(config, prefix, WORK_STATE_REMOVE, 5);
+    ASSERT_EQ(removed.status, spla::Status::Ok);
+
+    const AssignStripedRunResult run = run_assign_case(config, removed.work_sum, 12, false);
+    const ReferenceResult        ref = assign_reference_from_prefix(config, removed.work_sum, 12, false);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    expect_assignments_equal(run.entries, ref.entries);
+    EXPECT_EQ(run.work_sum, consume_prefix(removed.work_sum, 12));
+}
+
+TEST(state, repeated_assign_until_empty) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config  = make_config(4u, 2u, 3u);
+    const std::vector<int>       prefix  = build_prefix({3, 2, 2, 2, 2, 2, 2, 2});
+    const StateRunResult         initial = run_state_case(config, prefix, WORK_STATE_AVAILABLE, 0);
+    ASSERT_EQ(initial.status, spla::Status::Ok);
+    EXPECT_EQ(initial.available, 17);
+
+    const AssignStripedRunResult first       = run_assign_case(config, prefix, 12, false);
+    const StateRunResult         after_first = run_state_case(config, first.work_sum, WORK_STATE_AVAILABLE, 0);
+    ASSERT_EQ(first.status, spla::Status::Ok);
+    ASSERT_EQ(after_first.status, spla::Status::Ok);
+    EXPECT_EQ(after_first.available, 5);
+
+    const AssignStripedRunResult second       = run_assign_case(config, first.work_sum, 12, false);
+    const StateRunResult         after_second = run_state_case(config, second.work_sum, WORK_STATE_AVAILABLE, 0);
+    ASSERT_EQ(second.status, spla::Status::Ok);
+    ASSERT_EQ(after_second.status, spla::Status::Ok);
+    EXPECT_EQ(after_second.available, 0);
+
+    const ReferenceResult            ref_first  = assign_reference_from_prefix(config, prefix, 12, false);
+    const ReferenceResult            ref_second = assign_reference_from_prefix(config, first.work_sum, 12, false);
+    std::vector<ReferenceAssignment> expected =
+            striped_stream(ref_first.entries, config.threads, config.max_elements_per_thread_out, 0u, 12u);
+    std::vector<ReferenceAssignment> expected_tail =
+            striped_stream(ref_second.entries, config.threads, config.max_elements_per_thread_out, 0u, 5u);
+    expected.insert(expected.end(), expected_tail.begin(), expected_tail.end());
+
+    std::vector<ReferenceAssignment> actual =
+            striped_stream(first.entries, config.threads, config.max_elements_per_thread_out, 0u, 12u);
+    std::vector<ReferenceAssignment> actual_tail =
+            striped_stream(second.entries, config.threads, config.max_elements_per_thread_out, 0u, 5u);
+    actual.insert(actual.end(), actual_tail.begin(), actual_tail.end());
+    expect_assignments_equal(actual, expected);
+}
+
+TEST(state, explicit_barrier_contract) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(4u, 2u, 3u);
+    const std::vector<int>       prefix = build_prefix({2, 0, 3, 2, 2, 2, 1, 0});
+    const StateRunResult         run    = run_state_case(config, prefix, WORK_STATE_REMOVE_AND_AVAILABLE, 5);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    EXPECT_EQ(run.available, 7);
+    EXPECT_EQ(run.work_sum, std::vector<int>({0, 0, 0, 0, 2, 4, 6, 7, 7}));
+    EXPECT_EQ(run_state_case(config, prefix, WORK_STATE_REMOVE, -1).status, spla::Status::InvalidArgument);
 }
 
 SPLA_GTEST_MAIN_WITH_FINALIZE

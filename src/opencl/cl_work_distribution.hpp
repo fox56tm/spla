@@ -38,6 +38,10 @@ namespace spla {
             int         num_distribute          = -1;
         };
 
+        static constexpr int WORK_STATE_AVAILABLE            = 0;
+        static constexpr int WORK_STATE_REMOVE               = 1;
+        static constexpr int WORK_STATE_REMOVE_AND_AVAILABLE = 2;
+
         static inline bool is_power_of_two(uint value) {
             return value != 0 && (value & (value - 1u)) == 0;
         }
@@ -287,6 +291,42 @@ namespace spla {
                                    out_elements,
                                    num_distribute,
                                    "wd_assign_blocked_kernel");
+        }
+
+        static inline Status run_state(cl::CommandQueue&              queue,
+                                       const WorkDistributionConfig&  config,
+                                       const WorkDistributionBuffers& buffers,
+                                       cl::Buffer&                    work_sum,
+                                       cl::Buffer&                    result,
+                                       int                            op,
+                                       int                            amount) {
+            if (get_acc_cl() == nullptr) {
+                return Status::NoAcceleration;
+            }
+            if (op < WORK_STATE_AVAILABLE || op > WORK_STATE_REMOVE_AND_AVAILABLE || amount < 0 ||
+                validate_config(config) != Status::Ok || validate_buffers(config, buffers) != Status::Ok) {
+                return Status::InvalidArgument;
+            }
+
+            const std::size_t sum_bytes    = work_sum_slots(config) * sizeof(int);
+            const std::size_t result_bytes = sizeof(int);
+            if (work_sum.get() == nullptr || result.get() == nullptr ||
+                work_sum.getInfo<CL_MEM_SIZE>() < sum_bytes || result.getInfo<CL_MEM_SIZE>() < result_bytes) {
+                return Status::InvalidArgument;
+            }
+
+            auto builder = make_work_distribution_program(config);
+            auto kernel  = builder.make_kernel("wd_state_kernel");
+            kernel.setArg(0, work_sum);
+            kernel.setArg(1, result);
+            kernel.setArg(2, op);
+            kernel.setArg(3, amount);
+
+            queue.enqueueNDRangeKernel(kernel,
+                                       cl::NDRange(),
+                                       cl::NDRange(config.threads),
+                                       cl::NDRange(config.threads));
+            return Status::Ok;
         }
 
         static inline Status run_initialize(cl::CommandQueue&              queue,

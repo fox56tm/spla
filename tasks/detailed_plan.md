@@ -428,6 +428,19 @@ Blocked output deliberately keeps stale owner values for invalid slots and write
 - `workAvailable` reads index `WD_THREADS*WD_ELEMENTS_PER_THREAD_IN` through a `volatile __local int*`.
 - The deprecated GALATIC function `assignWorkAllThreads_depricated` is intentionally not ported: user guidance was "Exclude unused function"; this is recorded as a deliberate, user-approved scope decision, not a simplification made during implementation.
 
+### S4g implementation decisions
+
+`wd_work_available` reads the total through a `volatile __local int*`. `wd_remove_work` performs only the clamped subtraction and has no internal barrier, matching GALATIC. The `wd_state_kernel` op selector makes the caller-side contract explicit: `WORK_STATE_REMOVE` barriers only before writing back, while `WORK_STATE_REMOVE_AND_AVAILABLE` barriers before reading the volatile total.
+
+The deprecated GALATIC function remains out of scope because the user explicitly chose "Exclude unused function"; this is not a simplification introduced during implementation.
+
+### S4g verification
+
+- Targeted build: `python3 ./build.py --build-dir=build --build-type=Release --nt=4 --tests=YES --target=test_opencl_work_distribution` — passed.
+- Targeted tests: `./build/tests/test_opencl_work_distribution --gtest_filter='config.*:reference.*:scan_sum.*:initialize.*:max_scan.*:assign_striped.*:assign_blocked.*:state.*'` — 46 tests passed, 0 skipped.
+- Style: `clang-format --dry-run -Werror src/opencl/cl_work_distribution.hpp tests/test_opencl_work_distribution.cpp` — passed.
+- Full quality gate: build, all unit tests (0 failures, 0 skipped), clang-format v21 over `include/`, `src/`, `tests/`, `examples/`, Doxygen and pdoc — passed.
+
 #### S4h: Consumer-kernel reuse and final increment verification
 
 **Code:** add a small consumer kernel entry point in `work_distribution.cl` (or a separate `.cl` file that `#include`s `work_distribution.cl`, regenerated with `python3 ./generate.py`) that loads counts, calls `wd_initialize`, `wd_assign` and `wd_work_available`, and writes the compacted `(slot, within)` stream to global memory. Extend `cl_work_distribution.hpp` with `run_consumer_smoke(...)`. This proves that future SpGEMM/merge kernels can include the header once and instantiate the compile-time variant through defines, instead of copying the scan logic.

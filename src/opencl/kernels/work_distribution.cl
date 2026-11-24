@@ -355,3 +355,50 @@ WD_ASSIGN_KERNEL(wd_assign_striped_kernel, wd_assign_striped)
 WD_ASSIGN_KERNEL(wd_assign_blocked_kernel, wd_assign_blocked)
 
 #undef WD_ASSIGN_KERNEL
+
+int wd_work_available(volatile __local int* work_sum) {
+    return work_sum[LM_ADDR(WD_THREADS * WD_ELEMENTS_PER_THREAD_IN)];
+}
+
+void wd_remove_work(volatile __local int* work_sum, const int amount, const uint lid) {
+    for (uint i = 0; i < WD_ELEMENTS_PER_THREAD_IN; ++i) {
+        const uint slot = lid + i * WD_THREADS;
+        work_sum[LM_ADDR(slot + 1u)] = max(0, work_sum[LM_ADDR(slot + 1u)] - amount);
+    }
+}
+
+__kernel void wd_state_kernel(__global int* g_work_sum,
+                              __global int* g_result,
+                              const int     op,
+                              const int     amount) {
+    const uint lid = get_local_id(0);
+
+    __local int s_work_sum[LM_SIZE(WD_THREADS * WD_ELEMENTS_PER_THREAD_IN + 1u)];
+
+    for (uint slot = lid; slot <= WD_THREADS * WD_ELEMENTS_PER_THREAD_IN; slot += WD_THREADS) {
+        s_work_sum[LM_ADDR(slot)] = g_work_sum[slot];
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    if (op == 0) {
+        if (lid == 0) {
+            g_result[0] = wd_work_available(s_work_sum);
+        }
+        return;
+    }
+
+    wd_remove_work(s_work_sum, amount, lid);
+
+    if (op == 1) {
+        barrier(CLK_LOCAL_MEM_FENCE);
+    } else {
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (lid == 0) {
+            g_result[0] = wd_work_available(s_work_sum);
+        }
+    }
+
+    for (uint slot = lid; slot <= WD_THREADS * WD_ELEMENTS_PER_THREAD_IN; slot += WD_THREADS) {
+        g_work_sum[slot] = s_work_sum[LM_ADDR(slot)];
+    }
+}
