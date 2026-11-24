@@ -85,6 +85,20 @@ TEST(estimate, invalid_device_memory) {
     expect_zero(estimate);
 }
 
+TEST(estimate, invalid_value_bytes) {
+    ChunkPoolEstimate estimate;
+    EXPECT_EQ(estimate_chunk_pool(make_input(3, 4, 4, 2, 6, 5, 0, 4), ChunkPoolTraits{}, estimate),
+              spla::Status::InvalidArgument);
+    expect_zero(estimate);
+}
+
+TEST(estimate, invalid_index_bytes) {
+    ChunkPoolEstimate estimate;
+    EXPECT_EQ(estimate_chunk_pool(make_input(3, 4, 4, 2, 6, 5, 4, 0), ChunkPoolTraits{}, estimate),
+              spla::Status::InvalidArgument);
+    expect_zero(estimate);
+}
+
 TEST(estimate, small_reference) {
     ChunkPoolEstimate estimate;
     ASSERT_EQ(estimate_chunk_pool(make_input(3, 4, 4, 2, 6, 5), ChunkPoolTraits{}, estimate), spla::Status::Ok);
