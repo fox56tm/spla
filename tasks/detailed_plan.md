@@ -289,7 +289,7 @@ Doxygen, README or Python doc update is required.
 - The kernel writes only the first `WD_THREADS*WD_ELEMENTS_PER_THREAD_IN` prefix values to the global output buffer; it must not write padded values into the host-visible buffer.
 - `CLProgramBuilder::acquire()` is used with the same `source_work_distribution` string for every subsequent S4 kernel; only defines and kernel name change, preserving the cached-program model.
 
-#### S4c: `initialize<BLOCKIN>` device function
+#### S4c: `initialize<BLOCKIN>` device function [done 4ba1fe40]
 
 **Code:** add `wd_initialize(...)` to `work_distribution.cl` and a `wd_initialize_kernel` test entry point; extend `cl_work_distribution.hpp` with `run_initialize(...)`. The function takes `volatile __local int* work_sum`, local scan scratch, per-thread `thread_work_count[WD_ELEMENTS_PER_THREAD_IN]` and `lid`. It performs the `BLOCKIN=false` transpose through `work_sum` exactly as `WorkDistribution.cuh:72-82`, calls the S4b sum scan, stores `work_sum[slot+1]=P[slot]`, sets `work_sum[0]=0`, and synchronises.
 
