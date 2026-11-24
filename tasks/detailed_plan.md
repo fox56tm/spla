@@ -308,7 +308,7 @@ Doxygen, README or Python doc update is required.
 - The scan is in-place on `thread_work_count`, matching `SimpleScanT(sum_space).InclusiveSum(thread_work_count, thread_work_count)` at `WorkDistribution.cuh:83`.
 - All count values are signed `int`; negative values are outside the GALATIC contract and are not silently clamped. Host tests use non-negative values only.
 
-#### S4d: Local-memory inclusive-max scan (CUB `InclusiveScan(..., cub::Max())` equivalent)
+#### S4d: Local-memory inclusive-max scan (CUB `InclusiveScan(..., cub::Max())` equivalent) [done 847581e2]
 
 **Code:** add `wd_scan_max(...)` to `work_distribution.cl` and a `wd_max_scan_kernel` test entry point; extend `cl_work_distribution.hpp` with `run_max_scan(...)`. The helper scans `WD_SCAN_MAX_SIZE` local `int` values with the max operator. Padding uses `WD_INT_MIN` (`-2147483647-1`) so it cannot become an owner. Reuse the same unrolled Blelloch sweep structure as S4b.
 
