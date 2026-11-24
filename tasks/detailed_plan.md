@@ -143,7 +143,7 @@ truth for the kernel code.
   (`threads=128`, `nnz_per_thread=2`, `input_elements_per_thread=2`,
   `retain_elements_per_thread=1`, derived `nnz_per_block=256`).
 
-### S3b: Determine A block starts and clear the state buffers
+### S3b: Determine A block starts and clear the state buffers [done 7ca9e909]
 
 **Code:** extend the same `determine_block_starts` kernel from S3a in
 `src/opencl/kernels/mxm_work_split.cl`, regenerate
@@ -264,5 +264,5 @@ Code review found three test-side issues, fixed in follow-up commits:
 - Style: `find include src tests examples \( -name '*.h' -o -name '*.hpp' -o -name '*.cpp' \) -print0 | xargs -0 clang-format --dry-run -Werror` — passed.
 - Docs: `doxygen Doxyfile && SPLA_DOCS=true pdoc -o pydocs python/pyspla` — exit 0; the local shell lacks Graphviz `dot`, so the exact Doxygen run emitted diagram/PDF `error:` lines. A temporary `/tmp/opencode/Doxyfile.html` override (`HAVE_DOT=NO`, `GENERATE_LATEX=NO`) produced zero errors; no repository config was changed.
 - `git diff --check` — passed.
-- Closing-keyword count after the S3a commit: 0; the unpushed S2 commit message was rewritten locally to remove the premature `Closes #252`.
+- Closing-keyword count after the S3b commit: 0; the unpushed S2 commit message was rewritten locally to remove the premature `Closes #252`.
 - Blocked subtasks: none. Skipped tests: none.
