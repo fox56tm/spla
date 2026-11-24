@@ -207,6 +207,49 @@ namespace spla {
             return Status::Ok;
         }
 
+        static inline Status run_assign_striped(cl::CommandQueue&              queue,
+                                                const WorkDistributionConfig&  config,
+                                                const WorkDistributionBuffers& buffers,
+                                                cl::Buffer&                    work_sum,
+                                                cl::Buffer&                    work_element_out,
+                                                cl::Buffer&                    within_element_id,
+                                                cl::Buffer&                    out_elements,
+                                                int                            num_distribute) {
+            if (get_acc_cl() == nullptr) {
+                return Status::NoAcceleration;
+            }
+            if (num_distribute < 0 || validate_config(config) != Status::Ok ||
+                validate_buffers(config, buffers) != Status::Ok) {
+                return Status::InvalidArgument;
+            }
+
+            const std::size_t sum_bytes   = work_sum_slots(config) * sizeof(int);
+            const std::size_t out_bytes   = work_offsets_slots(config) * sizeof(int);
+            const std::size_t count_bytes = static_cast<std::size_t>(config.threads) * sizeof(uint);
+            if (work_sum.get() == nullptr || work_element_out.get() == nullptr ||
+                within_element_id.get() == nullptr || out_elements.get() == nullptr ||
+                work_sum.getInfo<CL_MEM_SIZE>() < sum_bytes ||
+                work_element_out.getInfo<CL_MEM_SIZE>() < out_bytes ||
+                within_element_id.getInfo<CL_MEM_SIZE>() < out_bytes ||
+                out_elements.getInfo<CL_MEM_SIZE>() < count_bytes) {
+                return Status::InvalidArgument;
+            }
+
+            auto builder = make_work_distribution_program(config);
+            auto kernel  = builder.make_kernel("wd_assign_striped_kernel");
+            kernel.setArg(0, work_sum);
+            kernel.setArg(1, work_element_out);
+            kernel.setArg(2, within_element_id);
+            kernel.setArg(3, out_elements);
+            kernel.setArg(4, num_distribute);
+
+            queue.enqueueNDRangeKernel(kernel,
+                                       cl::NDRange(),
+                                       cl::NDRange(config.threads),
+                                       cl::NDRange(config.threads));
+            return Status::Ok;
+        }
+
         static inline Status run_initialize(cl::CommandQueue&              queue,
                                             const WorkDistributionConfig&  config,
                                             const WorkDistributionBuffers& buffers,

@@ -346,7 +346,7 @@ The S4b Blelloch sweep was factored into `WD_SCAN_TREE(values, op, identity, siz
 **Code:** add `wd_assign(...)` to `work_distribution.cl` with only the `WD_BLOCKOUT=0` branch implemented, plus `wd_assign_striped_kernel` and `run_assign_striped(...)`. It clears `work_offsets`, writes the start map, clamps `num_distribute` to `work_sum[T*E]`, performs the S4d max scan, transposes through local memory, materialises `(work_element_out[j], within_element_id[j])` for `q=lid+j*T`, writes `-1/-1` for `q>=num_distribute`, and consumes the prefix with `max(0,P[d]-num_distribute)`.
 
 **Tests:** extend `tests/test_opencl_work_distribution.cpp` with `assign_striped.*` cases.
-- `assign_striped.full_distribution`: `T=4,E=2,M=3`, counts giving `P=[0,2,2,5,7,9,11,12]`, `num_distribute=12`. Expected blocked-by-thread outputs: thread 0 `(slot,within)=[(0,1),(2,0),(4,0)]`, thread 1 `[(0,0),(3,1),(5,1)]`, thread 2 `[(2,2),(3,0),(5,0)]`, thread 3 `[(2,1),(4,1),(6,0)]`, all `outElements=3`, final `work_sum` all zero.
+- `assign_striped.full_distribution`: `T=4,E=2,M=3`, counts giving `P=[0,2,2,5,7,9,11,12,12]`, `num_distribute=12`. Expected blocked-by-thread outputs: thread 0 `(slot,within)=[(0,1),(2,0),(4,0)]`, thread 1 `[(0,0),(3,1),(5,1)]`, thread 2 `[(2,2),(3,0),(5,0)]`, thread 3 `[(2,1),(4,1),(6,0)]`, all `outElements=3`, final `work_sum` all zero.
 - `assign_striped.partial_distribution`: same input with `num_distribute=7`; valid outputs are `q=0..6`, invalid `q>=7` are `-1/-1`; `outElements` is `2,2,2,1` for threads `0..3`; final `work_sum=[0,0,0,0,0,2,4,5,5]`.
 - `assign_striped.zero_total`: all input counts zero; `workAvailable` before assignment is zero, every output is `-1/-1`, every `outElements` is zero, and `work_sum` stays zero.
 - `assign_striped.total_below_capacity`: `T=4,E=2,M=3`, total `5`; assert `num_distribute>M*T` is clamped and invalid slots are sentinelised.
@@ -362,6 +362,21 @@ The S4b Blelloch sweep was factored into `WD_SCAN_TREE(values, op, identity, siz
 - The max scan is followed by the shared transpose at `:141-148` before materialising striped outputs; skipping it would produce blocked ownership and is forbidden.
 - `outElements` starts at `M` and is lowered while iterating `j=M-1..0`; the first invalid `j` becomes the return value. Valid entries with larger `j` are unaffected.
 - Prefix consumption uses `work_sum[lid+i*T+1]=max(0,work_sum[lid+i*T+1]-num_distribute)` from `:186-192`, with a barrier before and after, and must not be rewritten as `C[k]-=d`.
+
+### S4e implementation decisions
+
+`wd_assign_striped` keeps GALATIC's ordering: clear the start map, write starts, clamp the request, scan the blocked owners, transpose to striped layout, materialise outputs, then consume prefixes. The transpose is mandatory; reading blocked owners directly would return the wrong owner for striped work indices.
+
+Outputs are returned in per-thread arrays at `lid*M+j` even though the work index is `q=j*T+lid`. Invalid striped entries are explicitly `-1/-1`. Consumption subtracts the clamped limit from `work_sum`, not from per-thread counts, which is required for the two-call residual case.
+
+The test helper first read the scalar work-element buffer directly into an array of two-int structs, which only filled half the structs and produced shifted owners. Both scalar output buffers are now read into separate vectors and packed into `(slot, within)` pairs.
+
+### S4e verification
+
+- Targeted build: `python3 ./build.py --build-dir=build --build-type=Release --nt=4 --tests=YES --target=test_opencl_work_distribution` — passed.
+- Targeted tests: `./build/tests/test_opencl_work_distribution --gtest_filter='config.*:reference.*:scan_sum.*:initialize.*:max_scan.*:assign_striped.*'` — 35 tests passed, 0 skipped.
+- Style: `clang-format --dry-run -Werror src/opencl/cl_work_distribution.hpp tests/test_opencl_work_distribution.cpp` — passed.
+- Full quality gate: build, all unit tests (0 failures, 0 skipped), clang-format v21 over `include/`, `src/`, `tests/`, `examples/`, Doxygen and pdoc — passed.
 
 #### S4f: `assignWorkAllThreads<true, M>` (blocked output)
 
