@@ -1,5 +1,7 @@
 #include "test_common.hpp"
 
+#include <spla.hpp>
+
 #include <opencl/cl_work_distribution.hpp>
 
 #include <algorithm>
@@ -10,6 +12,15 @@
 using uint = spla::uint;
 
 using namespace spla::cl_mxm;
+
+static bool ensure_opencl() {
+    auto* library = spla::Library::get();
+    if (library->get_accelerator() != nullptr) {
+        return true;
+    }
+    return library->set_accelerator(spla::AcceleratorType::OpenCL) == spla::Status::Ok &&
+           library->get_accelerator() != nullptr;
+}
 
 struct ReferenceAssignment {
     int slot;
@@ -107,6 +118,58 @@ static std::vector<int> consume_prefix(const std::vector<int>& prefix, int amoun
         consumed[i] = std::max(0, consumed[i] - amount);
     }
     return consumed;
+}
+
+static WorkDistributionBuffers make_scan_buffers(spla::CLAlloc* allocator, const WorkDistributionConfig& config) {
+    WorkDistributionBuffers buffers;
+    buffers.allocator               = allocator;
+    buffers.work_sum_bytes          = work_sum_slots(config) * sizeof(int);
+    buffers.work_element_out_bytes  = work_offsets_slots(config) * sizeof(int);
+    buffers.within_element_id_bytes = work_offsets_slots(config) * sizeof(int);
+    buffers.num_distribute          = 0;
+    return buffers;
+}
+
+struct ScanRunResult {
+    spla::Status     status;
+    std::vector<int> output;
+};
+
+static ScanRunResult run_scan_case(const WorkDistributionConfig&  config,
+                                   const std::vector<int>&        counts,
+                                   uint                           num_items,
+                                   const WorkDistributionBuffers* override_buffers = nullptr) {
+    auto* accelerator = spla::get_acc_cl();
+    auto* allocator   = accelerator->get_alloc_tmp();
+    auto& queue       = accelerator->get_queue_default();
+
+    const std::size_t slots = work_sum_slots(config);
+    const std::size_t bytes = slots * sizeof(int);
+
+    std::vector<int>  host_values(slots, 0);
+    const std::size_t copy_count = std::min<std::size_t>(counts.size(), num_items);
+    for (std::size_t i = 0; i < copy_count; ++i) {
+        host_values[i + 1u] = counts[i];
+    }
+
+    WorkDistributionBuffers buffers = make_scan_buffers(allocator, config);
+    if (override_buffers != nullptr) {
+        buffers = *override_buffers;
+    }
+
+    cl::Buffer values(accelerator->get_context(),
+                      CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
+                      bytes,
+                      host_values.data());
+    cl::Buffer result(accelerator->get_context(), CL_MEM_READ_WRITE, bytes);
+
+    ScanRunResult run;
+    run.status = run_scan_sum(queue, config, buffers, values, result, num_items);
+    run.output.assign(slots, 0);
+    if (run.status == spla::Status::Ok) {
+        queue.enqueueReadBuffer(result, CL_TRUE, 0, bytes, run.output.data());
+    }
+    return run;
 }
 
 TEST(config, default_matches_galatic) {
@@ -266,4 +329,100 @@ TEST(reference, consume_prefix) {
     EXPECT_EQ(striped.entries[10].within, -1);
 }
 
-SPLA_GTEST_MAIN
+TEST(scan_sum, all_zero) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(4u, 2u, 3u);
+    const std::vector<int>       counts(8, 0);
+    const ScanRunResult          run = run_scan_case(config, counts, 8u);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    EXPECT_EQ(run.output, build_prefix(counts));
+}
+
+TEST(scan_sum, single_one) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(4u, 2u, 3u);
+    std::vector<int>             counts(8, 0);
+    counts.back()           = 1;
+    const ScanRunResult run = run_scan_case(config, counts, 8u);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    EXPECT_EQ(run.output, std::vector<int>({0, 0, 0, 0, 0, 0, 0, 0, 1}));
+}
+
+TEST(scan_sum, blocked_example) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(4u, 2u, 3u);
+    const std::vector<int>       counts = {1, 0, 2, 1, 0, 3, 4, 0};
+    const ScanRunResult          run    = run_scan_case(config, counts, 8u);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    EXPECT_EQ(run.output, std::vector<int>({0, 1, 1, 3, 4, 4, 7, 11, 11}));
+}
+
+TEST(scan_sum, e1) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(8u, 1u, 3u);
+    const std::vector<int>       counts = {0, 2, 0, 1, 3, 0, 1, 2};
+    const ScanRunResult          run    = run_scan_case(config, counts, 8u);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    EXPECT_EQ(run.output, std::vector<int>({0, 0, 2, 2, 3, 6, 6, 7, 9}));
+}
+
+TEST(scan_sum, non_power_of_two) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(4u, 3u, 3u);
+    const std::vector<int>       counts = {1, 0, 2, 0, 3, 1, 0, 2, 0, 1, 1, 0};
+    ASSERT_EQ(scan_sum_pow2(config), 16u);
+
+    const ScanRunResult run = run_scan_case(config, counts, 12u);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    ASSERT_EQ(run.output.size(), 13u);
+    EXPECT_EQ(run.output, build_prefix(counts));
+}
+
+TEST(scan_sum, production) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = from_work_split(WorkSplitConfig{});
+    std::vector<int>             counts;
+    uint                         state = 12345u;
+    for (uint i = 0; i < 256u; ++i) {
+        state = state * 1664525u + 1013904223u;
+        counts.push_back(static_cast<int>(state % 7u));
+    }
+
+    const ScanRunResult run = run_scan_case(config, counts, 256u);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    EXPECT_EQ(run.output, build_prefix(counts));
+}
+
+TEST(scan_sum, argument_validation) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config  = make_config(4u, 2u, 3u);
+    WorkDistributionBuffers      buffers = make_scan_buffers(spla::get_acc_cl()->get_alloc_tmp(), config);
+    buffers.work_sum_bytes -= sizeof(int);
+    EXPECT_EQ(run_scan_case(config, std::vector<int>(8, 1), 8u, &buffers).status, spla::Status::InvalidArgument);
+    EXPECT_EQ(run_scan_case(config, std::vector<int>(8, 1), 9u).status, spla::Status::InvalidArgument);
+    EXPECT_EQ(run_scan_case(make_config(3u, 2u, 3u), std::vector<int>(8, 1), 8u).status,
+              spla::Status::InvalidArgument);
+}
+
+SPLA_GTEST_MAIN_WITH_FINALIZE

@@ -502,3 +502,33 @@ scratch) using 32 banks by default, matching `common_def.cl`.
 - Targeted build: `python3 ./build.py --build-dir=build --build-type=Release --nt=4 --tests=YES --target=test_opencl_work_distribution` — passed.
 - Targeted tests: `./build/tests/test_opencl_work_distribution --gtest_filter='config.*:reference.*'` — 6 tests passed, 0 skipped.
 - Style: `clang-format --dry-run -Werror src/opencl/cl_work_distribution.hpp tests/test_opencl_work_distribution.cpp` — passed.
+
+### S4b implementation decisions
+
+`wd_scan_sum` follows CUB's blocked `InclusiveSum` arrangement but is a local-memory
+Blelloch scan, not a CUDA dependency. The down sweep alone yields an exclusive
+scan, so each thread keeps its original items in private `original[]` and adds
+them back when writing prefixes. Padding outside `num_items` uses additive
+identity zero and is never written to the host-visible result buffer.
+
+The initial direct port of `prefix_sum.cl` processed one tree task per thread and
+failed `scan_sum.non_power_of_two` when `WD_SCAN_SUM_SIZE > 2 * WD_THREADS`. Both
+sweeps now iterate tree tasks with stride `WD_THREADS`, preserving the
+`WARP_SIZE`-based barrier placement for the common `scan_sum_pow2 == 2 * threads`
+case. A second correction made at the same time was to add the original items
+back after the down sweep; without it `scan_sum.blocked_example` and the other
+prefix cases were short by their own count.
+
+`make_work_distribution_program()` uses one generated source string and one
+`CLProgramBuilder` name for every S4 kernel; only defines and kernel name change,
+so the cached-program model stays intact. `src/opencl/generated/auto_work_distribution.hpp`
+is produced by `python3 ./generate.py`; unrelated tracked generated headers are
+restored with `git checkout -- src/opencl/generated` after generation. Tests use
+direct host-visible `cl::Buffer` objects because `CLAlloc` buffers are created
+with `CL_MEM_HOST_NO_ACCESS`.
+
+### S4b verification
+
+- Targeted build: `python3 ./build.py --build-dir=build --build-type=Release --nt=4 --tests=YES --target=test_opencl_work_distribution` — passed.
+- Targeted tests: `./build/tests/test_opencl_work_distribution --gtest_filter='config.*:reference.*:scan_sum.*'` — 13 tests passed, 0 skipped.
+- Style: `clang-format --dry-run -Werror src/opencl/cl_work_distribution.hpp tests/test_opencl_work_distribution.cpp` — passed.

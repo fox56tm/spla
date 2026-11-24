@@ -4,6 +4,8 @@
 #include <opencl/cl_accelerator.hpp>
 #include <opencl/cl_alloc.hpp>
 #include <opencl/cl_mxm_work_split.hpp>
+#include <opencl/cl_program_builder.hpp>
+#include <opencl/generated/auto_work_distribution.hpp>
 
 #include <spla/config.hpp>
 
@@ -125,6 +127,53 @@ namespace spla {
                 return Status::InvalidArgument;
             }
 
+            return Status::Ok;
+        }
+
+        static inline CLProgramBuilder make_work_distribution_program(const WorkDistributionConfig& config) {
+            auto*            accelerator = get_acc_cl();
+            CLProgramBuilder builder;
+            builder.set_name("work_distribution")
+                    .add_define("WD_THREADS", static_cast<int>(config.threads))
+                    .add_define("WD_ELEMENTS_PER_THREAD_IN", static_cast<int>(config.elements_per_thread_in))
+                    .add_define("WD_MAX_ELEMENTS_PER_THREAD_OUT",
+                                static_cast<int>(config.max_elements_per_thread_out))
+                    .add_define("WD_SCAN_SUM_SIZE", static_cast<int>(scan_sum_pow2(config)))
+                    .add_define("WD_SCAN_MAX_SIZE", static_cast<int>(scan_max_pow2(config)))
+                    .add_define("WD_BLOCKIN", static_cast<int>(config.block_in))
+                    .add_define("WD_BLOCKOUT", static_cast<int>(config.block_out))
+                    .add_define("WARP_SIZE", static_cast<int>(accelerator->get_wave_size()))
+                    .add_define("LM_NUM_MEM_BANKS", static_cast<int>(accelerator->get_num_of_mem_banks()))
+                    .set_source(source_work_distribution)
+                    .acquire();
+            return builder;
+        }
+
+        static inline Status run_scan_sum(cl::CommandQueue&              queue,
+                                          const WorkDistributionConfig&  config,
+                                          const WorkDistributionBuffers& buffers,
+                                          cl::Buffer&                    values,
+                                          cl::Buffer&                    result,
+                                          uint                           num_items) {
+            if (get_acc_cl() == nullptr) {
+                return Status::NoAcceleration;
+            }
+            if (validate_config(config) != Status::Ok || validate_buffers(config, buffers) != Status::Ok ||
+                num_items > config.threads * config.elements_per_thread_in || values.get() == nullptr ||
+                result.get() == nullptr) {
+                return Status::InvalidArgument;
+            }
+
+            auto builder = make_work_distribution_program(config);
+            auto kernel  = builder.make_kernel("wd_scan_sum_kernel");
+            kernel.setArg(0, values);
+            kernel.setArg(1, result);
+            kernel.setArg(2, num_items);
+
+            queue.enqueueNDRangeKernel(kernel,
+                                       cl::NDRange(),
+                                       cl::NDRange(config.threads),
+                                       cl::NDRange(config.threads));
             return Status::Ok;
         }
 
