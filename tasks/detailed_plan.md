@@ -409,7 +409,7 @@ Blocked output deliberately keeps stale owner values for invalid slots and write
 - Style: `clang-format --dry-run -Werror src/opencl/cl_work_distribution.hpp tests/test_opencl_work_distribution.cpp` — passed.
 - Full quality gate: build, all unit tests (0 failures, 0 skipped), clang-format v21 over `include/`, `src/`, `tests/`, `examples/`, Doxygen and pdoc — passed.
 
-#### S4g: `workAvailable` and `removework` state operations
+#### S4g: `workAvailable` and `removework` state operations [done 391dce02]
 
 **Code:** add `wd_work_available(...)` and `wd_remove_work(...)` to `work_distribution.cl`, plus a `wd_state_kernel` and `run_state(...)` in `cl_work_distribution.hpp`. `wd_work_available` performs a volatile load of `work_sum[T*E]`; `wd_remove_work` subtracts `amount` from every `work_sum[lid+i*T+1]` and clamps at zero without an internal barrier, matching `WorkDistribution.cuh:312-327`.
 
