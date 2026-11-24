@@ -4,8 +4,7 @@ Integration branch: `gsv/agentify` (stacked mode). Feature branch: `mxm-opencl`.
 
 Scope of this plan is the GALATIC step-1 preparation (pool-size estimation and
 allocation of the two GPU buffers) plus the work-distribution increments planned
-in `/home/dmitry-sergeev/SPLA/impl_plan.md`. S3a and S3b are done; S4-S7 remain
-pending there.
+in `/home/dmitry-sergeev/SPLA/impl_plan.md`. S3a and S3b are done.
 
 ### S1: Add chunk pool size estimator [done 10b92c67]
 
@@ -201,6 +200,211 @@ truth for the kernel code.
 - Custom budgets are expressed through `WorkSplitConfig`, so the default
   configuration reproduces GALATIC while tests can set smaller values.
 
+### S4: Port GALATIC `WorkDistribution.cuh` to OpenCL
+
+Integration branch: `gsv/agentify` (stacked mode). Feature branch: `mxm-opencl`.
+This increment continues task #252 from S3b. It ports
+`GALATIC/include/device/WorkDistribution.cuh` into the OpenCL architecture used by
+the completed S1–S3b increments. User guidance resolved the three planning
+ambiguities: OpenCL port, proceed with the on-disk documents because the
+referenced `impl_plan.md` is absent, and exclude the unused
+`assignWorkAllThreads_depricated` function. No deleted content was inspected.
+
+Source-of-truth note: the authoritative semantic reference is
+`GALATIC/include/device/WorkDistribution.cuh:46-327`; CUB behaviour was observed
+in `cub/cub/block/block_scan.cuh` (array `InclusiveSum` and `InclusiveScan` with
+`cub::Max`, blocked arrangement) and is reimplemented with local-memory scans,
+not by adding a CUDA/CUB dependency to spla.
+
+#### S4a: Host-side WorkDistribution contract and CPU reference model
+
+**Code:** new `src/opencl/cl_work_distribution.hpp` in `spla::cl_mxm` with
+`WorkDistributionConfig`, `WorkDistributionBuffers`, `validate_config()`,
+`validate_buffers()`, derived size helpers (`work_sum_slots()`,
+`work_offsets_slots()`, `scan_sum_pow2()`, `scan_max_pow2()`,
+`local_memory_bytes()`) and `from_work_split(const WorkSplitConfig&)`. Register
+the header in `SRC_OPENCL` in `CMakeLists.txt`. Reuse `WorkSplitConfig` and its
+derived `combine_elements()` from `src/opencl/cl_mxm_work_split.hpp`, `spla::Status`
+from `include/spla/config.hpp`, and `CLAccelerator::get_max_wgs()`,
+`get_max_local_mem()` and `get_wave_size()`. Add
+`tests/test_opencl_work_distribution.cpp` with CPU-only reference helpers for
+prefix construction, start-map/prefix-max ownership, assignment and prefix
+consumption; register it inside `if (SPLA_BUILD_OPENCL)` in
+`tests/CMakeLists.txt` with the same private include dirs as
+`test_opencl_mxm_work_split`.
+
+**Tests:** new GoogleTest suites `config.*` and `reference.*` in
+`tests/test_opencl_work_distribution.cpp`; no OpenCL context is created in this
+subtask. `config.default_matches_galatic` checks the effective GALATIC
+instantiation derived from `WorkSplitConfig`: `threads=128`,
+`elements_per_thread_in=2`, `max_elements_per_thread_out=3`, `block_in=0`,
+`block_out=0`, `work_sum_slots=257`, `work_offsets_slots=384`,
+`scan_sum_pow2=256`, `scan_max_pow2=512`. `config.merge_variants` checks
+MergeSimple (`E=2,M=4`), MergeMaxChunks (`E=1,M=4`) and
+MergeGeneralized (`E=2,M=4`) shapes without changing semantics.
+`config.rejects_invalid` covers `threads=0`, non-power-of-two `threads`,
+`elements_per_thread_in=0`, `max_elements_per_thread_out=0`,
+`num_distribute<0`, `threads>get_max_wgs()`, local-memory bytes above
+`get_max_local_mem()`, null `CLAlloc*`, short `work_sum`, short
+`work_element_out`/`within_element_id` buffers and a copy constructed from an
+inconsistent `WorkSplitConfig`. `reference.initialize_prefix` checks
+`work_sum[0]=0`, `work_sum[k+1]=P[k]` and `P[k]-P[k-1]=C[k]` for zero, single,
+mixed and `-1`-sentinel-free count vectors. `reference.owner_mapping` checks
+the start-map/prefix-max owner for empty slots, zero total work, `v == M*T`
+exclusion and both `q=M*tid+j` and `q=tid+j*T` index orders.
+`reference.consume_prefix` checks `P'[k]=max(0,P[k]-d)` for `d=0`, `d<total`,
+`d==total`, `d>total` and repeated application. Every expected value is written
+as a literal or computed by a plain loop independent of the GPU path.
+
+**Docs:** record the host contract and the CPU reference semantics in this file;
+mirror the updated plan to issue #252. No public API is introduced, so no
+Doxygen, README or Python doc update is required.
+
+**Spec:**
+- `WorkDistributionConfig` fields are `uint threads`, `uint elements_per_thread_in`, `uint max_elements_per_thread_out`, `uint block_in`, `uint block_out`. The two layout flags are `0/1` integers so they can be passed directly as OpenCL defines; they default to the SpGEMM configuration (`0`, `0`).
+- Host validation requires `threads>0`, power-of-two `threads`, positive `E` and `M`, `threads<=get_max_wgs()`, `threads*E+1<=INT_MAX`, `threads*M<=INT_MAX`, and `local_memory_bytes()<=get_max_local_mem()`. Power-of-two `threads` is required by the unrolled Blelloch scan, the same assumption already made by `src/opencl/kernels/prefix_sum.cl`.
+- `scan_sum_pow2()` is the smallest power of two `>= threads*elements_per_thread_in`; `scan_max_pow2()` is the smallest power of two `>= threads*max_elements_per_thread_out`. Padding is outside the returned slot counts and is accounted for in `local_memory_bytes()`.
+- `from_work_split()` maps `threads` to `WorkSplitConfig::threads`, `elements_per_thread_in` to `nnz_per_thread`, `max_elements_per_thread_out` to `combine_elements()`, and leaves both layout flags at the SpGEMM values. All other GALATIC/GALATIC-derived configurations are expressed by explicit field values, never by special-casing inside the kernel.
+- The CPU reference reproduces `GALATIC/include/device/WorkDistribution.cuh:109-119` exactly: a slot `k` contributes `work_offsets[P[k]]=k` only when `C[k]>0` and `P[k] < M*T`; owner of work index `q` is the maximum such `k` with `P[k]<=q`, with `0` when none exists.
+- The CPU reference reproduces the reverse `within` index from `:158` and `:178`: `within=P[owner+1]-q-1`, so the last work element of a producer has `within=0` and the first has `within=C[owner]-1`.
+
+#### S4b: Local-memory inclusive-sum scan (CUB `InclusiveSum` equivalent)
+
+**Code:** add `src/opencl/kernels/work_distribution.cl` with `wd_scan_sum(...)`, a block-collective inclusive scan over `WD_SCAN_SUM_SIZE` local `int` values, and a `wd_scan_sum_kernel` test entry point. Generate `src/opencl/generated/auto_work_distribution.hpp` with `python3 ./generate.py` (never edit by hand). Extend `cl_work_distribution.hpp` with `run_scan_sum(...)` using `CLProgramBuilder` (`name="work_distribution"`, defines `WD_THREADS`, `WD_ELEMENTS_PER_THREAD_IN`, `WD_MAX_ELEMENTS_PER_THREAD_OUT`, `WD_SCAN_SUM_SIZE`, `WD_SCAN_MAX_SIZE`, `WD_BLOCKIN`, `WD_BLOCKOUT`, `WARP_SIZE`, `LM_NUM_MEM_BANKS`) and a single-work-group launch. Reuse the unrolled Blelloch sweep structure and `LM_ADDR`/`LM_SIZE` bank-conflict avoidance from `src/opencl/kernels/prefix_sum.cl:35-114` and `src/opencl/kernels/common_func.cl:30-34`.
+
+**Tests:** extend `tests/test_opencl_work_distribution.cpp` with `scan_sum.*` cases; run with `ensure_opencl()` and `SPLA_GTEST_MAIN_WITH_FINALIZE`.
+- `scan_sum.all_zero`: `T=4,E=2`, eight zero inputs; all eight outputs and the padded tail are zero.
+- `scan_sum.single_one`: one non-zero at the last logical slot, verifying that every earlier prefix is zero and every later prefix is one.
+- `scan_sum.blocked_example`: blocked counts `[1,0,2,1,0,3,4,0]`; expected prefixes `[1,1,3,4,4,7,11,11]`.
+- `scan_sum.e1`: `E=1` and `T=8`, verifying `k=lid` layout and no transpose range.
+- `scan_sum.non_power_of_two`: `T=4,E=3` (12 items padded to 16); padding initialised to zero and excluded from the output.
+- `scan_sum.production`: `T=128,E=2`, deterministic pseudo-random non-negative counts with a fixed seed; compare all 256 prefixes against the CPU reference.
+- `scan_sum.argument_validation`: buffer too short for `T*E+1` ints, `num_items` beyond the reference range and a config rejected by S4a produce `Status::InvalidArgument` with no enqueue.
+
+**Docs:** record that the scan mirrors CUB's array `InclusiveSum` blocked arrangement (`cub/cub/block/block_scan.cuh:1440-1489`) and that padding uses additive identity zero; mirror the plan to issue #252. No public Doxygen/README change.
+
+**Spec:**
+- The helper receives `volatile __local int* values`, `uint lid`, and operates on `WD_SCAN_SUM_SIZE`; the caller fills indices `[0, WD_THREADS*WD_ELEMENTS_PER_THREAD_IN)` with raw counts and indices beyond that with zero.
+- All work-items in the work-group call the helper in the same order. Barriers are placed with the same `WARP_SIZE`-based conditions as `prefix_sum.cl:39-48,56-69` so that no barrier is divergence-dependent.
+- The kernel writes only the first `WD_THREADS*WD_ELEMENTS_PER_THREAD_IN` prefix values to the global output buffer; it must not write padded values into the host-visible buffer.
+- `CLProgramBuilder::acquire()` is used with the same `source_work_distribution` string for every subsequent S4 kernel; only defines and kernel name change, preserving the cached-program model.
+
+#### S4c: `initialize<BLOCKIN>` device function
+
+**Code:** add `wd_initialize(...)` to `work_distribution.cl` and a `wd_initialize_kernel` test entry point; extend `cl_work_distribution.hpp` with `run_initialize(...)`. The function takes `volatile __local int* work_sum`, local scan scratch, per-thread `thread_work_count[WD_ELEMENTS_PER_THREAD_IN]` and `lid`. It performs the `BLOCKIN=false` transpose through `work_sum` exactly as `WorkDistribution.cuh:72-82`, calls the S4b sum scan, stores `work_sum[slot+1]=P[slot]`, sets `work_sum[0]=0`, and synchronises.
+
+**Tests:** extend `tests/test_opencl_work_distribution.cpp` with `initialize.*` cases.
+- `initialize.blockin_true`: the S4b blocked example; assert the full nine-entry `work_sum` is `[0,1,1,3,4,4,7,11,11]` and that each thread's returned `thread_work_count` equals its inclusive prefixes `[1,1]`, `[3,4]`, `[4,7]`, `[11,11]`.
+- `initialize.blockin_false_transpose`: the same logical counts supplied interleaved as `thread_work_count[tid,i]=C[i*T+tid]`, i.e. `i=0:[1,2,0,4]`, `i=1:[0,1,3,0]`; assert byte-for-byte identical `work_sum` and blocked clobbered counts to `blockin_true`.
+- `initialize.e1_layouts_identical`: `E=1`, `T=8`, both `BLOCKIN=0` and `BLOCKIN=1`; assert identical outputs and that no transpose-only barriers change results.
+- `initialize.zero_counts`: all counts zero; assert every prefix is zero.
+- `initialize.non_power_of_two_slots`: `T=4,E=3`, non-trivial counts; assert only the 12 real prefixes are written and the sentinel remains zero after padding.
+- `initialize.buffer_validation`: short work-sum buffer, short input counts buffer, and an unsupported `BLOCKIN` value return `Status::InvalidArgument` without launching.
+
+**Docs:** record the two accepted input layouts and the fact that `thread_work_count` is clobbered (CUB scan output), because future SpGEMM kernels must reload original counts after this call; mirror the plan to issue #252. No public API documentation.
+
+**Spec:**
+- For `BLOCKIN=false` and `E=1`, no transpose is performed because both layouts coincide; for `E>1`, the staging write is `work_sum[lid+i*T+1]=thread_work_count[i]`, followed by a barrier, then `thread_work_count[i]=work_sum[lid*E+i+1]`.
+- The scan is in-place on `thread_work_count`, matching `SimpleScanT(sum_space).InclusiveSum(thread_work_count, thread_work_count)` at `WorkDistribution.cuh:83`.
+- All count values are signed `int`; negative values are outside the GALATIC contract and are not silently clamped. Host tests use non-negative values only.
+
+#### S4d: Local-memory inclusive-max scan (CUB `InclusiveScan(..., cub::Max())` equivalent)
+
+**Code:** add `wd_scan_max(...)` to `work_distribution.cl` and a `wd_max_scan_kernel` test entry point; extend `cl_work_distribution.hpp` with `run_max_scan(...)`. The helper scans `WD_SCAN_MAX_SIZE` local `int` values with the max operator. Padding uses `WD_INT_MIN` (`-2147483647-1`) so it cannot become an owner. Reuse the same unrolled Blelloch sweep structure as S4b.
+
+**Tests:** extend `tests/test_opencl_work_distribution.cpp` with `max_scan.*` cases.
+- `max_scan.blocked_example`: `T=4,M=3`, sparse start markers at blocked indices `0,2,5,7,9,11`; expected prefix-max output `[0,0,2,2,2,3,3,4,4,5,5,6]`.
+- `max_scan.all_zero`: every slot zero; expected owner `0` for every index.
+- `max_scan.single_start_at_zero`: one marker at index 0; every later index owns slot 0.
+- `max_scan.boundary_excluded`: a marker at `M*T` is not written by the producer; the last included index still owns the previous marker.
+- `max_scan.m1`: `M=1` and `T=8`, verifying one item per thread.
+- `max_scan.non_power_of_two`: `T=4,M=3` (12 items padded to 16) and `T=128,M=3` (384 items padded to 512); assert `WD_INT_MIN` padding does not alter any real output.
+- `max_scan.production_m4`: `T=128,M=4`, deterministic sparse marker vector; compare every blocked output to the CPU prefix-max reference.
+
+**Docs:** record the mapping from CUB's blocked array scan to the local flattened index `j*WD_THREADS+lid`, and record why max-identity padding is `WD_INT_MIN` rather than zero; mirror the plan to issue #252. No public documentation.
+
+**Spec:**
+- The caller fills `work_offsets[j*T+lid]` with slot ids for the blocked output index `q=M*lid+j`, and zero elsewhere; this is the layout read at `WorkDistribution.cuh:129`.
+- The scan itself is performed with each `j` independent across threads, exactly like the CUB array overload at `cub/cub/block/block_scan.cuh:1911-1929`; it must not be replaced by a single serial max over all threads.
+- Output remains in blocked layout; the transpose for `BLOCKOUT=false` belongs to S4e, not to this helper.
+
+#### S4e: `assignWorkAllThreads<false, M>` (striped output)
+
+**Code:** add `wd_assign(...)` to `work_distribution.cl` with only the `WD_BLOCKOUT=0` branch implemented, plus `wd_assign_striped_kernel` and `run_assign_striped(...)`. It clears `work_offsets`, writes the start map, clamps `num_distribute` to `work_sum[T*E]`, performs the S4d max scan, transposes through local memory, materialises `(work_element_out[j], within_element_id[j])` for `q=lid+j*T`, writes `-1/-1` for `q>=num_distribute`, and consumes the prefix with `max(0,P[d]-num_distribute)`.
+
+**Tests:** extend `tests/test_opencl_work_distribution.cpp` with `assign_striped.*` cases.
+- `assign_striped.full_distribution`: `T=4,E=2,M=3`, counts giving `P=[0,2,2,5,7,9,11,12]`, `num_distribute=12`. Expected blocked-by-thread outputs: thread 0 `(slot,within)=[(0,1),(2,0),(4,0)]`, thread 1 `[(0,0),(3,1),(5,1)]`, thread 2 `[(2,2),(3,0),(5,0)]`, thread 3 `[(2,1),(4,1),(6,0)]`, all `outElements=3`, final `work_sum` all zero.
+- `assign_striped.partial_distribution`: same input with `num_distribute=7`; valid outputs are `q=0..6`, invalid `q>=7` are `-1/-1`; `outElements` is `2,2,2,1` for threads `0..3`; final `work_sum=[0,0,0,0,0,2,4,5,5]`.
+- `assign_striped.zero_total`: all input counts zero; `workAvailable` before assignment is zero, every output is `-1/-1`, every `outElements` is zero, and `work_sum` stays zero.
+- `assign_striped.total_below_capacity`: `T=4,E=2,M=3`, total `5`; assert `num_distribute>M*T` is clamped and invalid slots are sentinelised.
+- `assign_striped.total_above_capacity_two_calls`: total `17`, capacity `12`; first call returns the first 12 work indices and leaves total `5`; second call returns the residual using the consumed prefix. The concatenated `(slot,within)` stream is compared to one CPU reference pass over `q=0..16`.
+- `assign_striped.reverse_within`: explicit single-producer case with `C[k]=4`; `within` for the four work indices is `3,2,1,0`, proving the end-relative index from `WorkDistribution.cuh:158`.
+- `assign_striped.zero_num_distribute`: returns zero elements and leaves `work_sum` unchanged.
+- `assign_striped.buffer_validation`: `num_distribute<0`, short output buffers and short `work_sum` return `Status::InvalidArgument`.
+
+**Docs:** record that striped output uses `q=lid+j*T`, that invalid tail entries are explicitly `-1/-1`, and that consumption happens in prefix space (not by subtracting from per-thread counts); mirror the plan to issue #252. No public documentation.
+
+**Spec:**
+- Start-map condition is `v < M*T && v != vn` from `WorkDistribution.cuh:113-117`; slots beginning at exactly `M*T` are not mapped.
+- The max scan is followed by the shared transpose at `:141-148` before materialising striped outputs; skipping it would produce blocked ownership and is forbidden.
+- `outElements` starts at `M` and is lowered while iterating `j=M-1..0`; the first invalid `j` becomes the return value. Valid entries with larger `j` are unaffected.
+- Prefix consumption uses `work_sum[lid+i*T+1]=max(0,work_sum[lid+i*T+1]-num_distribute)` from `:186-192`, with a barrier before and after, and must not be rewritten as `C[k]-=d`.
+
+#### S4f: `assignWorkAllThreads<true, M>` (blocked output)
+
+**Code:** extend `wd_assign(...)` with the `WD_BLOCKOUT=1` branch and add `wd_assign_blocked_kernel` plus `run_assign_blocked(...)`. The branch materialises outputs for `q=M*lid+j`, computes `within` for every `j`, lowers `outElements` when `q>=num_distribute`, and deliberately leaves stale `work_element_out` values for invalid entries as GALATIC does.
+
+**Tests:** extend `tests/test_opencl_work_distribution.cpp` with `assign_blocked.*` cases.
+- `assign_blocked.full_distribution`: the S4e `P` example, `num_distribute=12`; expected per-thread owners `[(0,0,2),(2,2,3),(3,4,4),(5,5,6)]` and exact `within` values `[1,0,2,2,1,0,1,0,1,0,1,0]` in blocked order, all `outElements=3`.
+- `assign_blocked.partial_distribution`: `num_distribute=7`; `outElements=3,2,1,0`. Invalid entries keep their prefix-max owner and computed `within`; expected stale pairs include `(5,1)` at `q=9`, `(6,0)` at `q=11` and `(4,0)` at `q=8`.
+- `assign_blocked.zero_total`: all zeros; owners are `0`, `outElements=0`, and `within` values are negative (`-q-1`), matching the unguarded GALATIC write at `:178`.
+- `assign_blocked.reverse_within`: single producer with four work elements; blocked `within` sequence is `3,2,1,0`.
+- `assign_blocked.equivalence_with_striped`: for every valid `q`, the owner and `within` from `assign_blocked` equal the corresponding values from `assign_striped` after translating `q=M*lid+j` to `q=lid+j*T`; invalid-entry behaviour is compared only where the layouts intentionally differ.
+
+**Docs:** record that blocked output does not sentinelise invalid entries and that callers must respect `outElements`; mirror the plan to issue #252. No public documentation.
+
+**Spec:**
+- No shared transpose is performed in this branch; the prefix-max result is consumed directly per thread.
+- `within_element_id[j]` is written unconditionally before the `workoffset>=num_distribute` check, preserving GALATIC's stale-value behaviour.
+- The same prefix-consumption loop as S4e runs after the block; both branches must leave identical `work_sum` for the same `num_distribute`.
+
+#### S4g: `workAvailable` and `removework` state operations
+
+**Code:** add `wd_work_available(...)` and `wd_remove_work(...)` to `work_distribution.cl`, plus a `wd_state_kernel` and `run_state(...)` in `cl_work_distribution.hpp`. `wd_work_available` performs a volatile load of `work_sum[T*E]`; `wd_remove_work` subtracts `amount` from every `work_sum[lid+i*T+1]` and clamps at zero without an internal barrier, matching `WorkDistribution.cuh:312-327`.
+
+**Tests:** extend `tests/test_opencl_work_distribution.cpp` with `state.*` cases.
+- `state.available_after_initialize`: `P` example has `workAvailable()==12`.
+- `state.remove_zero`: `amount=0` leaves all prefixes unchanged.
+- `state.remove_exact_and_above_total`: `amount=5` gives `[0,0,0,0,2,4,6,7,7]`; a following `amount=20` makes every prefix zero; a third `amount=20` is idempotent.
+- `state.remove_before_assign`: `removework(5)` then `assignWorkAllThreads<false,3>()` returns the remaining 7 work indices with owners/within computed from the consumed prefix; compare to CPU reference.
+- `state.repeated_assign_until_empty`: total `17`, capacity `12`; call striped assignment twice without reinitialising, assert totals `12` then `5`, then `workAvailable()==0`; concatenated outputs match the CPU reference.
+- `state.explicit_barrier_contract`: test kernel calls `removework` from all threads, executes `barrier(CLK_LOCAL_MEM_FENCE)`, then reads `workAvailable`; this verifies the caller-side synchronisation pattern used by `acSpGEMM_SpGEMM.cuh:454-462`, not an unspecified racing read.
+
+**Docs:** record that `removework` has no internal barrier and that the volatile total load mirrors GALATIC's accepted caller-side race contract; mirror the plan to issue #252. No public documentation.
+
+**Spec:**
+- `removework(amount)` accepts `amount>=0`; host rejects negative values. It does not clamp `amount` to the current total before subtracting, but every resulting prefix is clamped at zero.
+- `workAvailable` reads index `WD_THREADS*WD_ELEMENTS_PER_THREAD_IN` through a `volatile __local int*`.
+- The deprecated GALATIC function `assignWorkAllThreads_depricated` is intentionally not ported: user guidance was "Exclude unused function"; this is recorded as a deliberate, user-approved scope decision, not a simplification made during implementation.
+
+#### S4h: Consumer-kernel reuse and final increment verification
+
+**Code:** add a small consumer kernel entry point in `work_distribution.cl` (or a separate `.cl` file that `#include`s `work_distribution.cl`, regenerated with `python3 ./generate.py`) that loads counts, calls `wd_initialize`, `wd_assign` and `wd_work_available`, and writes the compacted `(slot, within)` stream to global memory. Extend `cl_work_distribution.hpp` with `run_consumer_smoke(...)`. This proves that future SpGEMM/merge kernels can include the header once and instantiate the compile-time variant through defines, instead of copying the scan logic.
+
+**Tests:** extend `tests/test_opencl_work_distribution.cpp` with `consumer.*` cases and run the full increment gate.
+- `consumer.smoke_production_config`: the effective production config `T=128,E=2,M=3`, deterministic non-negative counts with total deliberately greater than and then less than `M*T`; assert the compacted stream and remaining total match the CPU reference from S4a.
+- `consumer.smoke_layout_variants`: repeat with `BLOCKIN=0/1` and `BLOCKOUT=0/1`; only the defined layout mapping changes, the logical `(slot,within)` stream for valid entries is identical.
+- `consumer.include_reuse`: the consumer kernel compiles through `CLProgramBuilder` using `source_work_distribution` and no second copy of `wd_scan_sum`/`wd_scan_max` is defined in the consumer source.
+- Targeted run: build `test_opencl_work_distribution` and run `--gtest_filter='config.*:reference.*:scan_sum.*:initialize.*:max_scan.*:assign_striped.*:assign_blocked.*:state.*:consumer.*'` with 0 failures and 0 skipped when an OpenCL device is available.
+- Full gate: `python ./build.py --build-dir=build --build-type=Release --tests=YES`, `python ./run_tests.py --build-dir=build`, clang-format v21 over `include src tests examples`, Doxygen and pdoc builds, and `git diff --check`.
+
+**Docs:** finalise this S4 record, append the design notes below, mirror the updated `tasks/detailed_plan.md` to the `<!-- detailed-plan -->` comment on issue #252, and verify that no public API documentation change is needed. The `.cl` source and its generated header remain the single source of truth for kernel code.
+
+**Spec:**
+- The consumer kernel is a test/integration seam only; it must not route rows into SIMPLE/MAX_CHUNKS/ITERATIVE categories. That routing belongs to a later multiplication subtask.
+- All kernel variants use one work-group per `WorkDistribution` instance, as GALATIC's class is block-collective; multi-block distribution is outside this subtask.
+- The last commit of the S4 increment carries `Closes #252` as a standalone line only if every planned subtask in this task is complete and the full gate passes.
+
 ## Design Notes (discovered during implementation)
 
 ### Authoritative user guidance
@@ -267,257 +471,34 @@ Code review found three test-side issues, fixed in follow-up commits:
 - Closing-keyword count after the S3b commit: 0; the unpushed S2 commit message was rewritten locally to remove the premature `Closes #252`.
 - Blocked subtasks: none. Skipped tests: none.
 
-# Continuation: GALATIC `WorkDistribution.cuh` port (task #252)
+### WorkDistribution increment guidance
 
-This section continues the same task #252 on the same feature branch
-(`mxm-opencl`, branched from `gsv/agentify`). The S1–S3b records above stay
-untouched. Issue #252 already exists; after this section is written, mirror the
-whole `tasks/detailed_plan.md` into the existing `<!-- detailed-plan -->` comment
-on #252 with `PATCH` (not a new comment), and repeat that mirror after every
-subtask commit. No new issue and no branch change are created by this planning
-step.
+The following answers were given when the WorkDistribution plan was being
+prepared and are preserved verbatim as the authoritative scope record:
 
-Authoritative user guidance for this continuation, quoted verbatim:
+- "OpenCL port (Recommended)"
+- "Proceed with available docs (Recommended)"
+- "Exclude unused function"
 
-- "Simplifying the implementation without a reason is not allowed. If you have doubts, uncertainty, or ambiguity, ask immediately. If you doubt that you can think through a task in detail and detail the tests for it, do not simplify the implementation (see above); instead, break it into even smaller atomic subtasks."
-- "before implementation you need to create the detailed_plan in detailed_plan.md. Issue is already exist (#252), you keep add tasks in existing issue(252) how it already done before."
-- "OpenCL kernel-side header + tests (Recommended)"
-- "Append to tasks/detailed_plan.md (Recommended)"
-- "Skip it, document reason (Recommended)"
+Consequently the missing `/home/dmitry-sergeev/SPLA/impl_plan.md` was not treated
+as available and no deleted content was inspected. `assignWorkAllThreads_depricated`
+is deliberately excluded from S4; this is an user-approved scope decision, not an
+implementation-time simplification.
 
-Scope decision: port `GALATIC/include/device/WorkDistribution.cuh:46-328` 1:1
-into spla's OpenCL kernel model. The only omission is
-`assignWorkAllThreads_depricated` (`:199-310`). Reason: a targeted search shows
-zero call sites in GALATIC; all four live callers use
-`assignWorkAllThreads<false, …>` at
-`acSpGEMM_SpGEMM.cuh:469`, `acSpGEMM_MergeSimple.cuh:213`,
-`acSpGEMM_MergeMaxChunks.cuh:635` and `acSpGEMM_MergeGeneralized.cuh:544`.
-Every remaining member, both `BLOCKIN` values, both `BLOCKOUT` values, all
-barriers, the striped/blocked layouts, the uniform count subtraction and the
-`volatile` total read are in scope.
+### S4a implementation decisions
 
-Reuse analysis: no WorkDistribution implementation exists in spla. Reuse
-`CLProgramBuilder` + generated `.cl` sources from `cl_mxm_work_split.hpp`,
-`CLAlloc`, `spla::Status`, `div_up`/`align` from `src/core/common.hpp`,
-`ensure_opencl()` from `test_opencl_mxm_work_split.cpp:18-25`, and the existing
-`generate.py:41-82` include-inlining pipeline. No new dependency is added;
-CUB's block scan is replaced by an explicit local-memory parallel scan because
-OpenCL C has no CUB. This replacement is an implementation mechanism only: the
-observable prefix-scan results and barrier boundaries must match GALATIC.
+`WorkDistributionBuffers` stores allocator, byte capacities and `num_distribute`
+instead of OpenCL handles in this increment. This keeps the host contract and CPU
+reference testable without creating an OpenCL context; kernel stages bind the
+same byte capacities to `cl::Buffer` objects allocated through `CLAlloc`.
+`WorkDistributionLimits` makes device-dependent limits injectable for tests,
+while `current_work_distribution_limits()` supplies the real accelerator values
+later. `local_memory_bytes()` includes the `LM_SIZE` padding for all four
+local-memory arrays (`work_sum`, sum scan scratch, `work_offsets`, max scan
+scratch) using 32 banks by default, matching `common_def.cl`.
 
-Common verification rules for every subtask below:
+### S4a verification
 
-- Implement → tests → docs → clang-format v21 → quality checks → one commit
-  `(252-S<n>): …` → mark `[done <hash>]` in this file → PATCH the #252 plan
-  comment, strictly one subtask at a time.
-- Targeted test build:
-  `python3 ./build.py --build-dir=build --build-type=Release --nt=4 --tests=YES --target=test_opencl_mxm_work_distribution`.
-- Targeted run:
-  `./build/tests/test_opencl_mxm_work_distribution --gtest_filter='<case patterns>'`.
-- Full gate before task completion: `python ./build.py --build-dir=build --build-type=Release --tests=YES`,
-  `python ./run_tests.py --build-dir=build`, clang-format over `include src tests examples`,
-  `doxygen Doxyfile`, `SPLA_DOCS=true pdoc -o pydocs python/pyspla`, `git diff --check`.
-- A valid validation run must have 0 failures and 0 skipped GPU cases; a run
-  where `ensure_opencl()` skips does not validate this port.
-- CPU references are written line-by-line from the cited GALATIC lines. GPU
-  output is never used to construct an expected value.
-
-### S4: Kernel-side distribution header, parallel scan primitives and test harness
-
-**Code:** New `src/opencl/kernels/mxm_work_distribution.cl` — OpenCL C
-counterpart of the C++ class header: macro-parameterized `THREADS`,
-`INPUT_ELEMENTS_PER_THREAD`, `MAX_ELEMENTS_PER_THREAD_OUT`, `BLOCKIN`,
-`BLOCKOUT`; local structs `WorkDistributionSharedMem`,
-`WorkDistributionScanTemp`, `WorkDistributionOutTemp`; parallel
-`wd_inclusive_sum` and `wd_inclusive_max`. New
-`src/opencl/kernels/mxm_work_distribution_test.cl` with one `wd_test` kernel
-whose `WD_TEST_STAGE` selects SCAN (stage 0). New generated
-`src/opencl/generated/auto_mxm_work_distribution.hpp` and
-`auto_mxm_work_distribution_test.hpp` produced only by
-`python3 ./generate.py`. New internal host wrapper
-`src/opencl/cl_mxm_work_distribution.hpp` with `WorkDistributionConfig`,
-`WorkDistributionInput`, `WorkDistributionResult` and
-`run_work_distribution_test(...)`; register it in `SRC_OPENCL` in
-`CMakeLists.txt`. New `tests/test_opencl_mxm_work_distribution.cpp`,
-registered as `test_opencl_mxm_work_distribution` inside
-`if (SPLA_BUILD_OPENCL)` in `tests/CMakeLists.txt` with the same include dirs
-as `test_opencl_mxm_work_split`.
-
-**Tests:** New gtest file with a reusable CPU reference for blocked-layout
-inclusive sum/max and host-side validation helpers. Cases:
-`scan.sum_single_item` (8 threads × 1 item), `scan.sum_even_items` (4×2),
-`scan.sum_odd_items` (4×3, non-power-of-two total),
-`scan.sum_all_zeros`, `scan.sum_layout_independence` (8×1 vs 4×2 flat prefix
-equality), `scan.max_blocked` (4×3 with interleaved zeros and repeats),
-`scan.max_all_zero`, `scan.max_layout_independence`, and
-`scan.invalid_parameters` (zero threads, zero input items, zero output items,
-input vector size mismatch → `Status::InvalidArgument`, no kernel launch).
-Every case compares the whole output array element-wise with the CPU reference
-and asserts zero skipped tests when an OpenCL device is present.
-
-**Docs:** Record the macro names, generated-file rule and scan contracts in
-this section; no public C/C++ or Python API is introduced, so no Doxygen or
-README update is required. Mirror the updated file to #252's detailed-plan
-comment after the commit.
-
-**Spec:**
-- `wd_inclusive_sum` computes the same blocked-layout inclusive prefix as
-  CUB's `BlockScan<int, THREADS>::InclusiveSum(input, output)` for
-  `ITEMS_PER_THREAD = INPUT_ELEMENTS_PER_THREAD`; logical index is
-  `tid * INPUT_ELEMENTS_PER_THREAD + i`.
-- `wd_inclusive_max` computes the blocked-layout inclusive prefix under
-  `cub::Max()` for `ITEMS_PER_THREAD = MAX_ELEMENTS_PER_THREAD_OUT`; zero
-  entries inherit the previous maximum exactly as CUB's scan does.
-- Both scans use a Hillis–Steele local-memory double-buffer pass with a
-  barrier before the reads and a barrier after the writes of every step; no
-  single-thread fallback is allowed (performance is the primary criterion).
-- `shared_memory` structs are OpenCL C structs with fixed arrays; the C++
-  `SharedTempMemOutT<MAX_ELEMENTS_PER_THREAD_OUT>` template becomes
-  `WorkDistributionOutTemp` sized by the `MAX_ELEMENTS_PER_THREAD_OUT` macro.
-  Add a separate local scratch array for the max scan; this does not change
-  observable results.
-- Host wrapper validates `threads > 0`, both item counts `> 0`, vector sizes
-  `threads * items`, and `int` representability before launching. Program
-  cache name includes all five macro values so different instantiations never
-  share a compiled kernel.
-- The test kernel writes only stage-0 scan outputs in S4; later stages are
-  compiled through the same `WD_TEST_STAGE` switch.
-
-### S5: Shared state, `initialize<BLOCKIN>`, `workAvailable` and `removework`
-
-**Code:** Extend `mxm_work_distribution.cl` with `wd_initialize` (GALATIC
-`:66-91`), `wd_work_available` (`:312-318`) and `wd_remove_work` (`:319-327`).
-Extend `mxm_work_distribution_test.cl` with stages INIT (1) and REMOVE (2),
-and the wrapper with `block_in`, `remove_amount`, `work_sum` and
-`work_available` outputs. Extend the test file with a line-by-line CPU
-reference for these three functions.
-
-**Tests:** Cases `init.blocked_true_ept1`, `init.blocked_true_ept2`,
-`init.striped_false_ept2`, `init.striped_false_ept1_conversion_skipped`,
-`init.mixed_counts_and_zeros`, `init.all_zero`, `available.equals_total`,
-`remove.single_clamped`, `remove.repeated_to_zero`, `remove.zero_amount`,
-`remove.mixed_slots_quirk`, and `init.invalid_counts` (negative item, item
-`> INT_MAX`, cumulative `> INT_MAX` → `InvalidArgument`, no launch, outputs
-unchanged). For every case compare `work_sum[0..N]` including `work_sum[0] = 0`,
-the post-stage total and the raw per-thread counts after `removework`; never
-assert only the total. `remove.mixed_slots_quirk` must encode GALATIC's uniform
-subtraction and `max(0, …)`, not a "fair" per-owner decrement.
-
-**Docs:** Record the striped→blocked conversion rule, the sentinel
-`work_sum[0]`, the volatile total read and the fact that `removework` performs
-no barrier of its own (the caller's `__syncthreads()` is reproduced in the test
-kernel). Mirror the updated plan to #252.
-
-**Spec:**
-- For `BLOCKIN=false && INPUT_ELEMENTS_PER_THREAD > 1`, write
-  `work_sum[tid + i * THREADS + 1] = counts[i]`, barrier, then read back
-  `counts[i] = work_sum[tid * INPUT_ELEMENTS_PER_THREAD + i + 1]`; for
-  `BLOCKIN=true` or one input item, skip this conversion.
-- Run `wd_inclusive_sum` on the blocked `counts`, store
-  `work_sum[tid * INPUT_ELEMENTS_PER_THREAD + i + 1]`, set `work_sum[0] = 0`,
-  then barrier, exactly as `:83-90`.
-- `wd_work_available` reads `work_sum[N]` through a `volatile __local int*`.
-- `wd_remove_work` subtracts the same `amount` from every slot and clamps at
-  zero; it adds no barrier, matching `:319-327`.
-
-### S6: `assignWorkAllThreads` blocked-output path (`BLOCKOUT=true`)
-
-**Code:** Extend `mxm_work_distribution.cl` with the common first half of
-`assignWorkAllThreads` (GALATIC `:93-135`) and the `BLOCKOUT=true` branch
-(`:171-182`), plus the count update from `:186-194`. Extend
-`mxm_work_distribution_test.cl` with stage ASSIGN (3) for `BLOCKOUT=true` and
-outputs `work_element_out`, `within_element_id`, `elements`, post-update
-`work_sum` and `work_available`. Extend wrapper and CPU reference.
-
-**Tests:** Cases `assign_blocked.single_unit`, `assign_blocked.multi_unit_slot`,
-`assign_blocked.zero_total`, `assign_blocked.partial_num_distribute`,
-`assign_blocked.uniform_subtraction_quirk` (slots `[8, 2]`,
-`num_distribute=3` → `[5, 0]`), `assign_blocked.max_out_boundary`,
-`assign_blocked.owner_zero` (first slot starts at global offset 0; later zero
-owner entries must be filled by max-scan), `assign_blocked.consecutive_rounds`
-(two calls without re-initialization: first consumes
-`MAX_OUT*THREADS`, second consumes the tail), and
-`assign_blocked.invalid_num_distribute` (negative or `> INT_MAX` →
-`InvalidArgument`). For every case compare all `MAX_OUT` slots up to the
-reported `elements` per thread, the reported `elements` of every thread, and
-the entire post-update `work_sum`; do not assert padding slots beyond
-`elements`, because GALATIC does not clear them on this path.
-
-**Docs:** Record that the blocked path is the direct analogue of GALATIC
-`:171-182`, including the absent padding cleanup and the uniform subtraction.
-Mirror the updated plan to #252.
-
-**Spec:**
-- Clear all `MAX_OUT*THREADS` `work_offsets`, barrier; for each input slot with
-  `v != vn` and `v < MAX_OUT*THREADS`, write `work_offsets[v] = i*THREADS+tid`;
-  barrier.
-- `num_distribute = min(num_distribute, work_sum[N])`; read
-  `work_element_out[i] = work_offsets[MAX_OUT*tid + i]`; run
-  `wd_inclusive_max` over that thread's array.
-- For `i` from `MAX_OUT-1` down to 0: `workoffset = MAX_OUT*tid + i`,
-  `within_element_id[i] = work_sum[work_element_out[i] + 1] - workoffset - 1`,
-  and when `workoffset >= num_distribute` set `elements = i`.
-- After a barrier, subtract `num_distribute` from every
-  `work_sum[tid + i*THREADS + 1]` with `max(0, …)`, barrier, return `elements`.
-
-### S7: `assignWorkAllThreads` striped-output path (`BLOCKOUT=false`)
-
-**Code:** Add the `BLOCKOUT=false` branch (GALATIC `:137-170`) to the same
-function in `mxm_work_distribution.cl`; extend stage ASSIGN and the CPU
-reference with `block_out=false`.
-
-**Tests:** Cases `assign_striped.matches_reference_mixed`,
-`assign_striped.spgemm_shape` (128 threads × 2 input items × 3 output items),
-`assign_striped.max_out_one`, `assign_striped.partial_num_distribute`
-(`num_distribute < MAX_OUT*THREADS`; all unused slots must be `-1` in both
-output arrays), `assign_striped.exact_capacity`,
-`assign_striped.more_than_capacity_continues`,
-`assign_striped.empty_slots_between_owners`,
-`assign_striped.remove_then_assign` (GALATIC `acSpGEMM_SpGEMM.cuh:452-455`
-order), and `assign_striped.invalid_buffer_sizes`. Compare every thread's
-`elements`, every `work_element_out`/`within_element_id` slot (including `-1`
-padding), the post-update `work_sum` and `work_available` against the CPU
-reference; additionally assert that owner indices always address a slot with
-positive pre-update work.
-
-**Docs:** Record why this is the live GALATIC path, the extra write/read trip
-through `work_offsets`, and the `-1` padding contract. Mirror to #252.
-
-**Spec:**
-- After `wd_inclusive_max`, barrier, write
-  `work_offsets[MAX_OUT*tid + i] = work_element_out[i]` for every `i`, barrier.
-- Iterate `i` from `MAX_OUT-1` down to 0. If `i*THREADS + tid < num_distribute`,
-  read `work_element_out[i] = work_offsets[tid + i*THREADS]` and compute
-  `within_element_id[i] = work_sum[work_element_out[i] + 1] -
-  (tid + i*THREADS) - 1`; otherwise set `elements = i` and both arrays to `-1`.
-- Apply the same count update and final barrier as S6; the function returns
-  `elements` with identical signed `int` semantics.
-
-### S8: GALATIC caller-configuration equivalence and task completion
-
-**Code:** Add named presets to `WorkDistributionConfig` in
-`src/opencl/cl_mxm_work_distribution.hpp`, derived from the existing
-`WorkSplitConfig` where possible: `spgemm` (`BLOCKIN` both ways, input items
-`nnz_per_thread`, output items `combine_elements()`), `merge_simple`
-(`BLOCKIN=true`, input items 2, output items `2 * input_elements_per_thread`),
-`merge_max_chunks` (`BLOCKIN=true`, input items 1, same output items), and
-`merge_generalized` (`BLOCKIN=false`, input items
-`(MERGE_MAX_CHUNKS + THREADS - 1) / THREADS`, same output items). No new device
-code is added in this subtask.
-
-**Tests:** Cases `galatic.spgemm_blocked_input`,
-`galatic.spgemm_striped_input`, `galatic.merge_simple`,
-`galatic.merge_max_chunks`, `galatic.merge_generalized`,
-`galatic.repeated_rounds_to_empty` (full-capacity rounds, flattened owner/
-within pairs equal the CPU reference stream), `galatic.partial_round_quirk`
-(same reference as S7 for `num_distribute < capacity`), `galatic.determinism`
-(two identical runs bit-for-bit equal) and `galatic.full_quality_gate` (the
-common verification rules above, with 0 failures and 0 skipped). Preset values
-are asserted against the cited GALATIC instantiations before each run; no GPU
-result is used to derive an expected value.
-
-**Docs:** Record the preset-to-caller mapping in this section, mark the final
-subtask `[done <hash>]`, ensure the last commit carries `Closes #252` as a
-standalone line, and mirror the final plan to #252. If any subtask above is
-blocked, stop and append the `## Design Notes (discovered during implementation)`
-section required by the `planning` skill instead of closing the task.
+- Targeted build: `python3 ./build.py --build-dir=build --build-type=Release --nt=4 --tests=YES --target=test_opencl_work_distribution` — passed.
+- Targeted tests: `./build/tests/test_opencl_work_distribution --gtest_filter='config.*:reference.*'` — 6 tests passed, 0 skipped.
+- Style: `clang-format --dry-run -Werror src/opencl/cl_work_distribution.hpp tests/test_opencl_work_distribution.cpp` — passed.

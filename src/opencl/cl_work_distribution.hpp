@@ -1,0 +1,134 @@
+#ifndef SPLA_CL_WORK_DISTRIBUTION_HPP
+#define SPLA_CL_WORK_DISTRIBUTION_HPP
+
+#include <opencl/cl_accelerator.hpp>
+#include <opencl/cl_alloc.hpp>
+#include <opencl/cl_mxm_work_split.hpp>
+
+#include <spla/config.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+
+namespace spla {
+    namespace cl_mxm {
+
+        struct WorkDistributionConfig {
+            uint threads                     = 0;
+            uint elements_per_thread_in      = 0;
+            uint max_elements_per_thread_out = 0;
+            uint block_in                    = 0;
+            uint block_out                   = 0;
+        };
+
+        struct WorkDistributionLimits {
+            uint        max_wgs       = std::numeric_limits<uint>::max();
+            std::size_t max_local_mem = std::numeric_limits<std::size_t>::max();
+            uint        mem_banks     = 32;
+        };
+
+        struct WorkDistributionBuffers {
+            CLAlloc*    allocator               = nullptr;
+            std::size_t work_sum_bytes          = 0;
+            std::size_t work_element_out_bytes  = 0;
+            std::size_t within_element_id_bytes = 0;
+            int         num_distribute          = -1;
+        };
+
+        static inline bool is_power_of_two(uint value) {
+            return value != 0 && (value & (value - 1u)) == 0;
+        }
+
+        static inline std::size_t work_sum_slots(const WorkDistributionConfig& config) {
+            return static_cast<std::size_t>(config.threads) * config.elements_per_thread_in + 1u;
+        }
+
+        static inline std::size_t work_offsets_slots(const WorkDistributionConfig& config) {
+            return static_cast<std::size_t>(config.threads) * config.max_elements_per_thread_out;
+        }
+
+        static inline std::size_t pow2_at_least(std::size_t value) {
+            std::size_t result = 1;
+            while (result < value) {
+                result <<= 1u;
+            }
+            return result;
+        }
+
+        static inline std::size_t scan_sum_pow2(const WorkDistributionConfig& config) {
+            return pow2_at_least(static_cast<std::size_t>(config.threads) * config.elements_per_thread_in);
+        }
+
+        static inline std::size_t scan_max_pow2(const WorkDistributionConfig& config) {
+            return pow2_at_least(work_offsets_slots(config));
+        }
+
+        static inline std::size_t local_memory_slots(std::size_t slots, uint mem_banks) {
+            return mem_banks == 0 ? slots : slots + slots / mem_banks;
+        }
+
+        static inline std::size_t local_memory_bytes(const WorkDistributionConfig& config, uint mem_banks = 32) {
+            const std::size_t slots = local_memory_slots(work_sum_slots(config), mem_banks) +
+                                      local_memory_slots(scan_sum_pow2(config), mem_banks) +
+                                      local_memory_slots(work_offsets_slots(config), mem_banks) +
+                                      local_memory_slots(scan_max_pow2(config), mem_banks);
+            return slots * sizeof(int);
+        }
+
+        static inline WorkDistributionConfig from_work_split(const WorkSplitConfig& config) {
+            WorkDistributionConfig result;
+            result.threads                     = config.threads;
+            result.elements_per_thread_in      = config.nnz_per_thread;
+            result.max_elements_per_thread_out = config.combine_elements();
+            result.block_in                    = 0;
+            result.block_out                   = 0;
+            return result;
+        }
+
+        static inline WorkDistributionLimits current_work_distribution_limits() {
+            auto* accelerator = get_acc_cl();
+            if (accelerator == nullptr) {
+                return WorkDistributionLimits{};
+            }
+            return WorkDistributionLimits{accelerator->get_max_wgs(),
+                                          accelerator->get_max_local_mem(),
+                                          accelerator->get_num_of_mem_banks()};
+        }
+
+        static inline Status validate_config(const WorkDistributionConfig& config,
+                                             const WorkDistributionLimits& limits = current_work_distribution_limits()) {
+            if (!is_power_of_two(config.threads) || config.elements_per_thread_in == 0 ||
+                config.max_elements_per_thread_out == 0 || config.block_in > 1 || config.block_out > 1 ||
+                config.threads > limits.max_wgs) {
+                return Status::InvalidArgument;
+            }
+
+            const auto int_max = static_cast<std::size_t>(std::numeric_limits<int>::max());
+            if (work_sum_slots(config) > int_max || work_offsets_slots(config) > int_max ||
+                local_memory_bytes(config, limits.mem_banks) > limits.max_local_mem) {
+                return Status::InvalidArgument;
+            }
+
+            return Status::Ok;
+        }
+
+        static inline Status validate_buffers(const WorkDistributionConfig&  config,
+                                              const WorkDistributionBuffers& buffers) {
+            if (buffers.allocator == nullptr || buffers.num_distribute < 0) {
+                return Status::InvalidArgument;
+            }
+
+            const std::size_t out_bytes = work_offsets_slots(config) * sizeof(int);
+            if (buffers.work_sum_bytes < work_sum_slots(config) * sizeof(int) ||
+                buffers.work_element_out_bytes < out_bytes || buffers.within_element_id_bytes < out_bytes) {
+                return Status::InvalidArgument;
+            }
+
+            return Status::Ok;
+        }
+
+    }// namespace cl_mxm
+}// namespace spla
+
+#endif//SPLA_CL_WORK_DISTRIBUTION_HPP
