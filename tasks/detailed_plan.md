@@ -378,7 +378,7 @@ The test helper first read the scalar work-element buffer directly into an array
 - Style: `clang-format --dry-run -Werror src/opencl/cl_work_distribution.hpp tests/test_opencl_work_distribution.cpp` — passed.
 - Full quality gate: build, all unit tests (0 failures, 0 skipped), clang-format v21 over `include/`, `src/`, `tests/`, `examples/`, Doxygen and pdoc — passed.
 
-#### S4f: `assignWorkAllThreads<true, M>` (blocked output)
+#### S4f: `assignWorkAllThreads<true, M>` (blocked output) [done f3201125]
 
 **Code:** extend `wd_assign(...)` with the `WD_BLOCKOUT=1` branch and add `wd_assign_blocked_kernel` plus `run_assign_blocked(...)`. The branch materialises outputs for `q=M*lid+j`, computes `within` for every `j`, lowers `outElements` when `q>=num_distribute`, and deliberately leaves stale `work_element_out` values for invalid entries as GALATIC does.
 
