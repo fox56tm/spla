@@ -27,7 +27,20 @@
 
 __kernel void determine_block_starts(const int          num_other,
                                      __global const uint* g_offsets,
-                                     __global uint*       g_block_starts) {
+                                     __global uint*       g_block_starts,
+                                     __global ulong*      g_output_row_list_head,
+                                     __global uint*       g_output_row_chunk_count,
+                                     __global uint*       g_output_row_offsets,
+                                     const int            completion_count,
+                                     __global uint*       g_completion_status,
+                                     const int            chunk_alloc_budget,
+                                     __global uint*       g_chunk_alloc_flags,
+                                     const int            shared_rows,
+                                     __global uint*       g_shared_rows_handled,
+                                     __global uint*       g_restart_completion,
+                                     __global uint*       g_chunk_counter,
+                                     const int            chunk_element_budget,
+                                     __global uint*       g_chunk_element_info) {
     const int id = (int) get_global_id(0);
     if (id > num_other) {
         return;
@@ -47,5 +60,24 @@ __kernel void determine_block_starts(const int          num_other,
     if (id == num_other) {
         const int sentinel = b > 0 ? (b + NNZ_PER_BLOCK - 1) / NNZ_PER_BLOCK : 0;
         g_block_starts[sentinel] = (uint) (id - 1);
+    } else {
+        g_output_row_list_head[id] = 0;
+        g_output_row_chunk_count[id] = 0;
+    }
+    g_output_row_offsets[id] = 0;
+
+    for (int i = id; i < completion_count; i += num_other) {
+        g_completion_status[i] = 0;
+    }
+    for (int i = id; i < chunk_alloc_budget; i += num_other) {
+        g_chunk_alloc_flags[i] = 0;
+    }
+    for (int i = id; i < shared_rows; i += num_other) {
+        g_shared_rows_handled[i] = 0;
+        g_restart_completion[i] = 0;
+        g_chunk_counter[i] = 0;
+    }
+    for (int i = id; i < chunk_element_budget; i += num_other) {
+        g_chunk_element_info[i] = 0;
     }
 }

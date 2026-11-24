@@ -4,8 +4,8 @@ Integration branch: `gsv/agentify` (stacked mode). Feature branch: `mxm-opencl`.
 
 Scope of this plan is the GALATIC step-1 preparation (pool-size estimation and
 allocation of the two GPU buffers) plus the work-distribution increments planned
-in `/home/dmitry-sergeev/SPLA/impl_plan.md`. S3a is done; S3b-S7 remain pending
-there.
+in `/home/dmitry-sergeev/SPLA/impl_plan.md`. S3a and S3b are done; S4-S7 remain
+pending there.
 
 ### S1: Add chunk pool size estimator [done 10b92c67]
 
@@ -143,6 +143,64 @@ truth for the kernel code.
   (`threads=128`, `nnz_per_thread=2`, `input_elements_per_thread=2`,
   `retain_elements_per_thread=1`, derived `nnz_per_block=256`).
 
+### S3b: Determine A block starts and clear the state buffers
+
+**Code:** extend the same `determine_block_starts` kernel from S3a in
+`src/opencl/kernels/mxm_work_split.cl`, regenerate
+`src/opencl/generated/auto_mxm_work_split.hpp` with `python3 ./generate.py`, and
+extend `src/opencl/cl_mxm_work_split.hpp`. `WorkSplitConfig` now carries the
+GALATIC constants `chunk_allocations_size=256`, `num_flags=128`,
+`num_counters=3`, `merge_type_counters=4`,
+`generalized_merge_max_path_options=256` and `helper_overhead=4`, with derived
+`chunk_alloc_budget()=391` and
+`chunk_element_budget(last_shared_rows)=last_shared_rows*260`. `WorkSplitState`
+carries `last_shared_rows` and the nine state buffers cleared by GALATIC. The
+external `impl_plan.md` S3b section is authoritative for the reference mapping;
+this section records only the increment boundary and the decisions resolved by
+the updated plan.
+
+**Tests:** extend `tests/test_opencl_mxm_work_split.cpp` with ten `state.*`
+cases: `clears_all_ranges`, `sentinel_scope`, `stride_is_a_rows`,
+`budget_defaults`, `budget_boundaries`, `empty_merge_buffers_ok`,
+`empty_required_rejected`, `custom_generalized_budget`,
+`chunk_counter_boundary` and `invalid_buffer_sizes`. Expected buffers are built
+by a CPU reference that repeats the clearing loops from
+`GALATIC/include/device/acSpGEMM_DetermineBlockStarts.cuh:69-96` line by line;
+GPU results are never used to build expectations. S3a fixtures now provide the
+newly required buffers so the block-start cases stay unchanged.
+
+**Docs:** record the S3b contract in this file and mirror the completed plan to
+issue #252. No public API changes are introduced, so no Doxygen or README update
+is required. The kernel source and generated header remain the single source of
+truth for the kernel code.
+
+**Spec:**
+- S3a and S3b stay in one kernel and one launch, matching the single GALATIC
+  call. S3b adds only the clearing arguments and loops.
+- `output_row_list_head` elements are 64-bit (`cl_ulong`/`std::uint64_t` host
+  side, `ulong` in OpenCL C), as in GALATIC. A 32-bit element would change the
+  stride and leave the upper four bytes unclear.
+- For `id < a_rows`, `output_row_list_head[id]` and
+  `output_row_chunk_count[id]` are cleared; for every active `id <= a_rows`,
+  including the sentinel, `output_row_offsets[id]` is cleared.
+- The strided loops use `a_rows` as stride. They clear the first
+  `requiredBlocks` entries of `completion_status`, the first 391 entries of
+  `chunk_alloc_flags`, the first `last_shared_rows` entries of
+  `shared_rows_handled`, `restart_completion` and `chunk_counter`, and the first
+  `last_shared_rows*260` entries of `chunk_element_info` by default.
+- Host validates `last_shared_rows <= requiredBlocks + 2` and that every buffer
+  with a non-zero clear count is non-null with at least `count * sizeof(element)`
+  bytes. `completion_status` and `chunk_counter` are allocated with
+  `requiredBlocks + 2` entries even though their clear counts are smaller.
+- When a clear count is zero, the corresponding buffer may be unset; the host
+  binds a one-element dummy `cl::Buffer` for that kernel argument. This mirrors
+  the first GALATIC call where the merge buffers are still null and
+  `lastSharedRows=0`.
+- `block_starts` remains always required and is still allocated through
+  `CLAlloc` when unset. No other state buffer is allocated by S3b.
+- Custom budgets are expressed through `WorkSplitConfig`, so the default
+  configuration reproduces GALATIC while tests can set smaller values.
+
 ## Design Notes (discovered during implementation)
 
 ### Authoritative user guidance
@@ -168,6 +226,8 @@ plan, commit per subtask, mark subtasks done and update issue #252.
 - Only S3a
 - Write commit messages and issue comments in English, as already done.
 - Rewrite S2 (recommended)
+- Take the next subtask S3b and do everything the same. If questions or ambiguities arise, ask instead of staying silent. After implementing S3b, verify against the reference.
+- All my questions have been answered in the updated impl_plan.
 
 The scope extension was given after this plan had declared work distribution out
 of scope; it supersedes that earlier declaration. S3a and S3b are separate
@@ -197,8 +257,10 @@ Code review found three test-side issues, fixed in follow-up commits:
 ### Verification
 
 - S3a targeted build: `python3 ./build.py --build-dir=build --build-type=Release --nt=4 --tests=YES --target=test_opencl_mxm_work_split` — passed; 10 tests, 0 skipped.
+- S3b targeted build and filter: `python3 ./build.py --build-dir=build --build-type=Release --nt=4 --tests=YES --target=test_opencl_mxm_work_split` and `./build/tests/test_opencl_mxm_work_split --gtest_filter='state.*:block_starts.*'` — passed; 20 tests, 0 skipped.
 - Full build: `python ./build.py --build-dir=build --build-type=Release --tests=YES` — passed.
 - Full tests: `python ./run_tests.py --build-dir=build` — 0 failures, 0 skipped.
+- S3b reference verification: the kernel argument order and clearing loops match `GALATIC/include/device/acSpGEMM_DetermineBlockStarts.cuh:48-96`; the test CPU reference copies `:69-96` line by line; host budgets match `Multiply.cuh:135-138,359,365-366` and `MultiplyKernels.h:54`; zero-count merge buffers match `Multiply.cuh:244-246,261`.
 - Style: `find include src tests examples \( -name '*.h' -o -name '*.hpp' -o -name '*.cpp' \) -print0 | xargs -0 clang-format --dry-run -Werror` — passed.
 - Docs: `doxygen Doxyfile && SPLA_DOCS=true pdoc -o pydocs python/pyspla` — exit 0; the local shell lacks Graphviz `dot`, so the exact Doxygen run emitted diagram/PDF `error:` lines. A temporary `/tmp/opencode/Doxyfile.html` override (`HAVE_DOT=NO`, `GENERATE_LATEX=NO`) produced zero errors; no repository config was changed.
 - `git diff --check` — passed.
