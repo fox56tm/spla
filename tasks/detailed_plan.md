@@ -86,23 +86,23 @@ internal, so no public documentation is added.
 
 ### Authoritative user guidance
 
-The following guidance was given verbatim during the task and is preserved
-here as the authoritative design record. The earlier working-tree-only and
-no-issues instruction was later superseded by the explicit request to install
-graphviz, finish the documented gate, update this plan, commit per subtask, mark
-subtasks done and update issue #252.
+The following guidance was given during the task and is preserved here in
+English translation, as requested, as the authoritative design record. The
+earlier working-tree-only and no-issues instruction was later superseded by the
+explicit request to install graphviz, finish the documented gate, update this
+plan, commit per subtask, mark subtasks done and update issue #252.
 
-- «Внутренний модуль (рекомендую)»
-- «Под per-row подразумевалась просто оценка пула как в galatic. Это неточная формулировка Algorithm Semantics»
-- «Через CLAlloc (рекомендую)»
-- «Только working tree (рекомендую)»
-- «Явный нулевой план (рекомендую)»
-- «3 GiB и global mem size / 3 (рекомендую)»
-- «Да, оба буфера (рекомендую)»
-- «но ведь ее можно поменять в любой момент? Если да, то оставь»
-- «да, зафиксируй все подробно в impl_plan.md, скиллы в spla говорят КАК планировать. Задача -- раелизовать распределение работ 1 в 1 как в GALATIC. Это конкретная задача, которая разбивается на подзадачаи Si, к каждому Si документация, детализированные тесты.»
-- «да, установи, доделай. Потом отрази в detailed_plan.md как положено, что ты сделал, закоммить по правилу 1 коммит на подзадачу, пометь как done, отрази в issue #252, вообщем, как в скиллах. В impl_plan.md уже расплонировал следующий шаг -- это не твоя зона ответсвенности, доделай только то, что делал ты.»
-- «стоп, ты сейчас в ветке mxm-opencl. Она уже ответвлена от gsv/agentify. Делаешь в ней»
+- Internal module (recommended)
+- By per-row I simply meant estimating the pool as in GALATIC. This is an imprecise wording of Algorithm Semantics
+- Through CLAlloc (recommended)
+- Working tree only (recommended)
+- Explicit zero plan (recommended)
+- 3 GiB and global mem size / 3 (recommended)
+- Yes, both buffers (recommended)
+- but it can be changed at any time, right? If so, leave it
+- Yes, record everything in detail in impl_plan.md; the skills in spla describe HOW to plan. The task is to implement the work distribution 1:1 as in GALATIC. This is a concrete task that is split into Si subtasks, each with documentation and detailed tests.
+- Yes, install it, finish the work. Then reflect in detailed_plan.md, as required, what you did; commit according to the rule of one commit per subtask; mark it as done; reflect it in issue #252; in short, as in the skills. The next step is already planned in impl_plan.md — this is not your area of responsibility, finish only what you were doing.
+- Stop, you are currently on the mxm-opencl branch. It is already branched from gsv/agentify. Work in it.
 
 ### Corrected expectation
 
