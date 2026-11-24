@@ -341,7 +341,7 @@ The S4b Blelloch sweep was factored into `WD_SCAN_TREE(values, op, identity, siz
 - Style: `clang-format --dry-run -Werror src/opencl/cl_work_distribution.hpp tests/test_opencl_work_distribution.cpp` — passed.
 - Full quality gate: build, all unit tests (0 failures, 0 skipped), clang-format v21 over `include/`, `src/`, `tests/`, `examples/`, Doxygen and pdoc — passed.
 
-#### S4e: `assignWorkAllThreads<false, M>` (striped output)
+#### S4e: `assignWorkAllThreads<false, M>` (striped output) [done 04aee52b]
 
 **Code:** add `wd_assign(...)` to `work_distribution.cl` with only the `WD_BLOCKOUT=0` branch implemented, plus `wd_assign_striped_kernel` and `run_assign_striped(...)`. It clears `work_offsets`, writes the start map, clamps `num_distribute` to `work_sum[T*E]`, performs the S4d max scan, transposes through local memory, materialises `(work_element_out[j], within_element_id[j])` for `q=lid+j*T`, writes `-1/-1` for `q>=num_distribute`, and consumes the prefix with `max(0,P[d]-num_distribute)`.
 
