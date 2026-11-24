@@ -321,12 +321,25 @@ Doxygen, README or Python doc update is required.
 - `max_scan.non_power_of_two`: `T=4,M=3` (12 items padded to 16) and `T=128,M=3` (384 items padded to 512); assert `WD_INT_MIN` padding does not alter any real output.
 - `max_scan.production_m4`: `T=128,M=4`, deterministic sparse marker vector; compare every blocked output to the CPU prefix-max reference.
 
-**Docs:** record the mapping from CUB's blocked array scan to the local flattened index `j*WD_THREADS+lid`, and record why max-identity padding is `WD_INT_MIN` rather than zero; mirror the plan to issue #252. No public documentation.
+**Docs:** record that CUB's blocked array scan is equivalent here to a prefix max over the flattened blocked index `lid*WD_MAX_ELEMENTS_PER_THREAD_OUT+j`, and record why max-identity padding is `WD_INT_MIN` rather than zero; mirror the plan to issue #252. No public documentation.
 
 **Spec:**
-- The caller fills `work_offsets[j*T+lid]` with slot ids for the blocked output index `q=M*lid+j`, and zero elsewhere; this is the layout read at `WorkDistribution.cuh:129`.
-- The scan itself is performed with each `j` independent across threads, exactly like the CUB array overload at `cub/cub/block/block_scan.cuh:1911-1929`; it must not be replaced by a single serial max over all threads.
+- The caller fills `work_offsets[M*lid+j]` with slot ids for the blocked output index `q=M*lid+j`, and zero elsewhere; this is the layout read at `WorkDistribution.cuh:129`. The earlier `j*T+lid` example inverted those axes and is corrected.
+- The CUB array overload at `cub/cub/block/block_scan.cuh:1911-1929` reduces each thread's items, scans the thread aggregates, then scans each thread's items with that prefix. For the commutative max operator this is a flattened prefix max in blocked order; it must not be replaced by a single serial max over all threads or by an item-major `j*T+lid` scan.
 - Output remains in blocked layout; the transpose for `BLOCKOUT=false` belongs to S4e, not to this helper.
+
+### S4d implementation decisions
+
+The S4b Blelloch sweep was factored into `WD_SCAN_TREE(values, op, identity, size)` with sum and max instantiations. Both scans now share the tree/barrier logic without changing the S4b result; all earlier targeted tests still pass.
+
+`WD_INT_MIN` is used only for local slots beyond `T*M`. Real cleared start-map entries remain zero so an empty producer still maps owner `0`. The large host-padding values in `max_scan.non_power_of_two` confirm that memory outside `T*M` is ignored.
+
+### S4d verification
+
+- Targeted build: `python3 ./build.py --build-dir=build --build-type=Release --nt=4 --tests=YES --target=test_opencl_work_distribution` — passed.
+- Targeted tests: `./build/tests/test_opencl_work_distribution --gtest_filter='config.*:reference.*:scan_sum.*:initialize.*:max_scan.*'` — 27 tests passed, 0 skipped.
+- Style: `clang-format --dry-run -Werror src/opencl/cl_work_distribution.hpp tests/test_opencl_work_distribution.cpp` — passed.
+- Full quality gate: build, all unit tests (0 failures, 0 skipped), clang-format v21 over `include/`, `src/`, `tests/`, `examples/`, Doxygen and pdoc — passed.
 
 #### S4e: `assignWorkAllThreads<false, M>` (striped output)
 

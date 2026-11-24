@@ -28,38 +28,53 @@
 #include "common_def.cl"
 #include "common_func.cl"
 
-void wd_scan_sum(volatile __local int* values, const uint lid) {
-    for (uint offset = 1; offset < WD_SCAN_SUM_SIZE; offset <<= 1u) {
-        const uint d = WD_SCAN_SUM_SIZE / (offset * 2u);
-        if (d * 2u > WARP_SIZE) {
-            barrier(CLK_LOCAL_MEM_FENCE);
-        }
-        for (uint task = lid; task < d; task += WD_THREADS) {
-            const uint ai = LM_ADDR(offset * (2u * task + 1u) - 1u);
-            const uint bi = LM_ADDR(offset * (2u * task + 2u) - 1u);
-            values[bi] += values[ai];
-        }
-    }
+#ifndef WD_INT_MIN
+#define WD_INT_MIN (-2147483647 - 1)
+#endif
 
-    if (lid == 0) {
-        values[LM_ADDR(WD_SCAN_SUM_SIZE - 1u)] = 0;
-    }
-
-    for (uint offset = WD_SCAN_SUM_SIZE >> 1u; offset > 0; offset >>= 1u) {
-        const uint d = WD_SCAN_SUM_SIZE / (offset * 2u);
-        if (d > WARP_SIZE) {
-            barrier(CLK_LOCAL_MEM_FENCE);
-        }
-        for (uint task = lid; task < d; task += WD_THREADS) {
-            const uint ai = LM_ADDR(offset * (2u * task + 1u) - 1u);
-            const uint bi = LM_ADDR(offset * (2u * task + 2u) - 1u);
-            const int  tmp = values[ai];
-            values[ai] = values[bi];
-            values[bi] += tmp;
-        }
-    }
-
+#define WD_SCAN_TREE(values, op, identity, size)                                 \
+    for (uint offset = 1; offset < size; offset <<= 1u) {                       \
+        const uint d = size / (offset * 2u);                                    \
+        if (d * 2u > WARP_SIZE) {                                               \
+            barrier(CLK_LOCAL_MEM_FENCE);                                       \
+        }                                                                       \
+        for (uint task = lid; task < d; task += WD_THREADS) {                   \
+            const uint ai = LM_ADDR(offset * (2u * task + 1u) - 1u);            \
+            const uint bi = LM_ADDR(offset * (2u * task + 2u) - 1u);            \
+            values[bi]   = op(values[bi], values[ai]);                          \
+        }                                                                       \
+    }                                                                           \
+                                                                                \
+    if (lid == 0) {                                                             \
+        values[LM_ADDR(size - 1u)] = identity;                                  \
+    }                                                                           \
+                                                                                \
+    for (uint offset = size >> 1u; offset > 0; offset >>= 1u) {                 \
+        const uint d = size / (offset * 2u);                                    \
+        if (d > WARP_SIZE) {                                                    \
+            barrier(CLK_LOCAL_MEM_FENCE);                                       \
+        }                                                                       \
+        for (uint task = lid; task < d; task += WD_THREADS) {                   \
+            const uint ai = LM_ADDR(offset * (2u * task + 1u) - 1u);            \
+            const uint bi = LM_ADDR(offset * (2u * task + 2u) - 1u);            \
+            const int  tmp = values[ai];                                        \
+            values[ai]     = values[bi];                                        \
+            values[bi]     = op(values[bi], tmp);                               \
+        }                                                                       \
+    }                                                                           \
+                                                                                \
     barrier(CLK_LOCAL_MEM_FENCE);
+
+void wd_scan_sum(volatile __local int* values, const uint lid) {
+#define WD_SCAN_SUM_OP(a, b) ((a) + (b))
+    WD_SCAN_TREE(values, WD_SCAN_SUM_OP, 0, WD_SCAN_SUM_SIZE);
+#undef WD_SCAN_SUM_OP
+}
+
+void wd_scan_max(volatile __local int* values, const uint lid) {
+#define WD_SCAN_MAX_OP(a, b) max((a), (b))
+    WD_SCAN_TREE(values, WD_SCAN_MAX_OP, WD_INT_MIN, WD_SCAN_MAX_SIZE);
+#undef WD_SCAN_MAX_OP
 }
 
 __kernel void wd_scan_sum_kernel(__global const int* g_values,
@@ -90,6 +105,32 @@ __kernel void wd_scan_sum_kernel(__global const int* g_values,
         if (index < num_items) {
             g_result[index + 1u] = s_values[LM_ADDR(index)] + original[j];
         }
+    }
+}
+
+__kernel void wd_max_scan_kernel(__global const int* g_values, __global int* g_result) {
+    const uint lid = get_local_id(0);
+
+    __local int s_values[LM_SIZE(WD_SCAN_MAX_SIZE)];
+
+    int original[WD_MAX_ELEMENTS_PER_THREAD_OUT];
+    for (uint j = 0; j < WD_MAX_ELEMENTS_PER_THREAD_OUT; ++j) {
+        const uint index = lid * WD_MAX_ELEMENTS_PER_THREAD_OUT + j;
+        original[j] = g_values[index];
+        s_values[LM_ADDR(index)] = original[j];
+    }
+    for (uint slot = lid; slot < WD_SCAN_MAX_SIZE; slot += WD_THREADS) {
+        if (slot >= WD_THREADS * WD_MAX_ELEMENTS_PER_THREAD_OUT) {
+            s_values[LM_ADDR(slot)] = WD_INT_MIN;
+        }
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    wd_scan_max(s_values, lid);
+
+    for (uint j = 0; j < WD_MAX_ELEMENTS_PER_THREAD_OUT; ++j) {
+        const uint index = lid * WD_MAX_ELEMENTS_PER_THREAD_OUT + j;
+        g_result[index] = max(s_values[LM_ADDR(index)], original[j]);
     }
 }
 

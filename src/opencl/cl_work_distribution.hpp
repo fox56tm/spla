@@ -177,6 +177,36 @@ namespace spla {
             return Status::Ok;
         }
 
+        static inline Status run_max_scan(cl::CommandQueue&              queue,
+                                          const WorkDistributionConfig&  config,
+                                          const WorkDistributionBuffers& buffers,
+                                          cl::Buffer&                    values,
+                                          cl::Buffer&                    result) {
+            if (get_acc_cl() == nullptr) {
+                return Status::NoAcceleration;
+            }
+            if (validate_config(config) != Status::Ok || validate_buffers(config, buffers) != Status::Ok) {
+                return Status::InvalidArgument;
+            }
+
+            const std::size_t bytes = work_offsets_slots(config) * sizeof(int);
+            if (values.get() == nullptr || result.get() == nullptr ||
+                values.getInfo<CL_MEM_SIZE>() < bytes || result.getInfo<CL_MEM_SIZE>() < bytes) {
+                return Status::InvalidArgument;
+            }
+
+            auto builder = make_work_distribution_program(config);
+            auto kernel  = builder.make_kernel("wd_max_scan_kernel");
+            kernel.setArg(0, values);
+            kernel.setArg(1, result);
+
+            queue.enqueueNDRangeKernel(kernel,
+                                       cl::NDRange(),
+                                       cl::NDRange(config.threads),
+                                       cl::NDRange(config.threads));
+            return Status::Ok;
+        }
+
         static inline Status run_initialize(cl::CommandQueue&              queue,
                                             const WorkDistributionConfig&  config,
                                             const WorkDistributionBuffers& buffers,

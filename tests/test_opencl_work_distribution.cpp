@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <utility>
 #include <vector>
 
 using uint = spla::uint;
@@ -168,6 +169,67 @@ static ScanRunResult run_scan_case(const WorkDistributionConfig&  config,
     run.output.assign(slots, 0);
     if (run.status == spla::Status::Ok) {
         queue.enqueueReadBuffer(result, CL_TRUE, 0, bytes, run.output.data());
+    }
+    return run;
+}
+
+struct MaxScanRunResult {
+    spla::Status     status;
+    std::vector<int> output;
+};
+
+static std::vector<int> build_prefix_max(const std::vector<int>& values) {
+    std::vector<int> result(values.size(), 0);
+    int              current = std::numeric_limits<int>::min();
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        current   = std::max(current, values[i]);
+        result[i] = current;
+    }
+    return result;
+}
+
+static std::vector<int> make_start_markers(std::size_t                                     slots,
+                                           const std::vector<std::pair<std::size_t, int>>& markers) {
+    std::vector<int> values(slots, 0);
+    for (const auto& marker : markers) {
+        values[marker.first] = marker.second;
+    }
+    return values;
+}
+
+static MaxScanRunResult run_max_scan_case(const WorkDistributionConfig&  config,
+                                          const std::vector<int>&        values,
+                                          const WorkDistributionBuffers* override_buffers   = nullptr,
+                                          std::size_t                    value_buffer_slots = 0) {
+    auto* accelerator = spla::get_acc_cl();
+    auto* allocator   = accelerator->get_alloc_tmp();
+    auto& queue       = accelerator->get_queue_default();
+
+    const std::size_t slots            = work_offsets_slots(config);
+    const std::size_t allocation_slots = value_buffer_slots == 0 ? std::max(slots, values.size()) : value_buffer_slots;
+
+    std::vector<int>  host_values(allocation_slots, 0);
+    const std::size_t copy_count = std::min(values.size(), allocation_slots);
+    for (std::size_t i = 0; i < copy_count; ++i) {
+        host_values[i] = values[i];
+    }
+
+    WorkDistributionBuffers buffers = make_scan_buffers(allocator, config);
+    if (override_buffers != nullptr) {
+        buffers = *override_buffers;
+    }
+
+    cl::Buffer values_buffer(accelerator->get_context(),
+                             CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
+                             allocation_slots * sizeof(int),
+                             host_values.data());
+    cl::Buffer result_buffer(accelerator->get_context(), CL_MEM_READ_WRITE, slots * sizeof(int));
+
+    MaxScanRunResult run;
+    run.status = run_max_scan(queue, config, buffers, values_buffer, result_buffer);
+    run.output.assign(slots, 0);
+    if (run.status == spla::Status::Ok) {
+        queue.enqueueReadBuffer(result_buffer, CL_TRUE, 0, slots * sizeof(int), run.output.data());
     }
     return run;
 }
@@ -554,6 +616,138 @@ TEST(initialize, buffer_validation) {
     EXPECT_EQ(run_initialize_case(config, std::vector<int>(8, 1), nullptr, 7u).status,
               spla::Status::InvalidArgument);
     EXPECT_EQ(run_initialize_case(make_config(4u, 2u, 3u, 2u), std::vector<int>(8, 1)).status,
+              spla::Status::InvalidArgument);
+}
+
+TEST(max_scan, blocked_example) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(4u, 2u, 3u);
+    const std::vector<int>       values = make_start_markers(
+            work_offsets_slots(config), {{0u, 0}, {2u, 2}, {5u, 3}, {7u, 4}, {9u, 5}, {11u, 6}});
+    const MaxScanRunResult run = run_max_scan_case(config, values);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    EXPECT_EQ(run.output, std::vector<int>({0, 0, 2, 2, 2, 3, 3, 4, 4, 5, 5, 6}));
+}
+
+TEST(max_scan, all_zero) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(4u, 2u, 3u);
+    const std::vector<int>       values(work_offsets_slots(config), 0);
+    const MaxScanRunResult       run = run_max_scan_case(config, values);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    EXPECT_EQ(run.output, std::vector<int>(work_offsets_slots(config), 0));
+}
+
+TEST(max_scan, single_start_at_zero) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(4u, 2u, 3u);
+    const std::vector<int>       values = make_start_markers(work_offsets_slots(config), {{0u, 0}});
+    const MaxScanRunResult       run    = run_max_scan_case(config, values);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    EXPECT_EQ(run.output, std::vector<int>(work_offsets_slots(config), 0));
+}
+
+TEST(max_scan, boundary_excluded) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(4u, 2u, 3u);
+    const std::size_t            slots  = work_offsets_slots(config);
+    const std::vector<int>       values = make_start_markers(slots + 1u, {{1u, 0}, {4u, 1}, {8u, 2}, {11u, 3}, {slots, 99}});
+    const MaxScanRunResult       run    = run_max_scan_case(config, values);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    EXPECT_EQ(run.output, build_prefix_max(std::vector<int>(values.begin(), values.begin() + slots)));
+}
+
+TEST(max_scan, m1) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(8u, 1u, 3u);
+    const std::vector<int>       values = make_start_markers(work_offsets_slots(config), {{1u, 0}, {4u, 1}, {6u, 2}});
+    const MaxScanRunResult       run    = run_max_scan_case(config, values);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    EXPECT_EQ(run.output, build_prefix_max(values));
+}
+
+TEST(max_scan, non_power_of_two) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig small_config = make_config(4u, 2u, 3u);
+    ASSERT_EQ(scan_max_pow2(small_config), 16u);
+    const std::size_t small_slots = work_offsets_slots(small_config);
+    std::vector<int>  small_values(scan_max_pow2(small_config), 1000000);
+    small_values[0]                  = 0;
+    small_values[2]                  = 1;
+    small_values[5]                  = 2;
+    small_values[9]                  = 3;
+    small_values[11]                 = 4;
+    const MaxScanRunResult small_run = run_max_scan_case(small_config, small_values);
+    ASSERT_EQ(small_run.status, spla::Status::Ok);
+    EXPECT_EQ(small_run.output, build_prefix_max(std::vector<int>(small_values.begin(),
+                                                                  small_values.begin() + small_slots)));
+
+    const WorkDistributionConfig large_config = make_config(128u, 2u, 3u);
+    ASSERT_EQ(scan_max_pow2(large_config), 512u);
+    const std::size_t large_slots = work_offsets_slots(large_config);
+    std::vector<int>  large_values(scan_max_pow2(large_config), 1000000);
+    for (std::size_t i = 0; i < large_slots; i += 5u) {
+        large_values[i] = static_cast<int>(i / 5u);
+    }
+    const MaxScanRunResult large_run = run_max_scan_case(large_config, large_values);
+    ASSERT_EQ(large_run.status, spla::Status::Ok);
+    EXPECT_EQ(large_run.output, build_prefix_max(std::vector<int>(large_values.begin(),
+                                                                  large_values.begin() + large_slots)));
+}
+
+TEST(max_scan, production_m4) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config = make_config(128u, 2u, 4u);
+    const std::size_t            slots  = work_offsets_slots(config);
+    std::vector<int>             values(slots, 0);
+    for (std::size_t i = 0; i < slots; ++i) {
+        if (i % 17u == 0u) {
+            values[i] = static_cast<int>(i / 17u);
+        }
+    }
+
+    const MaxScanRunResult run = run_max_scan_case(config, values);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    EXPECT_EQ(run.output, build_prefix_max(values));
+}
+
+TEST(max_scan, buffer_validation) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const WorkDistributionConfig config  = make_config(4u, 2u, 3u);
+    WorkDistributionBuffers      buffers = make_scan_buffers(spla::get_acc_cl()->get_alloc_tmp(), config);
+    buffers.work_element_out_bytes -= sizeof(int);
+
+    EXPECT_EQ(run_max_scan_case(config, std::vector<int>(work_offsets_slots(config), 1), &buffers).status,
+              spla::Status::InvalidArgument);
+    EXPECT_EQ(run_max_scan_case(config, std::vector<int>(work_offsets_slots(config), 1), nullptr,
+                                work_offsets_slots(config) - 1u)
+                      .status,
+              spla::Status::InvalidArgument);
+    EXPECT_EQ(run_max_scan_case(make_config(4u, 2u, 3u, 2u), std::vector<int>(work_offsets_slots(config), 1)).status,
               spla::Status::InvalidArgument);
 }
 
