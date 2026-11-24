@@ -128,12 +128,12 @@ TEST(pool, cap_applied_on_device) {
     auto       input  = make_input(100000, 100000, 100000, 100000,
                                    10000000, 100000000, 4, 4, global);
     const auto traits = ChunkPoolTraits{};
-    const auto limit  = std::min(traits.max_pool_bytes, global / 3);
+    const auto limit  = spla::aligns(std::min(traits.max_pool_bytes, global / 3), traits.index_alignment);
 
     ChunkPoolEstimate estimate;
     ASSERT_EQ(estimate_chunk_pool(input, traits, estimate), spla::Status::Ok);
     ASSERT_FALSE(estimate.is_zero);
-    EXPECT_LE(estimate.chunk_pool_bytes, limit);
+    EXPECT_EQ(estimate.chunk_pool_bytes, limit);
     EXPECT_EQ(estimate.chunk_pool_bytes % traits.index_alignment, 0u);
 
     RecordingAlloc allocator(acc->get_context());
