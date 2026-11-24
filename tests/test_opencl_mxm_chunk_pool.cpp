@@ -66,6 +66,26 @@ private:
     int                      m_free_calls = 0;
 };
 
+class CountingAlloc final : public spla::CLAlloc {
+public:
+    explicit CountingAlloc(spla::CLAlloc& impl) : m_impl(impl) {}
+
+    cl::Buffer alloc(std::size_t size) override { return m_impl.alloc(size); }
+
+    void free(cl::Buffer buffer) override {
+        ++m_free_calls;
+        m_impl.free(buffer);
+    }
+
+    void free_all() override { m_impl.free_all(); }
+
+    int free_calls() const { return m_free_calls; }
+
+private:
+    spla::CLAlloc& m_impl;
+    int            m_free_calls = 0;
+};
+
 TEST(pool, allocates_estimated_sizes) {
     if (!ensure_opencl()) {
         GTEST_SKIP() << "OpenCL accelerator is not available";
@@ -79,8 +99,9 @@ TEST(pool, allocates_estimated_sizes) {
     ASSERT_EQ(estimate_chunk_pool(input, ChunkPoolTraits{}, estimate), spla::Status::Ok);
     ASSERT_FALSE(estimate.is_zero);
 
-    ChunkPool pool;
-    ASSERT_EQ(allocate_chunk_pool(estimate, *allocator, pool), spla::Status::Ok);
+    CountingAlloc counting(*allocator);
+    ChunkPool     pool;
+    ASSERT_EQ(allocate_chunk_pool(estimate, counting, pool), spla::Status::Ok);
 
     ASSERT_NE(pool.chunk_storage.get(), nullptr);
     ASSERT_NE(pool.chunk_pointers.get(), nullptr);
@@ -88,10 +109,12 @@ TEST(pool, allocates_estimated_sizes) {
     EXPECT_EQ(pool.chunk_pointers.getInfo<CL_MEM_SIZE>(), estimate.chunk_pointer_bytes);
     EXPECT_EQ(pool.estimate.expected_nnz, 10000000u);
 
-    free_chunk_pool(pool, *allocator);
+    free_chunk_pool(pool, counting);
     EXPECT_EQ(pool.chunk_storage.get(), nullptr);
     EXPECT_EQ(pool.chunk_pointers.get(), nullptr);
-    free_chunk_pool(pool, *allocator);
+    EXPECT_EQ(counting.free_calls(), 2);
+    free_chunk_pool(pool, counting);
+    EXPECT_EQ(counting.free_calls(), 2);
     allocator->free_all();
 }
 
