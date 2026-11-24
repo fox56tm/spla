@@ -441,7 +441,7 @@ The deprecated GALATIC function remains out of scope because the user explicitly
 - Style: `clang-format --dry-run -Werror src/opencl/cl_work_distribution.hpp tests/test_opencl_work_distribution.cpp` — passed.
 - Full quality gate: build, all unit tests (0 failures, 0 skipped), clang-format v21 over `include/`, `src/`, `tests/`, `examples/`, Doxygen and pdoc — passed.
 
-#### S4h: Consumer-kernel reuse and final increment verification
+#### S4h: Consumer-kernel reuse and final increment verification [done 300cdcbd]
 
 **Code:** add a small consumer kernel entry point in `work_distribution.cl` (or a separate `.cl` file that `#include`s `work_distribution.cl`, regenerated with `python3 ./generate.py`) that loads counts, calls `wd_initialize`, `wd_assign` and `wd_work_available`, and writes the compacted `(slot, within)` stream to global memory. Extend `cl_work_distribution.hpp` with `run_consumer_smoke(...)`. This proves that future SpGEMM/merge kernels can include the header once and instantiate the compile-time variant through defines, instead of copying the scan logic.
 
