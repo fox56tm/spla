@@ -240,7 +240,6 @@ if (SPLA_BUILD_OPENCL)
             src/opencl/cl_accelerator.hpp
             src/opencl/cl_algo_registry.cpp
             src/opencl/cl_algo_registry.hpp
-            src/opencl/cl_a_row_storage.hpp
             src/opencl/cl_block_scan.hpp
             src/opencl/cl_alloc.hpp
             src/opencl/cl_alloc_general.cpp
