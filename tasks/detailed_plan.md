@@ -65,7 +65,7 @@ truth for the kernel code.
 - `spla_sac_sort_kernel` is the production sort entry point; it writes sorted
   keys and values to global buffers and has no test-only op selector.
 
-### S2: Combine state and inclusive scan [done 34e1bdb7]
+### S2: Combine state and inclusive scan [done 6dc8bb07]
 
 **Code:** extend `sort_and_combine.cl` with `SacEntry` (`state`, `index`,
 `value`), `spla_sac_memoffset()`, `SAC_ADD_VALUES`, `SAC_ADDITIVE_IDENTITY`,
