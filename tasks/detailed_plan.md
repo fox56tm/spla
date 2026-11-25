@@ -7,7 +7,7 @@ OpenCL mxm module. It is tracked as task #267 and attached to hub #251 as a sub-
 The task delivers a reusable kernel module, a host wrapper and dedicated tests; it
 does not wire the module into the SpGEMM or merge kernels yet.
 
-### S1: Block-radix sort kernel module [done f60d328e]
+### S1: Block-radix sort kernel module [done 2b06e502]
 
 **Code:** add `src/opencl/kernels/sort_and_combine.cl` with a reusable, stable,
 block-local, in-place radix sort for paired keys/values and the production
@@ -62,7 +62,7 @@ truth for the kernel code.
 - `spla_sac_sort_kernel` is the production sort entry point; it writes sorted
   keys and values to global buffers and has no test-only op selector.
 
-### S2: Combine state and inclusive scan [done 3974bf28]
+### S2: Combine state and inclusive scan [done 054bd98d]
 
 **Code:** extend `sort_and_combine.cl` with `SacEntry` (`state`, `index`,
 `value`), state accessors, `SAC_ADD`, `SAC_ADDITIVE_IDENTITY`,
