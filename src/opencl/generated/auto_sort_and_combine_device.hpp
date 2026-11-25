@@ -80,7 +80,7 @@ typedef uint SacKey;
 #define SAC_RADIX_DIGITS 16u
 #define SAC_COUNTER_LANES 8u
 #define SAC_COUNTER_LANES_LOG 3u
-#define SAC_PACKED_COUNTERS 9u
+#define SAC_PACKED_COUNTERS 8u
 
 #ifndef SAC_COL_BITS
 #define SAC_COL_BITS 0u

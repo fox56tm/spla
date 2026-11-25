@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <numeric>
 #include <string>
@@ -86,6 +85,25 @@ static SortAndCombineConfig make_sort_config(uint                    key_bits   
     config.sort_bits           = sort_bits == 0 && key_bits != 0 ? key_bits : sort_bits;
     config.value_type          = value_type;
     return config;
+}
+
+struct SortAndCombineFixture {
+    std::vector<std::uint32_t> keys;
+    std::vector<std::int32_t>  values;
+};
+
+static SortAndCombineFixture make_duplicate_boundary_fixture() {
+    SortAndCombineFixture fixture;
+    fixture.keys = {0x01u, 0x00u, 0x01u, 0x01u,
+                    0x10u, 0x10u, 0x13u, 0x10u,
+                    0x10u, 0x20u, 0x20u, 0x20u,
+                    0x22u, 0x30u, ~std::uint32_t(0), 0x10u};
+    fixture.values.resize(fixture.keys.size());
+    for (std::size_t i = 0; i < fixture.values.size(); ++i) {
+        fixture.values[i] = static_cast<std::int32_t>(i + 1u);
+    }
+    fixture.values[14] = 0;
+    return fixture;
 }
 
 template<typename Key, typename Value>
@@ -497,16 +515,9 @@ TEST(sort_and_combine, combine_32bit_plus_duplicates_and_row_boundaries) {
     SortAndCombineCombineConfig combine_config;
     combine_config.col_bits          = 4u;
     combine_config.additive_identity = "0";
-    const std::vector<std::uint32_t> keys{
-            0x01u, 0x00u, 0x01u, 0x01u,
-            0x10u, 0x10u, 0x13u, 0x10u,
-            0x10u, 0x20u, 0x20u, 0x20u,
-            0x22u, 0x30u, ~std::uint32_t(0), 0x10u};
-    std::vector<std::int32_t> values(keys.size());
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        values[i] = static_cast<std::int32_t>(i + 1u);
-    }
-    values[14] = 0;
+    const auto  fixture              = make_duplicate_boundary_fixture();
+    const auto& keys                 = fixture.keys;
+    const auto& values               = fixture.values;
 
     const auto result = run_combine_case(config, combine_config, spla::PLUS_INT, keys, values, [](std::int32_t a, std::int32_t b) { return a + b; }, std::int32_t(0));
     expect_combine_result(config, combine_config, keys, values, [](std::int32_t a, std::int32_t b) { return a + b; }, std::int32_t(0), result);
@@ -521,16 +532,9 @@ TEST(sort_and_combine, device_helper_sort_and_combine_entries) {
     SortAndCombineCombineConfig combine_config;
     combine_config.col_bits          = 4u;
     combine_config.additive_identity = "0";
-    const std::vector<std::uint32_t> keys{
-            0x01u, 0x00u, 0x01u, 0x01u,
-            0x10u, 0x10u, 0x13u, 0x10u,
-            0x10u, 0x20u, 0x20u, 0x20u,
-            0x22u, 0x30u, ~std::uint32_t(0), 0x10u};
-    std::vector<std::int32_t> values(keys.size());
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        values[i] = static_cast<std::int32_t>(i + 1u);
-    }
-    values[14] = 0;
+    const auto  fixture              = make_duplicate_boundary_fixture();
+    const auto& keys                 = fixture.keys;
+    const auto& values               = fixture.values;
 
     const auto split  = run_combine_case(config, combine_config, spla::PLUS_INT, keys, values, [](std::int32_t a, std::int32_t b) { return a + b; }, std::int32_t(0));
     const auto helper = run_device_helper_case<std::uint32_t, std::int32_t>(config, combine_config, keys, values);

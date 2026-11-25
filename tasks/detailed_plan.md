@@ -20,8 +20,7 @@ and runtime `sort_bits`; add the generated header
 `sac_key_bytes()`, `sac_tile_slots()`, `sac_radix_local_bytes()`,
 `validate_sort_and_combine_config()` and `sort_and_combine_sort()`. Register the
 host header in `SRC_OPENCL` in `CMakeLists.txt`. Reuse `LM_ADDR`/`LM_SIZE`,
-`CLProgramBuilder`, `CLAccelerator` limits, `CLAlloc`, cached programs and
-`spla::Status`.
+`CLProgramBuilder`, `CLAccelerator` limits and `spla::Status`.
 
 **Tests:** add `tests/test_opencl_sort_and_combine.cpp` registered as
 `test_opencl_sort_and_combine` inside `if (SPLA_BUILD_OPENCL)` in
@@ -60,8 +59,8 @@ truth for the kernel code.
 - Host validation requires an accelerator, key width of exactly 32 or 64 bits,
   positive power-of-two `threads` and `elements_per_thread`,
   `threads <= get_max_wgs()`, `sort_bits` within the key width, exchange/local
-  memory within `get_max_local_mem()`, and buffer sizes of exactly
-  `threads * elements_per_thread`.
+  memory within `get_max_local_mem()`, and buffer sizes of at least
+  `threads * elements_per_thread` elements.
 - `spla_sac_sort_kernel` is the production sort entry point; it writes sorted
   keys and values to global buffers and has no test-only op selector.
 
@@ -108,8 +107,8 @@ introduced, so no Doxygen/README/Python doc update is required.
   additive-identity seed, then thread-local inclusive scan; input and output
   alias the same entry array and every thread receives the block aggregate.
 - Return `accumulate.memoffset() + 1` as the result count, exactly as in
-  GALATIC, and reject configurations whose count cannot fit in 15 bits only
-  when validating test inputs, not by changing the encoding.
+  GALATIC, and reject configurations whose count cannot fit in 15 bits in the
+  combine wrapper, not by changing the encoding.
 - The semiring add operation and additive identity are supplied as compile-time
   macros through `CLProgramBuilder`; the two predicates are supplied as
   compile-time macros defined by the calling kernel or by the production entry
