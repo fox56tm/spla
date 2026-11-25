@@ -472,7 +472,7 @@ Both output layouts write the compacted `(slot, within)` stream in work-index or
 - Style: `clang-format --dry-run -Werror src/opencl/cl_work_distribution.hpp tests/test_opencl_work_distribution.cpp` — passed.
 - Full quality gate: build, all unit tests (0 failures, 0 skipped), clang-format v21 over `include/`, `src/`, `tests/`, `examples/`, Doxygen, pdoc and `git diff --check` — passed.
 
-### S5: Reusable local block scan
+### S5: Reusable local block scan [done e8b30786]
 
 **Code:** extract the local-memory Blelloch scan from `work_distribution.cl` into `src/opencl/kernels/block_scan.cl`. The shared macro is parameterized by `(values, op, identity, size, threads, local_id)` and `SPLA_DEFINE_BLOCK_SCAN` creates typed scan functions. Keep `SPLA_INT_MIN` in the shared helper and make `WD_INT_MIN` an alias. `work_distribution.cl` calls the shared int sum/max scans. Add `src/opencl/kernels/block_scan_test.cl` with generated sum/max kernels and `src/opencl/cl_block_scan.hpp` with `run_block_scan_int(...)`; register the host header in `SRC_OPENCL`.
 
