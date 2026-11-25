@@ -62,7 +62,7 @@ truth for the kernel code.
 - `spla_sac_sort_kernel` is the production sort entry point; it writes sorted
   keys and values to global buffers and has no test-only op selector.
 
-### S2: Combine state and inclusive scan [pending]
+### S2: Combine state and inclusive scan [done 3974bf28]
 
 **Code:** extend `sort_and_combine.cl` with `SacEntry` (`state`, `index`,
 `value`), state accessors, `SAC_ADD`, `SAC_ADDITIVE_IDENTITY`,
@@ -134,6 +134,17 @@ The module therefore exposes `spla_sac_sort_kernel` as its production sort
 entry point, compiled from the generated source by `sort_and_combine_sort()`,
 and tests call that wrapper as internal-kernel wrapper tests do elsewhere. No
 `*_test_kernel` or test-only op selector is kept in the production `.cl`.
+
+### Device helper reuse
+
+The reusable implementation lives in `src/opencl/kernels/sort_and_combine_device.cl`
+as OpenCL device helpers. `spla_sac_sort_and_combine_entries()` sorts the
+per-thread register arrays and then builds/scan-combines entries in the same
+work group, returning `memoffset + 1` exactly like GALATIC's
+`SortAndCombiner::combine()`. `sort_and_combine.cl` keeps the standalone sort
+and combine kernels as thin host-testable entry points. Future mxm kernels can
+include the device source and call the helper directly with their own local
+scratch, predicates, and semiring op; no device-side kernel launch is needed.
 
 ### S1 rank computation
 
