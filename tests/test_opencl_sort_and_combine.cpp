@@ -3,12 +3,14 @@
 #include <spla.hpp>
 
 #include <opencl/cl_sort_and_combine.hpp>
+#include <opencl/generated/auto_sort_and_combine_device.hpp>
 
 #include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <numeric>
+#include <string>
 #include <vector>
 
 using uint = spla::uint;
@@ -38,6 +40,39 @@ static std::vector<T> read_sort_buffer(cl::CommandQueue& queue, cl::Buffer& buff
     queue.enqueueReadBuffer(buffer, CL_TRUE, 0, count * sizeof(T), result.data());
     return result;
 }
+
+static const char kDeviceHelperKernelSource[] = R"(
+__kernel void spla_sac_device_helper_test_kernel(__global const SacKey* g_keys_input,
+                                                 __global const SAC_VALUE_TYPE* g_values_input,
+                                                 __global SacKey* g_keys_output,
+                                                 __global SAC_VALUE_TYPE* g_values_output,
+                                                 __global uint* g_states_output,
+                                                 __global uint* g_count_output,
+                                                 const uint sort_bits) {
+    const uint lid = get_local_id(0);
+    SacKey     keys[SAC_ELEMENTS_PER_THREAD];
+    SAC_VALUE_TYPE values[SAC_ELEMENTS_PER_THREAD];
+    SacEntry   entries[SAC_ELEMENTS_PER_THREAD];
+
+    for (uint i = 0u; i < SAC_ELEMENTS_PER_THREAD; ++i) {
+        const uint slot = lid * SAC_ELEMENTS_PER_THREAD + i;
+        keys[i]         = g_keys_input[slot];
+        values[i]       = g_values_input[slot];
+    }
+
+    __local SacScratch scratch_storage;
+    const uint count = spla_sac_sort_and_combine_entries(&scratch_storage, keys, values, entries, sort_bits, lid);
+    if (lid == 0u) {
+        g_count_output[0] = count;
+    }
+    for (uint i = 0u; i < SAC_ELEMENTS_PER_THREAD; ++i) {
+        const uint slot  = lid * SAC_ELEMENTS_PER_THREAD + i;
+        g_keys_output[slot]   = entries[i].index;
+        g_values_output[slot] = entries[i].value;
+        g_states_output[slot] = entries[i].state;
+    }
+}
+)";
 
 static SortAndCombineConfig make_sort_config(uint                    key_bits            = 32,
                                              uint                    threads             = 4,
@@ -197,6 +232,58 @@ static CombineRunResult<Key, Value> run_combine_case(const SortAndCombineConfig&
     return result;
 }
 
+template<typename Key, typename Value>
+static CombineRunResult<Key, Value> run_device_helper_case(const SortAndCombineConfig&        config,
+                                                           const SortAndCombineCombineConfig& combine_config,
+                                                           const std::vector<Key>&            keys,
+                                                           const std::vector<Value>&          values) {
+    auto*      accelerator = spla::get_acc_cl();
+    auto&      queue       = accelerator->get_queue_default();
+    auto       context     = queue.getInfo<CL_QUEUE_CONTEXT>();
+    const auto slots       = sac_tile_slots(config);
+
+    cl::Buffer keys_input   = make_sort_input(queue, keys);
+    cl::Buffer values_input = make_sort_input(queue, values);
+    cl::Buffer keys_output(context, CL_MEM_READ_WRITE, slots * sizeof(Key));
+    cl::Buffer values_output(context, CL_MEM_READ_WRITE, slots * sizeof(Value));
+    cl::Buffer states_output(context, CL_MEM_READ_WRITE, slots * sizeof(uint));
+    cl::Buffer count_output(context, CL_MEM_READ_WRITE, sizeof(uint));
+
+    std::string            source = std::string(source_sort_and_combine_device) + kDeviceHelperKernelSource;
+    spla::CLProgramBuilder builder;
+    builder.set_name("sort_and_combine_device_helper_test")
+            .add_define("SAC_KEY_BITS", static_cast<int>(config.key_bits))
+            .add_define("SAC_THREADS", static_cast<int>(config.threads))
+            .add_define("SAC_ELEMENTS_PER_THREAD", static_cast<int>(config.elements_per_thread))
+            .add_define("SAC_COL_BITS", static_cast<int>(combine_config.col_bits))
+            .add_define("LM_NUM_MEM_BANKS", static_cast<int>(accelerator->get_num_of_mem_banks()))
+            .add_type("SAC_VALUE_TYPE", sac_resolve_value_type(config))
+            .set_source(source.c_str())
+            .acquire();
+
+    auto kernel = builder.make_kernel("spla_sac_device_helper_test_kernel");
+    kernel.setArg(0, keys_input);
+    kernel.setArg(1, values_input);
+    kernel.setArg(2, keys_output);
+    kernel.setArg(3, values_output);
+    kernel.setArg(4, states_output);
+    kernel.setArg(5, count_output);
+    kernel.setArg(6, config.sort_bits);
+
+    queue.enqueueNDRangeKernel(kernel,
+                               cl::NullRange,
+                               cl::NDRange(config.threads),
+                               cl::NDRange(config.threads));
+
+    CombineRunResult<Key, Value> result;
+    result.status = spla::Status::Ok;
+    result.keys   = read_sort_buffer<Key>(queue, keys_output, slots);
+    result.values = read_sort_buffer<Value>(queue, values_output, slots);
+    result.states = read_sort_buffer<uint>(queue, states_output, slots);
+    queue.enqueueReadBuffer(count_output, CL_TRUE, 0, sizeof(uint), &result.count);
+    return result;
+}
+
 template<typename Key, typename Value, typename Add>
 static void expect_combine_result(const SortAndCombineConfig&         config,
                                   const SortAndCombineCombineConfig&  combine_config,
@@ -244,12 +331,14 @@ TEST(sort_and_combine, config_and_local_memory) {
         GTEST_SKIP() << "OpenCL accelerator is not available";
     }
 
-    const auto config       = make_sort_config();
-    const auto wide         = make_sort_config(64);
-    const auto padded       = make_sort_config(32, 4u, 8u);
-    const auto banks        = spla::get_acc_cl()->get_num_of_mem_banks();
-    const auto slots        = sac_tile_slots(config);
-    const auto padded_slots = sac_exchange_slots(padded, banks);
+    const auto config         = make_sort_config();
+    const auto wide           = make_sort_config(64);
+    const auto padded         = make_sort_config(32, 4u, 8u);
+    const auto wide_padded    = make_sort_config(64, 4u, 8u);
+    const auto banks          = spla::get_acc_cl()->get_num_of_mem_banks();
+    const auto slots          = sac_tile_slots(config);
+    const auto padded_slots   = sac_exchange_slots(padded, banks);
+    const auto wide_pad_slots = sac_exchange_slots(wide_padded, banks);
 
     EXPECT_EQ(validate_sort_and_combine_config(config), spla::Status::Ok);
     EXPECT_EQ(validate_sort_and_combine_config(wide), spla::Status::Ok);
@@ -262,10 +351,23 @@ TEST(sort_and_combine, config_and_local_memory) {
     const auto radix_bytes = 16u * config.threads * sizeof(std::uint32_t);
     const auto scan_bytes  = (2u * std::size_t(config.threads) + 1u) *
                             (sizeof(std::uint32_t) + sizeof(std::uint32_t) + sizeof(std::int32_t));
+    const auto alignment = sizeof(std::uint32_t);
+    const auto max_bytes = std::max(std::max(slots * (sizeof(std::uint32_t) + sizeof(std::int32_t)), radix_bytes),
+                                    std::max(std::size_t(config.threads + 1u) * sizeof(std::uint32_t), scan_bytes));
     EXPECT_EQ(sac_radix_local_bytes(config, banks), radix_bytes);
-    EXPECT_EQ(sac_local_memory_bytes(config, banks),
-              std::max(std::max(slots * (sizeof(std::uint32_t) + sizeof(std::int32_t)), radix_bytes),
-                       std::max(std::size_t(config.threads + 1u) * sizeof(std::uint32_t), scan_bytes)));
+    EXPECT_EQ(sac_local_memory_bytes(config, banks), ((max_bytes + alignment - 1u) / alignment) * alignment);
+
+    const auto wide_exchange_bytes = wide_pad_slots * (sizeof(std::uint64_t) + sizeof(std::int32_t));
+    const auto wide_radix_bytes    = 16u * wide_padded.threads * sizeof(std::uint32_t);
+    const auto wide_first_bytes    = std::size_t(wide_padded.threads + 1u) * sizeof(std::uint64_t);
+    const auto wide_scan_bytes     = (2u * std::size_t(wide_padded.threads) + 1u) *
+                                 (sizeof(std::uint32_t) + sizeof(std::uint64_t) + sizeof(std::int32_t));
+    const auto wide_max_bytes = std::max(std::max(wide_exchange_bytes, wide_radix_bytes),
+                                         std::max(wide_first_bytes, wide_scan_bytes));
+    const auto wide_alignment = sizeof(std::uint64_t);
+    EXPECT_EQ(wide_pad_slots, 32u + 32u / banks);
+    EXPECT_EQ(sac_local_memory_bytes(wide_padded, banks),
+              ((wide_max_bytes + wide_alignment - 1u) / wide_alignment) * wide_alignment);
 }
 
 TEST(sort_and_combine, config_validation) {
@@ -408,6 +510,36 @@ TEST(sort_and_combine, combine_32bit_plus_duplicates_and_row_boundaries) {
 
     const auto result = run_combine_case(config, combine_config, spla::PLUS_INT, keys, values, [](std::int32_t a, std::int32_t b) { return a + b; }, std::int32_t(0));
     expect_combine_result(config, combine_config, keys, values, [](std::int32_t a, std::int32_t b) { return a + b; }, std::int32_t(0), result);
+}
+
+TEST(sort_and_combine, device_helper_sort_and_combine_entries) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const auto                  config = make_sort_config(32, 4u, 4u, 8u);
+    SortAndCombineCombineConfig combine_config;
+    combine_config.col_bits          = 4u;
+    combine_config.additive_identity = "0";
+    const std::vector<std::uint32_t> keys{
+            0x01u, 0x00u, 0x01u, 0x01u,
+            0x10u, 0x10u, 0x13u, 0x10u,
+            0x10u, 0x20u, 0x20u, 0x20u,
+            0x22u, 0x30u, ~std::uint32_t(0), 0x10u};
+    std::vector<std::int32_t> values(keys.size());
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        values[i] = static_cast<std::int32_t>(i + 1u);
+    }
+    values[14] = 0;
+
+    const auto split  = run_combine_case(config, combine_config, spla::PLUS_INT, keys, values, [](std::int32_t a, std::int32_t b) { return a + b; }, std::int32_t(0));
+    const auto helper = run_device_helper_case<std::uint32_t, std::int32_t>(config, combine_config, keys, values);
+    ASSERT_EQ(split.status, spla::Status::Ok);
+    ASSERT_EQ(helper.status, spla::Status::Ok);
+    EXPECT_EQ(helper.count, split.count);
+    EXPECT_EQ(helper.keys, split.keys);
+    EXPECT_EQ(helper.values, split.values);
+    EXPECT_EQ(helper.states, split.states);
 }
 
 TEST(sort_and_combine, combine_min_plus_semiring) {

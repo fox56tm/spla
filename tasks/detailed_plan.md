@@ -52,8 +52,11 @@ truth for the kernel code.
   read them back in blocked order. This is equivalent to CUB's stable
   ascending `BlockRadixSort` ordering (see the S1 rank design note below).
 - Local scratch is a union of radix per-digit counters, key/value exchange
-  slots and the boundary array; host sizing uses the exact maximum and the
-  same `LM_ADDR`/`LM_SIZE` padding as the kernel.
+  slots, inclusive-scan buffers and the boundary array; host sizing uses the
+  exact aligned maximum and the same `LM_ADDR`/`LM_SIZE` padding as the kernel.
+- With `sort_bits < key_bits`, callers must keep every bit consulted by
+  `SAC_SAME_ROW` and `SAC_SAME_ELEMENT` inside `[0, sort_bits)`; this matches
+  GALATIC's `colBits + rowBits` sort-width precondition.
 - Host validation requires an accelerator, key width of exactly 32 or 64 bits,
   positive power-of-two `threads` and `elements_per_thread`,
   `threads <= get_max_wgs()`, `sort_bits` within the key width, exchange/local
@@ -65,21 +68,24 @@ truth for the kernel code.
 ### S2: Combine state and inclusive scan [done 34e1bdb7]
 
 **Code:** extend `sort_and_combine.cl` with `SacEntry` (`state`, `index`,
-`value`), state accessors, `SAC_ADD`, `SAC_ADDITIVE_IDENTITY`,
+`value`), `spla_sac_memoffset()`, `SAC_ADD_VALUES`, `SAC_ADDITIVE_IDENTITY`,
 `SAC_SAME_ELEMENT`, `SAC_SAME_ROW` macro bindings, boundary marker creation,
 the non-commutative inclusive scan, the returned result count and the production
 entry point `spla_sac_combine_kernel`; extend `cl_sort_and_combine.hpp` with
-combine buffers, `sac_scan_local_bytes()`, extended `sac_local_memory_bytes()`,
-`validate_sort_and_combine_count()` and `sort_and_combine_combine()`; regenerate
-the generated header. Keep the CMake registration from S1.
+combine buffers, `sac_scan_local_bytes()`, alignment-aware
+`sac_local_memory_bytes()`, `validate_sort_and_combine_count()` and
+`sort_and_combine_combine()`; regenerate the generated header. Keep the CMake
+registration from S1.
 
 **Tests:** extend `tests/test_opencl_sort_and_combine.cpp` with CPU reference
-cases for `is_result()`, `is_rowend()`, `memoffset()`, `rowcount()`, combined
-values, result count, and write-out order. Cover duplicates inside one thread,
+cases for raw state bits (`0x1`, `0x10000`, `0x20003`, memoffset/rowcount bits),
+combined values, result count, and write-out order. Cover duplicates inside one thread,
 duplicates across thread boundaries, row boundaries across threads, invalid
 padding keys with additive-identity values, `sort_bits < key width`, 32-bit and
 64-bit keys, and at least two different add operations (ordinary addition and
-min-plus) supplied through `CLProgramBuilder::add_op`.
+min-plus) supplied through `CLProgramBuilder::add_op`. Exercise
+`spla_sac_sort_and_combine_entries()` from a test-local kernel and compare its
+output with the split sort/combine path.
 
 **Docs:** this file is the record of the internal contract; no public API is
 introduced, so no Doxygen/README/Python doc update is required.

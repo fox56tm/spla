@@ -90,6 +90,10 @@ namespace spla {
             return static_cast<std::size_t>(16u) * config.threads * sizeof(std::uint32_t);
         }
 
+        static inline std::size_t sac_scratch_alignment(const SortAndCombineConfig& config) {
+            return std::max(sizeof(std::uint32_t), sac_key_bytes(config));
+        }
+
         static inline std::size_t sac_scan_local_bytes(const SortAndCombineConfig& config) {
             const auto entry_bytes = sizeof(std::uint32_t) + sac_key_bytes(config) + sac_value_bytes(config);
             return (2u * static_cast<std::size_t>(config.threads) + 1u) * entry_bytes;
@@ -100,7 +104,9 @@ namespace spla {
             const auto radix_bytes    = sac_radix_local_bytes(config, mem_banks);
             const auto first_bytes    = (static_cast<std::size_t>(config.threads) + 1u) * sac_key_bytes(config);
             const auto scan_bytes     = sac_scan_local_bytes(config);
-            return std::max(std::max(exchange_bytes, radix_bytes), std::max(first_bytes, scan_bytes));
+            const auto alignment      = sac_scratch_alignment(config);
+            const auto max_bytes      = std::max(std::max(exchange_bytes, radix_bytes), std::max(first_bytes, scan_bytes));
+            return ((max_bytes + alignment - 1u) / alignment) * alignment;
         }
 
         static inline ref_ptr<Type> sac_resolve_value_type(const SortAndCombineConfig& config) {
