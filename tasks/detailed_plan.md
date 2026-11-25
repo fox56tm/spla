@@ -664,7 +664,7 @@ kernel that returned all-zero results.
 This increment ports `GALATIC/include/device/ARowStorage.cuh` into spla's OpenCL
 mxm module. It is tracked as task #266 and attached to hub #251 as a sub-issue.
 
-### S6: Reusable A-row storage kernel module
+### S6: Reusable A-row storage kernel module [done b2e83c85]
 
 **Code:** add `src/opencl/kernels/a_row_storage.cl` with reusable local-memory
 functions for both GALATIC specializations, a guarded test kernel entry point,
