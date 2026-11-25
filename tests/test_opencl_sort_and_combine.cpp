@@ -260,10 +260,12 @@ TEST(sort_and_combine, config_and_local_memory) {
     EXPECT_EQ(sac_exchange_slots(config, banks), slots);
     EXPECT_EQ(padded_slots, 32u + 32u / banks);
     const auto radix_bytes = 16u * config.threads * sizeof(std::uint32_t);
+    const auto scan_bytes  = (2u * std::size_t(config.threads) + 1u) *
+                            (sizeof(std::uint32_t) + sizeof(std::uint32_t) + sizeof(std::int32_t));
     EXPECT_EQ(sac_radix_local_bytes(config, banks), radix_bytes);
     EXPECT_EQ(sac_local_memory_bytes(config, banks),
               std::max(std::max(slots * (sizeof(std::uint32_t) + sizeof(std::int32_t)), radix_bytes),
-                       std::size_t(config.threads + 1u) * sizeof(std::uint32_t)));
+                       std::max(std::size_t(config.threads + 1u) * sizeof(std::uint32_t), scan_bytes)));
 }
 
 TEST(sort_and_combine, config_validation) {
@@ -281,6 +283,8 @@ TEST(sort_and_combine, config_validation) {
     EXPECT_EQ(validate_sort_and_combine_config(make_sort_config(32, max_wgs + 1u)), spla::Status::InvalidArgument);
     EXPECT_EQ(validate_sort_and_combine_config(make_sort_config(32, 4u, 4u, 32u, static_cast<SortAndCombineValueType>(99u))),
               spla::Status::InvalidArgument);
+    EXPECT_EQ(validate_sort_and_combine_count(make_sort_config(32, 4u, 8191u)), spla::Status::Ok);
+    EXPECT_EQ(validate_sort_and_combine_count(make_sort_config(32, 4u, 8192u)), spla::Status::InvalidArgument);
 }
 
 TEST(sort_and_combine, sort_32bit_full_width) {

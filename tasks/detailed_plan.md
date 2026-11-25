@@ -69,9 +69,9 @@ truth for the kernel code.
 `SAC_SAME_ELEMENT`, `SAC_SAME_ROW` macro bindings, boundary marker creation,
 the non-commutative inclusive scan, the returned result count and the production
 entry point `spla_sac_combine_kernel`; extend `cl_sort_and_combine.hpp` with
-combine buffers, `sac_entry_bytes()`, `sac_scan_local_bytes()`, extended
-`sac_local_memory_bytes()` and `sort_and_combine_combine()`; regenerate the
-generated header. Keep the CMake registration from S1.
+combine buffers, `sac_scan_local_bytes()`, extended `sac_local_memory_bytes()`,
+`validate_sort_and_combine_count()` and `sort_and_combine_combine()`; regenerate
+the generated header. Keep the CMake registration from S1.
 
 **Tests:** extend `tests/test_opencl_sort_and_combine.cpp` with CPU reference
 cases for `is_result()`, `is_rowend()`, `memoffset()`, `rowcount()`, combined

@@ -148,6 +148,10 @@ namespace spla {
             return Status::Ok;
         }
 
+        static inline Status validate_sort_and_combine_count(const SortAndCombineConfig& config) {
+            return sac_tile_slots(config) <= 0x7fffu ? Status::Ok : Status::InvalidArgument;
+        }
+
         static inline Status sort_and_combine_sort(cl::CommandQueue&                queue,
                                                    const SortAndCombineConfig&      config,
                                                    const SortAndCombineSortBuffers& buffers) {
@@ -198,6 +202,10 @@ namespace spla {
             const Status validation_status = validate_sort_and_combine_config(config);
             if (validation_status != Status::Ok) {
                 return validation_status;
+            }
+            const Status count_status = validate_sort_and_combine_count(config);
+            if (count_status != Status::Ok) {
+                return count_status;
             }
 
             auto value_type = sac_resolve_value_type(config);
