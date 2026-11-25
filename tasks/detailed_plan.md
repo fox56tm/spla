@@ -472,6 +472,33 @@ Both output layouts write the compacted `(slot, within)` stream in work-index or
 - Style: `clang-format --dry-run -Werror src/opencl/cl_work_distribution.hpp tests/test_opencl_work_distribution.cpp` — passed.
 - Full quality gate: build, all unit tests (0 failures, 0 skipped), clang-format v21 over `include/`, `src/`, `tests/`, `examples/`, Doxygen, pdoc and `git diff --check` — passed.
 
+### S5: Reusable local block scan
+
+**Code:** extract the local-memory Blelloch scan from `work_distribution.cl` into `src/opencl/kernels/block_scan.cl`. The shared macro is parameterized by `(values, op, identity, size, threads, local_id)` and `SPLA_DEFINE_BLOCK_SCAN` creates typed scan functions. Keep `SPLA_INT_MIN` in the shared helper and make `WD_INT_MIN` an alias. `work_distribution.cl` calls the shared int sum/max scans. Add `src/opencl/kernels/block_scan_test.cl` with generated sum/max kernels and `src/opencl/cl_block_scan.hpp` with `run_block_scan_int(...)`; register the host header in `SRC_OPENCL`.
+
+**Tests:** add `tests/test_opencl_block_scan.cpp` and register `test_opencl_block_scan`. Cover exclusive prefix sum, exclusive prefix max, multiple items per thread, buffer/config validation and that `source_work_distribution` no longer defines `WD_SCAN_TREE`. Rerun the work-distribution suite unchanged through the shared scan. Targeted run: `--gtest_filter='block_scan.*:config.*:reference.*:scan_sum.*:initialize.*:max_scan.*:assign_striped.*:assign_blocked.*:state.*:consumer.*'`.
+
+**Docs:** record implementation decisions and verification here, mirror the plan to the `<!-- detailed-plan -->` comment on issue #252, and confirm no public API documentation change is needed. This is a follow-up to task #252 and must not add a closing keyword to any commit message.
+
+**Spec:**
+- The reusable scan remains a single-work-group primitive; multi-block carry propagation stays in `prefix_sum.cl`.
+- Power-of-two `size`, power-of-two `threads`, `size >= threads` and `size % threads == 0` are host-validated preconditions.
+- Shared scan functions use explicit typed names instead of type templating because OpenCL C has no templates.
+- No behavior change is permitted in `work_distribution`; its existing tests are the regression gate.
+
+### S5 implementation decisions
+
+The shared helper implements the exclusive-prefix Blelloch core; callers add their own original values when they need inclusive prefixes, so `work_distribution` behavior is unchanged. `SPLA_DEFINE_BLOCK_SCAN` emits explicit typed names (`spla_block_scan_sum_int`, `spla_block_scan_max_int`) because OpenCL C has no templates and operation macros must be visible at generation time. `WD_INT_MIN` is now an alias of `SPLA_INT_MIN` to keep one definition of the padding identity.
+
+`block_scan_test.cl` is a generated test seam for the shared helper; production users include `block_scan.cl` directly. `run_block_scan_int` validates power-of-two `size`/`threads`, `size >= threads`, divisibility, device limits and buffer capacities before launch. No public API is introduced, so no public documentation change is needed.
+
+### S5 verification
+
+- Targeted build: `python3 ./build.py --build-dir=build --build-type=Release --nt=4 --tests=YES --target=test_opencl_block_scan` and the same for `test_opencl_work_distribution` — passed.
+- Targeted tests: `test_opencl_block_scan` — 6 tests passed, 0 skipped; work-distribution suite — 49 tests passed, 0 skipped.
+- Style: `clang-format --dry-run -Werror` over all C/C++ sources — passed.
+- Full quality gate: build, all unit tests (0 failures, 0 skipped), clang-format v21 over `include/`, `src/`, `tests/`, `examples/`, Doxygen, pdoc and `git diff --check` — passed.
+
 ## Design Notes (discovered during implementation)
 
 ### Authoritative user guidance

@@ -67,53 +67,71 @@ uint lower_bound_local(const uint          x,
     }
     return first;
 }
-#ifndef WD_INT_MIN
-#define WD_INT_MIN (-2147483647 - 1)
+
+#ifndef SPLA_INT_MIN
+#define SPLA_INT_MIN (-2147483647 - 1)
 #endif
 
-#define WD_SCAN_TREE(values, op, identity, size)                                 \
-    for (uint offset = 1; offset < size; offset <<= 1u) {                       \
-        const uint d = size / (offset * 2u);                                    \
-        if (d * 2u > WARP_SIZE) {                                               \
-            barrier(CLK_LOCAL_MEM_FENCE);                                       \
-        }                                                                       \
-        for (uint task = lid; task < d; task += WD_THREADS) {                   \
-            const uint ai = LM_ADDR(offset * (2u * task + 1u) - 1u);            \
-            const uint bi = LM_ADDR(offset * (2u * task + 2u) - 1u);            \
-            values[bi]   = op(values[bi], values[ai]);                          \
-        }                                                                       \
-    }                                                                           \
-                                                                                \
-    if (lid == 0) {                                                             \
-        values[LM_ADDR(size - 1u)] = identity;                                  \
-    }                                                                           \
-                                                                                \
-    for (uint offset = size >> 1u; offset > 0; offset >>= 1u) {                 \
-        const uint d = size / (offset * 2u);                                    \
-        if (d > WARP_SIZE) {                                                    \
-            barrier(CLK_LOCAL_MEM_FENCE);                                       \
-        }                                                                       \
-        for (uint task = lid; task < d; task += WD_THREADS) {                   \
-            const uint ai = LM_ADDR(offset * (2u * task + 1u) - 1u);            \
-            const uint bi = LM_ADDR(offset * (2u * task + 2u) - 1u);            \
-            const int  tmp = values[ai];                                        \
-            values[ai]     = values[bi];                                        \
-            values[bi]     = op(values[bi], tmp);                               \
-        }                                                                       \
-    }                                                                           \
-                                                                                \
+#define SPLA_BLOCK_SCAN_TREE(values, op, identity, size, threads, local_id)               \
+    for (uint offset = 1; offset < size; offset <<= 1u) {                                 \
+        const uint d = size / (offset * 2u);                                              \
+        if (d * 2u > WARP_SIZE) {                                                         \
+            barrier(CLK_LOCAL_MEM_FENCE);                                                 \
+        }                                                                                 \
+        for (uint task = local_id; task < d; task += threads) {                           \
+            const uint ai = LM_ADDR(offset * (2u * task + 1u) - 1u);                      \
+            const uint bi = LM_ADDR(offset * (2u * task + 2u) - 1u);                      \
+            values[bi]   = op(values[bi], values[ai]);                                    \
+        }                                                                                 \
+    }                                                                                     \
+                                                                                          \
+    if (local_id == 0) {                                                                  \
+        values[LM_ADDR(size - 1u)] = identity;                                            \
+    }                                                                                     \
+                                                                                          \
+    for (uint offset = size >> 1u; offset > 0; offset >>= 1u) {                           \
+        const uint d = size / (offset * 2u);                                              \
+        if (d > WARP_SIZE) {                                                              \
+            barrier(CLK_LOCAL_MEM_FENCE);                                                 \
+        }                                                                                 \
+        for (uint task = local_id; task < d; task += threads) {                           \
+            const uint ai = LM_ADDR(offset * (2u * task + 1u) - 1u);                      \
+            const uint bi = LM_ADDR(offset * (2u * task + 2u) - 1u);                      \
+            const int  tmp = values[ai];                                                  \
+            values[ai]     = values[bi];                                                  \
+            values[bi]     = op(values[bi], tmp);                                         \
+        }                                                                                 \
+    }                                                                                     \
+                                                                                          \
     barrier(CLK_LOCAL_MEM_FENCE);
 
+#define SPLA_DEFINE_BLOCK_SCAN(name, type, op, identity)          \
+    void name(volatile __local type* values,                      \
+              const uint          size,                           \
+              const uint          threads,                        \
+              const uint          local_id) {                     \
+        SPLA_BLOCK_SCAN_TREE(values, op, identity, size, threads, local_id); \
+    }
+
+#define SPLA_BLOCK_SCAN_SUM_OP(a, b) ((a) + (b))
+#define SPLA_BLOCK_SCAN_MAX_OP(a, b) max((a), (b))
+
+SPLA_DEFINE_BLOCK_SCAN(spla_block_scan_sum_int, int, SPLA_BLOCK_SCAN_SUM_OP, 0)
+SPLA_DEFINE_BLOCK_SCAN(spla_block_scan_max_int, int, SPLA_BLOCK_SCAN_MAX_OP, SPLA_INT_MIN)
+
+#undef SPLA_BLOCK_SCAN_MAX_OP
+#undef SPLA_BLOCK_SCAN_SUM_OP
+
+#ifndef WD_INT_MIN
+#define WD_INT_MIN SPLA_INT_MIN
+#endif
+
 void wd_scan_sum(volatile __local int* values, const uint lid) {
-#define WD_SCAN_SUM_OP(a, b) ((a) + (b))
-    WD_SCAN_TREE(values, WD_SCAN_SUM_OP, 0, WD_SCAN_SUM_SIZE);
-#undef WD_SCAN_SUM_OP
+    spla_block_scan_sum_int(values, WD_SCAN_SUM_SIZE, WD_THREADS, lid);
 }
 
 void wd_scan_max(volatile __local int* values, const uint lid) {
-#define WD_SCAN_MAX_OP(a, b) max((a), (b))
-    WD_SCAN_TREE(values, WD_SCAN_MAX_OP, WD_INT_MIN, WD_SCAN_MAX_SIZE);
-#undef WD_SCAN_MAX_OP
+    spla_block_scan_max_int(values, WD_SCAN_MAX_SIZE, WD_THREADS, lid);
 }
 
 __kernel void wd_scan_sum_kernel(__global const int* g_values,
