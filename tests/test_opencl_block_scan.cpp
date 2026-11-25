@@ -76,6 +76,49 @@ static std::vector<int> exclusive_max(const std::vector<int>& values) {
     return result;
 }
 
+struct BlockScanUintRunResult {
+    spla::Status      status;
+    std::vector<uint> output;
+};
+
+static BlockScanUintRunResult run_block_scan_uint_case(const BlockScanConfig&   config,
+                                                       BlockScanOp              op,
+                                                       const std::vector<uint>& values) {
+    auto* accelerator = spla::get_acc_cl();
+    auto& queue       = accelerator->get_queue_default();
+
+    std::vector<uint> host_values = values;
+    cl::Buffer        values_buffer(accelerator->get_context(),
+                                    CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
+                                    config.size * sizeof(uint),
+                                    host_values.data());
+    cl::Buffer        result_buffer(accelerator->get_context(), CL_MEM_READ_WRITE, config.size * sizeof(uint));
+
+    BlockScanUintRunResult run;
+    run.status = run_block_scan_uint(queue, config, op, values_buffer, result_buffer);
+    run.output.assign(config.size, 0u);
+    if (run.status == spla::Status::Ok) {
+        queue.enqueueReadBuffer(result_buffer, CL_TRUE, 0, config.size * sizeof(uint), run.output.data());
+    }
+    return run;
+}
+
+static std::vector<uint> exclusive_sum_uint(const std::vector<uint>& values) {
+    std::vector<uint> result(values.size(), 0u);
+    for (std::size_t i = 1; i < values.size(); ++i) {
+        result[i] = result[i - 1u] + values[i - 1u];
+    }
+    return result;
+}
+
+static std::vector<uint> exclusive_max_uint(const std::vector<uint>& values) {
+    std::vector<uint> result(values.size(), std::numeric_limits<uint>::min());
+    for (std::size_t i = 1; i < values.size(); ++i) {
+        result[i] = std::max(result[i - 1u], values[i - 1u]);
+    }
+    return result;
+}
+
 TEST(block_scan, sum_multiple_items_per_thread) {
     if (!ensure_opencl()) {
         GTEST_SKIP() << "OpenCL accelerator is not available";
@@ -103,6 +146,36 @@ TEST(block_scan, max_multiple_items_per_thread) {
     const BlockScanRunResult run = run_block_scan_case(config, BlockScanOp::Max, values);
     ASSERT_EQ(run.status, spla::Status::Ok);
     EXPECT_EQ(run.output, exclusive_max(values));
+}
+
+TEST(block_scan, sum_uint) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const BlockScanConfig config{4u, 16u};
+    std::vector<uint>     values(16u);
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        values[i] = static_cast<uint>(i + 1u);
+    }
+
+    const BlockScanUintRunResult run = run_block_scan_uint_case(config, BlockScanOp::Sum, values);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    EXPECT_EQ(run.output, exclusive_sum_uint(values));
+}
+
+TEST(block_scan, max_uint) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const BlockScanConfig   config{4u, 16u};
+    const std::vector<uint> values = {3u, 0u, 7u, 12u, 5u, 18u, 4u, 6u,
+                                      1u, 8u, 2u, 20u, 10u, 11u, 9u, 15u};
+
+    const BlockScanUintRunResult run = run_block_scan_uint_case(config, BlockScanOp::Max, values);
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    EXPECT_EQ(run.output, exclusive_max_uint(values));
 }
 
 TEST(block_scan, large_size) {
@@ -158,6 +231,8 @@ TEST(block_scan, work_distribution_uses_shared_scan) {
     EXPECT_NE(source.find("SPLA_BLOCK_SCAN_TREE"), std::string::npos);
     EXPECT_NE(source.find("spla_block_scan_sum_int"), std::string::npos);
     EXPECT_NE(source.find("spla_block_scan_max_int"), std::string::npos);
+    EXPECT_NE(source.find("spla_block_scan_sum_uint"), std::string::npos);
+    EXPECT_NE(source.find("spla_block_scan_max_uint"), std::string::npos);
 }
 
 SPLA_GTEST_MAIN_WITH_FINALIZE

@@ -72,7 +72,7 @@ uint lower_bound_local(const uint          x,
 #define SPLA_INT_MIN (-2147483647 - 1)
 #endif
 
-#define SPLA_BLOCK_SCAN_TREE(values, op, identity, size, threads, local_id)               \
+#define SPLA_BLOCK_SCAN_TREE(values, type, op, identity, size, threads, local_id)         \
     for (uint offset = 1; offset < size; offset <<= 1u) {                                 \
         const uint d = size / (offset * 2u);                                              \
         if (d * 2u > WARP_SIZE) {                                                         \
@@ -97,7 +97,7 @@ uint lower_bound_local(const uint          x,
         for (uint task = local_id; task < d; task += threads) {                           \
             const uint ai = LM_ADDR(offset * (2u * task + 1u) - 1u);                      \
             const uint bi = LM_ADDR(offset * (2u * task + 2u) - 1u);                      \
-            const int  tmp = values[ai];                                                  \
+            const type tmp = values[ai];                                                  \
             values[ai]     = values[bi];                                                  \
             values[bi]     = op(values[bi], tmp);                                         \
         }                                                                                 \
@@ -105,12 +105,12 @@ uint lower_bound_local(const uint          x,
                                                                                           \
     barrier(CLK_LOCAL_MEM_FENCE);
 
-#define SPLA_DEFINE_BLOCK_SCAN(name, type, op, identity)          \
-    void name(volatile __local type* values,                      \
-              const uint          size,                           \
-              const uint          threads,                        \
-              const uint          local_id) {                     \
-        SPLA_BLOCK_SCAN_TREE(values, op, identity, size, threads, local_id); \
+#define SPLA_DEFINE_BLOCK_SCAN(name, type, op, identity)                     \
+    void name(volatile __local type* values,                                 \
+              const uint            size,                                    \
+              const uint            threads,                                 \
+              const uint            local_id) {                              \
+        SPLA_BLOCK_SCAN_TREE(values, type, op, identity, size, threads, local_id); \
     }
 
 #define SPLA_BLOCK_SCAN_SUM_OP(a, b) ((a) + (b))
@@ -118,6 +118,8 @@ uint lower_bound_local(const uint          x,
 
 SPLA_DEFINE_BLOCK_SCAN(spla_block_scan_sum_int, int, SPLA_BLOCK_SCAN_SUM_OP, 0)
 SPLA_DEFINE_BLOCK_SCAN(spla_block_scan_max_int, int, SPLA_BLOCK_SCAN_MAX_OP, SPLA_INT_MIN)
+SPLA_DEFINE_BLOCK_SCAN(spla_block_scan_sum_uint, uint, SPLA_BLOCK_SCAN_SUM_OP, 0u)
+SPLA_DEFINE_BLOCK_SCAN(spla_block_scan_max_uint, uint, SPLA_BLOCK_SCAN_MAX_OP, 0u)
 
 #undef SPLA_BLOCK_SCAN_MAX_OP
 #undef SPLA_BLOCK_SCAN_SUM_OP
@@ -150,6 +152,40 @@ __kernel void spla_block_scan_max_int_kernel(__global const int* g_values, __glo
     barrier(CLK_LOCAL_MEM_FENCE);
 
     spla_block_scan_max_int(s_values, BS_SIZE, BS_THREADS, lid);
+
+    for (uint slot = lid; slot < BS_SIZE; slot += BS_THREADS) {
+        g_result[slot] = s_values[LM_ADDR(slot)];
+    }
+}
+
+__kernel void spla_block_scan_sum_uint_kernel(__global const uint* g_values, __global uint* g_result) {
+    const uint lid = get_local_id(0);
+
+    __local uint s_values[LM_SIZE(BS_SIZE)];
+
+    for (uint slot = lid; slot < BS_SIZE; slot += BS_THREADS) {
+        s_values[LM_ADDR(slot)] = g_values[slot];
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    spla_block_scan_sum_uint(s_values, BS_SIZE, BS_THREADS, lid);
+
+    for (uint slot = lid; slot < BS_SIZE; slot += BS_THREADS) {
+        g_result[slot] = s_values[LM_ADDR(slot)];
+    }
+}
+
+__kernel void spla_block_scan_max_uint_kernel(__global const uint* g_values, __global uint* g_result) {
+    const uint lid = get_local_id(0);
+
+    __local uint s_values[LM_SIZE(BS_SIZE)];
+
+    for (uint slot = lid; slot < BS_SIZE; slot += BS_THREADS) {
+        s_values[LM_ADDR(slot)] = g_values[slot];
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    spla_block_scan_max_uint(s_values, BS_SIZE, BS_THREADS, lid);
 
     for (uint slot = lid; slot < BS_SIZE; slot += BS_THREADS) {
         g_result[slot] = s_values[LM_ADDR(slot)];
