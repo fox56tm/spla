@@ -8,7 +8,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | ID | Issue | Description | Status |
 |----|-------|-------------|--------|
 | T1 | #252 | OpenCL mxm: chunk pool and work distribution | [done #252] |
-| T2 | #266 | OpenCL mxm: reusable ARowStorage kernel module | [open #266] |
+| T2 | #266 | OpenCL mxm: reusable ARowStorage kernel module | [done #266] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
