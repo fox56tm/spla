@@ -277,6 +277,7 @@ if (SPLA_BUILD_OPENCL)
             src/opencl/cl_reduce.hpp
             src/opencl/cl_reduce_by_key.hpp
             src/opencl/cl_sort_by_key.hpp
+            src/opencl/cl_sort_and_combine.hpp
             )
 endif ()
 

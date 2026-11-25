@@ -41,12 +41,14 @@ truth for the kernel code.
   key/value registers, blocked output, `RADIX_BITS = 4`, LSB-first passes,
   `ceil(sort_bits / 4)` passes, and sorting only bits `[0, sort_bits)` while
   leaving the remaining stored key bits intact.
-- Preserve CUB's rank mechanism: per-thread 16-bit digit counters packed into
-  32-bit words, thread-local prefix counts, a packed block-wide exclusive scan
-  with the high-half carry propagation from CUB's `PrefixCallBack`, and
-  `rank = thread_prefix + block_prefix`. Scatter keys and values by rank into
-  a padded local exchange array, then read them back in blocked order.
-- Local scratch is a union of radix counters/scan slots, key/value exchange
+- Compute the rank from a block-wide per-digit histogram: `rank = global
+  prefix count of all smaller digits + count of the same digit in earlier
+  threads + count of the same digit earlier in this thread`. Keep CUB's
+  4-bit radix digits, LSB-first passes and packed 16-bit per-thread counters;
+  scatter keys and values by rank into a padded local exchange array, then
+  read them back in blocked order. This is equivalent to CUB's stable
+  ascending `BlockRadixSort` ordering (see the S1 rank design note below).
+- Local scratch is a union of radix per-digit counters, key/value exchange
   slots and the boundary array; host sizing uses the exact maximum and the
   same `LM_ADDR`/`LM_SIZE` padding as the kernel.
 - Host validation requires an accelerator, key width of exactly 32 or 64 bits,
@@ -117,3 +119,30 @@ The OpenCL C 1.2 port therefore uses compile-time macros for type and operation
 specialization, mirrors GALATIC's CUB block primitives instead of substituting
 spla's device-wide sort/scan kernels, and covers both `SortType` widths used by
 GALATIC.
+
+### S1 rank computation
+
+CUB's generic `BlockRadixRank` packs 16-bit counters for digits `[8i, 8i+8)`
+into one 32-bit word and propagates the low half into the high half through
+`PrefixCallBack`. A direct copy of that packed exclusive-scan path was tried
+first: `prefixes[i]` counted only earlier equal digits in the thread, the scan
+added the block aggregate shifted left by 16 bits, and
+`rank = thread_prefix + block_prefix`. On `sort_32bit_full_width` this produced
+duplicate destinations and lost keys, for example ranks
+`[9, 1, 15, 5, ...]` mapped all four items of one thread into occupied slots.
+The root cause is that for `RADIX_BITS = 4` the smaller digits of an upper-half
+digit (e.g. digit 8 before digit 9) are not all represented by the propagated
+low-half total, so that prefix cannot by itself order all digits globally.
+
+The implemented equivalent keeps the 16-bit packed per-thread counters but
+stores each digit's count in a local `digits[16][THREADS]` array. A stable
+destination is then computed as:
+
+- `global_prefix[d]` — total count of all digits `< d` across the whole block;
+- `same_prefix[d]` — count of digit `d` in threads with a smaller blocked index;
+- `prefixes[i]` — count of digit `d` earlier in the current thread.
+
+`rank = global_prefix[d] + same_prefix[d] + prefixes[i]` reproduces CUB's
+observable stable ascending order without relying on the packed half carry.
+All 7 S1 sort tests pass with this design, including duplicate keys, ascending
+tie order, reduced `sort_bits`, 64-bit keys and padded exchange slots.
