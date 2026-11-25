@@ -42,10 +42,11 @@ namespace spla {
     namespace cl_mxm {
 
         struct ARowStorageConfig {
-            uint index_bits    = 32;
-            uint nnz_per_block = 256;
-            uint threads       = 128;
-            bool encoding      = false;
+            uint index_bits     = 32;
+            uint nnz_per_block  = 256;
+            uint threads        = 128;
+            bool encoding       = false;
+            uint reference_bits = 0;
         };
 
         enum class ARowTestOp : uint {
@@ -79,14 +80,18 @@ namespace spla {
             return bits > 16u ? 32u : 16u;
         }
 
+        static inline uint arow_reference_bits(const ARowStorageConfig& config) {
+            return config.reference_bits == 0u ? arow_reference_bits(config.nnz_per_block) : config.reference_bits;
+        }
+
         static inline std::size_t arow_index_bytes(const ARowStorageConfig& config) {
             return config.index_bits == 64 ? sizeof(std::uint64_t) : sizeof(std::uint32_t);
         }
 
         static inline std::size_t arow_reference_bytes(const ARowStorageConfig& config) {
-            return arow_reference_bits(config.nnz_per_block) <= 16u ? sizeof(std::uint16_t)
-                                                                    : sizeof(std::uint32_t);
+            return arow_reference_bits(config) <= 16u ? sizeof(std::uint16_t) : sizeof(std::uint32_t);
         }
+
 
         static inline std::size_t arow_encoded_row_bytes(const ARowStorageConfig& config) {
             return config.encoding ? sizeof(std::uint32_t) : arow_index_bytes(config);
@@ -103,13 +108,16 @@ namespace spla {
             if (accelerator == nullptr) {
                 return Status::NoAcceleration;
             }
-            const int max_int = std::numeric_limits<int>::max();
+            const int  max_int        = std::numeric_limits<int>::max();
+            const uint reference_bits = arow_reference_bits(config);
+            const uint derived_bits   = arow_reference_bits(config.nnz_per_block);
             if ((config.index_bits != 32 && config.index_bits != 64) || config.threads == 0 ||
                 config.nnz_per_block == 0 || config.nnz_per_block % config.threads != 0 ||
                 config.threads > accelerator->get_max_wgs() ||
                 config.threads > static_cast<uint>(max_int) ||
                 config.nnz_per_block > static_cast<uint>(max_int) ||
-                arow_reference_bits(config.nnz_per_block) > 32u) {
+                config.reference_bits > 32u || (reference_bits != 16u && reference_bits != 32u) ||
+                (reference_bits == 16u && derived_bits != 16u)) {
                 return Status::InvalidArgument;
             }
             if (arow_local_memory_bytes(config) > accelerator->get_max_local_mem()) {
@@ -135,7 +143,11 @@ namespace spla {
                                                     const ARowStorageConfig&      config,
                                                     ARowTestOp                    op,
                                                     const ARowStorageTestBuffers& buffers) {
-            if (validate_arow_storage_config(config) != Status::Ok || static_cast<uint>(op) > 4u) {
+            const Status validation_status = validate_arow_storage_config(config);
+            if (validation_status != Status::Ok) {
+                return validation_status;
+            }
+            if (static_cast<uint>(op) > 4u) {
                 return Status::InvalidArgument;
             }
 
@@ -170,7 +182,7 @@ namespace spla {
             builder.set_name("a_row_storage")
                     .add_define("AROW_INDEX_BITS", static_cast<int>(config.index_bits))
                     .add_define("AROW_ENCODING", config.encoding ? 1 : 0)
-                    .add_define("AROW_REFERENCE_BITS", static_cast<int>(arow_reference_bits(config.nnz_per_block)))
+                    .add_define("AROW_REFERENCE_BITS", static_cast<int>(arow_reference_bits(config)))
                     .add_define("AROW_NNZ_PER_BLOCK", static_cast<int>(config.nnz_per_block))
                     .add_define("AROW_THREADS", static_cast<int>(config.threads))
                     .add_define("LM_NUM_MEM_BANKS", static_cast<int>(get_acc_cl()->get_num_of_mem_banks()))

@@ -182,8 +182,13 @@ __kernel void spla_arow_storage_test_kernel(__global AROW_INDEX_TYPE*       g_ro
                                             const uint                      operation) {
     const uint lid = get_local_id(0);
 
-    __local AROW_INDEX_TYPE     s_row_ids[LM_SIZE(AROW_NNZ_PER_BLOCK)];
-    __local AROW_REFERENCE_TYPE s_references[LM_SIZE(AROW_NNZ_PER_BLOCK)];
+    __local AROW_INDEX_TYPE s_row_ids[LM_SIZE(AROW_NNZ_PER_BLOCK)];
+#if AROW_ENCODING
+    __local AROW_REFERENCE_TYPE s_references_storage[LM_SIZE(AROW_NNZ_PER_BLOCK)];
+    volatile __local AROW_REFERENCE_TYPE* s_references = s_references_storage;
+#else
+    volatile __local AROW_REFERENCE_TYPE* s_references = (volatile __local AROW_REFERENCE_TYPE*)&s_row_ids[0];
+#endif
 
     if (operation == 0u) {
         spla_arow_clear(s_row_ids, s_references, lid);

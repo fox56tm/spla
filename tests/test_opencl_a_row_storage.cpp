@@ -31,7 +31,6 @@
 
 #include <opencl/cl_a_row_storage.hpp>
 
-#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <vector>
@@ -177,6 +176,32 @@ TEST(a_row_storage, config_validation) {
     EXPECT_EQ(validate_arow_storage_config(make_config(32, false, 7u, 4u)), spla::Status::InvalidArgument);
     EXPECT_EQ(validate_arow_storage_config(make_config(32, false, 8u, max_wgs + 1u)),
               spla::Status::InvalidArgument);
+    auto invalid_reference           = make_config(32, true);
+    invalid_reference.reference_bits = 24u;
+    EXPECT_EQ(validate_arow_storage_config(invalid_reference), spla::Status::InvalidArgument);
+}
+
+TEST(a_row_storage, store_row_encoded_32bit_reference) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    auto config                     = make_config(32, true);
+    config.reference_bits           = 32u;
+    const auto                 rows = make_rows<std::uint32_t>(config.nnz_per_block, 100u);
+    const auto                 refs = std::vector<std::uint32_t>{7u, 6u, 5u, 4u, 3u, 2u, 1u, 0u};
+    std::vector<std::uint32_t> expected(config.nnz_per_block);
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        expected[i] = rows[refs[i]];
+    }
+    const auto run = run_a_row_case<std::uint32_t, std::uint32_t, std::uint32_t>(
+            config, ARowTestOp::StoreRow, rows, refs, make_rows<uint>(config.nnz_per_block), rows);
+
+    ASSERT_EQ(run.status, spla::Status::Ok);
+    EXPECT_EQ(run.row_output, rows);
+    EXPECT_EQ(run.ref_output, refs);
+    EXPECT_EQ(run.encoded_output, refs);
+    EXPECT_EQ(run.decoded_output, expected);
 }
 
 TEST(a_row_storage, clear_direct_32) {
