@@ -1,6 +1,6 @@
-# Detailed plan: OpenCL mxm (SpGEMM) kernel (task #252)
+# Detailed plan: OpenCL mxm: chunk pool and work distribution (task #252)
 
-Integration branch: `gsv/agentify` (stacked mode). Feature branch: `mxm-opencl`.
+Integration branch: `mxm-opencl` (stacked mode). Feature branch: one per task, created from `mxm-opencl` (see `git-workflow`).
 
 Scope of this plan is the GALATIC step-1 preparation (pool-size estimation and
 allocation of the two GPU buffers) plus the work-distribution increments planned
@@ -200,9 +200,9 @@ truth for the kernel code.
 - Custom budgets are expressed through `WorkSplitConfig`, so the default
   configuration reproduces GALATIC while tests can set smaller values.
 
-### S4: Port GALATIC `WorkDistribution.cuh` to OpenCL
+### S4: Port GALATIC `WorkDistribution.cuh` to OpenCL [done 300cdcbd]
 
-Integration branch: `gsv/agentify` (stacked mode). Feature branch: `mxm-opencl`.
+Integration branch: `mxm-opencl` (stacked mode). Feature branch: one per task, created from `mxm-opencl` (see `git-workflow`).
 This increment continues task #252 from S3b. It ports
 `GALATIC/include/device/WorkDistribution.cuh` into the OpenCL architecture used by
 the completed S1–S3b increments. User guidance resolved the three planning
