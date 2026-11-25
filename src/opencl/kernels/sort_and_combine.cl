@@ -101,11 +101,11 @@ static void spla_sac_block_radix_sort(volatile __local SacScratch* scratch,
     }
 }
 
-__kernel void spla_sac_sort_test_kernel(__global const SacKey*         g_keys_in,
-                                        __global const SAC_VALUE_TYPE* g_values_in,
-                                        __global SacKey*                g_keys_out,
-                                        __global SAC_VALUE_TYPE*        g_values_out,
-                                        const uint                      sort_bits) {
+__kernel void spla_sac_sort_kernel(__global const SacKey*         g_keys_in,
+                                   __global const SAC_VALUE_TYPE* g_values_in,
+                                   __global SacKey*                g_keys_out,
+                                   __global SAC_VALUE_TYPE*        g_values_out,
+                                   const uint                      sort_bits) {
     const uint thread_id = get_local_id(0);
     __local SacScratch scratch;
 

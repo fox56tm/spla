@@ -10,26 +10,29 @@ does not wire the module into the SpGEMM or merge kernels yet.
 ### S1: Block-radix sort kernel module [done 50ac5030]
 
 **Code:** add `src/opencl/kernels/sort_and_combine.cl` with a reusable, stable,
-block-local, in-place radix sort for paired keys/values; specialize keys for 32
-and 64 bits with `SAC_KEY_BITS`, use `SAC_THREADS`, `SAC_ELEMENTS_PER_THREAD`,
-`SAC_VALUE_TYPE` and runtime `sort_bits`; add the generated header
+block-local, in-place radix sort for paired keys/values and the production
+entry point `spla_sac_sort_kernel`; specialize keys for 32 and 64 bits with
+`SAC_KEY_BITS`, use `SAC_THREADS`, `SAC_ELEMENTS_PER_THREAD`, `SAC_VALUE_TYPE`
+and runtime `sort_bits`; add the generated header
 `src/opencl/generated/auto_sort_and_combine.hpp` via `python3 ./generate.py`
 (never edited by hand). Add `src/opencl/cl_sort_and_combine.hpp` in
-`spla::cl_mxm` with `SortAndCombineConfig`, `SortAndCombineTestOp::Sort`,
-sort-test buffers, `sac_key_bytes()`, `sac_tile_slots()`,
-`sac_radix_local_bytes()`, `validate_sort_and_combine_config()` and
-`run_sort_and_combine_test()`. Register the host header in `SRC_OPENCL` in
-`CMakeLists.txt`. Reuse `LM_ADDR`/`LM_SIZE`, `CLProgramBuilder`,
-`CLAccelerator` limits, `CLAlloc`, cached programs and `spla::Status`.
+`spla::cl_mxm` with `SortAndCombineConfig`, `SortAndCombineSortBuffers`,
+`sac_key_bytes()`, `sac_tile_slots()`, `sac_radix_local_bytes()`,
+`validate_sort_and_combine_config()` and `sort_and_combine_sort()`. Register the
+host header in `SRC_OPENCL` in `CMakeLists.txt`. Reuse `LM_ADDR`/`LM_SIZE`,
+`CLProgramBuilder`, `CLAccelerator` limits, `CLAlloc`, cached programs and
+`spla::Status`.
 
 **Tests:** add `tests/test_opencl_sort_and_combine.cpp` registered as
 `test_opencl_sort_and_combine` inside `if (SPLA_BUILD_OPENCL)` in
 `tests/CMakeLists.txt`, with the same private include dirs as the other mxm
-tests. Cover config validation, local-memory accounting, 32-bit and 64-bit
-keys, full-width and reduced `sort_bits`, duplicate keys, invalid sentinel
-keys, values following keys, stable tie order, and blocked output arrangement.
-Expected arrays are computed by a plain CPU stable radix reference independent
-of the kernel.
+tests. The test builds buffers, calls `sort_and_combine_sort()` and compares the
+read-back buffers with a CPU reference, matching the internal-kernel wrapper
+test pattern. Cover config validation, local-memory accounting, 32-bit and
+64-bit keys, full-width and reduced `sort_bits`, duplicate keys, invalid
+sentinel keys, values following keys, stable tie order, and blocked output
+arrangement. Expected arrays are computed by a plain CPU stable radix reference
+independent of the kernel.
 
 **Docs:** this file is the record of the internal contract and the user
 guidance; no public API is introduced, so no Doxygen/README/Python doc update is
@@ -56,19 +59,19 @@ truth for the kernel code.
   `threads <= get_max_wgs()`, `sort_bits` within the key width, exchange/local
   memory within `get_max_local_mem()`, and buffer sizes of exactly
   `threads * elements_per_thread`.
-- The test kernel is an integration seam only; it exposes one op selector and
-  writes sorted keys and values to global buffers.
+- `spla_sac_sort_kernel` is the production sort entry point; it writes sorted
+  keys and values to global buffers and has no test-only op selector.
 
 ### S2: Combine state and inclusive scan [pending]
 
 **Code:** extend `sort_and_combine.cl` with `SacEntry` (`state`, `index`,
 `value`), state accessors, `SAC_ADD`, `SAC_ADDITIVE_IDENTITY`,
 `SAC_SAME_ELEMENT`, `SAC_SAME_ROW` macro bindings, boundary marker creation,
-the non-commutative inclusive scan and the returned result count; extend
-`cl_sort_and_combine.hpp` with `SortAndCombineTestOp::Combine`, combine-test
-buffers, `sac_entry_bytes()`, `sac_scan_local_bytes()`,
-`sac_local_memory_bytes()` and the complete `run_sort_and_combine_test()`
-wrapper; regenerate the generated header. Keep the CMake registration from S1.
+the non-commutative inclusive scan, the returned result count and the production
+entry point `spla_sac_combine_kernel`; extend `cl_sort_and_combine.hpp` with
+combine buffers, `sac_entry_bytes()`, `sac_scan_local_bytes()`, extended
+`sac_local_memory_bytes()` and `sort_and_combine_combine()`; regenerate the
+generated header. Keep the CMake registration from S1.
 
 **Tests:** extend `tests/test_opencl_sort_and_combine.cpp` with CPU reference
 cases for `is_result()`, `is_rowend()`, `memoffset()`, `rowcount()`, combined
@@ -103,7 +106,8 @@ introduced, so no Doxygen/README/Python doc update is required.
   when validating test inputs, not by changing the encoding.
 - The semiring add operation and additive identity are supplied as compile-time
   macros through `CLProgramBuilder`; the two predicates are supplied as
-  compile-time macros defined by the calling kernel or by the test kernel.
+  compile-time macros defined by the calling kernel or by the production entry
+  point.
 
 ## Design Notes (discovered during planning)
 
@@ -119,6 +123,17 @@ The OpenCL C 1.2 port therefore uses compile-time macros for type and operation
 specialization, mirrors GALATIC's CUB block primitives instead of substituting
 spla's device-wide sort/scan kernels, and covers both `SortType` widths used by
 GALATIC.
+
+### SortAndCombine test entry point pattern
+
+User guidance recorded verbatim on task #267:
+
+- "Test like it was done before. Not see on a_row_storage testing. Follow pattern from other kernels."
+
+The module therefore exposes `spla_sac_sort_kernel` as its production sort
+entry point, compiled from the generated source by `sort_and_combine_sort()`,
+and tests call that wrapper as internal-kernel wrapper tests do elsewhere. No
+`*_test_kernel` or test-only op selector is kept in the production `.cl`.
 
 ### S1 rank computation
 

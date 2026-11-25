@@ -31,11 +31,7 @@ namespace spla {
             SortAndCombineValueType value_type          = SortAndCombineValueType::Int;
         };
 
-        enum class SortAndCombineTestOp : uint {
-            Sort = 0
-        };
-
-        struct SortAndCombineTestBuffers {
+        struct SortAndCombineSortBuffers {
             cl::Buffer keys_input;
             cl::Buffer values_input;
             cl::Buffer keys_output;
@@ -104,16 +100,12 @@ namespace spla {
             return Status::Ok;
         }
 
-        static inline Status run_sort_and_combine_test(cl::CommandQueue&                queue,
-                                                       const SortAndCombineConfig&      config,
-                                                       SortAndCombineTestOp             op,
-                                                       const SortAndCombineTestBuffers& buffers) {
+        static inline Status sort_and_combine_sort(cl::CommandQueue&                queue,
+                                                   const SortAndCombineConfig&      config,
+                                                   const SortAndCombineSortBuffers& buffers) {
             const Status validation_status = validate_sort_and_combine_config(config);
             if (validation_status != Status::Ok) {
                 return validation_status;
-            }
-            if (op != SortAndCombineTestOp::Sort) {
-                return Status::InvalidArgument;
             }
 
             const auto slots       = sac_tile_slots(config);
@@ -154,7 +146,7 @@ namespace spla {
                     .set_source(source_sort_and_combine)
                     .acquire();
 
-            auto kernel = builder.make_kernel("spla_sac_sort_test_kernel");
+            auto kernel = builder.make_kernel("spla_sac_sort_kernel");
             kernel.setArg(0, buffers.keys_input);
             kernel.setArg(1, buffers.values_input);
             kernel.setArg(2, buffers.keys_output);

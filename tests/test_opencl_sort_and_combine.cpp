@@ -70,14 +70,14 @@ static SortRunResult<Key, Value> run_sort_case(const SortAndCombineConfig& confi
     cl::Buffer keys_output(queue.getInfo<CL_QUEUE_CONTEXT>(), CL_MEM_READ_WRITE, slots * sizeof(Key));
     cl::Buffer values_output(queue.getInfo<CL_QUEUE_CONTEXT>(), CL_MEM_READ_WRITE, slots * sizeof(Value));
 
-    SortAndCombineTestBuffers buffers;
+    SortAndCombineSortBuffers buffers;
     buffers.keys_input    = make_sort_input(queue, keys);
     buffers.values_input  = make_sort_input(queue, values);
     buffers.keys_output   = keys_output;
     buffers.values_output = values_output;
 
     SortRunResult<Key, Value> result;
-    result.status = run_sort_and_combine_test(queue, config, SortAndCombineTestOp::Sort, buffers);
+    result.status = sort_and_combine_sort(queue, config, buffers);
     if (result.status != spla::Status::Ok) {
         return result;
     }
