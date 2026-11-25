@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <numeric>
 #include <vector>
@@ -115,6 +116,127 @@ static void expect_sort_result(const SortAndCombineConfig&      config,
     }
     EXPECT_EQ(result.keys, expected_keys);
     EXPECT_EQ(result.values, expected_values);
+}
+
+template<typename Key, typename Value>
+struct CombineRunResult {
+    spla::Status       status;
+    std::vector<Key>   keys;
+    std::vector<Value> values;
+    std::vector<uint>  states;
+    uint               count;
+};
+
+template<typename Key, typename Value>
+struct CpuSacEntry {
+    uint  state;
+    Key   index;
+    Value value;
+};
+
+template<typename Key, typename Value, typename Add>
+static CpuSacEntry<Key, Value> cpu_combine_entries(const CpuSacEntry<Key, Value>& a,
+                                                   const CpuSacEntry<Key, Value>& b,
+                                                   uint                           col_bits,
+                                                   Add                            add,
+                                                   Value                          identity) {
+    const bool  same_row     = (a.index >> col_bits) == (b.index >> col_bits);
+    const bool  same_element = a.index == b.index;
+    const uint  state        = (same_row ? (a.state & 0xfffefffeu) : (a.state & 0xfffeu)) + b.state;
+    const Value value        = add(same_element ? a.value : identity, b.value);
+    return {state, b.index, value};
+}
+
+template<typename Key, typename Value, typename Add>
+static CombineRunResult<Key, Value> run_combine_case(const SortAndCombineConfig&          config,
+                                                     const SortAndCombineCombineConfig&   combine_config,
+                                                     const spla::ref_ptr<spla::OpBinary>& add_op,
+                                                     const std::vector<Key>&              keys,
+                                                     const std::vector<Value>&            values,
+                                                     Add                                  add,
+                                                     Value                                identity) {
+    auto*      accelerator = spla::get_acc_cl();
+    auto&      queue       = accelerator->get_queue_default();
+    auto       context     = queue.getInfo<CL_QUEUE_CONTEXT>();
+    const auto slots       = sac_tile_slots(config);
+
+    cl::Buffer sorted_keys(context, CL_MEM_READ_WRITE, slots * sizeof(Key));
+    cl::Buffer sorted_values(context, CL_MEM_READ_WRITE, slots * sizeof(Value));
+    cl::Buffer combined_keys(context, CL_MEM_READ_WRITE, slots * sizeof(Key));
+    cl::Buffer combined_values(context, CL_MEM_READ_WRITE, slots * sizeof(Value));
+    cl::Buffer combined_states(context, CL_MEM_READ_WRITE, slots * sizeof(uint));
+    cl::Buffer combined_count(context, CL_MEM_READ_WRITE, sizeof(uint));
+
+    SortAndCombineSortBuffers sort_buffers;
+    sort_buffers.keys_input    = make_sort_input(queue, keys);
+    sort_buffers.values_input  = make_sort_input(queue, values);
+    sort_buffers.keys_output   = sorted_keys;
+    sort_buffers.values_output = sorted_values;
+
+    SortAndCombineCombineBuffers combine_buffers;
+    combine_buffers.keys_input    = sorted_keys;
+    combine_buffers.values_input  = sorted_values;
+    combine_buffers.keys_output   = combined_keys;
+    combine_buffers.values_output = combined_values;
+    combine_buffers.states_output = combined_states;
+    combine_buffers.count_output  = combined_count;
+
+    CombineRunResult<Key, Value> result;
+    result.status = sort_and_combine_sort(queue, config, sort_buffers);
+    if (result.status != spla::Status::Ok) {
+        return result;
+    }
+    result.status = sort_and_combine_combine(queue, config, combine_config, add_op, combine_buffers);
+    if (result.status != spla::Status::Ok) {
+        return result;
+    }
+    result.keys   = read_sort_buffer<Key>(queue, combined_keys, slots);
+    result.values = read_sort_buffer<Value>(queue, combined_values, slots);
+    result.states = read_sort_buffer<uint>(queue, combined_states, slots);
+    queue.enqueueReadBuffer(combined_count, CL_TRUE, 0, sizeof(uint), &result.count);
+    return result;
+}
+
+template<typename Key, typename Value, typename Add>
+static void expect_combine_result(const SortAndCombineConfig&         config,
+                                  const SortAndCombineCombineConfig&  combine_config,
+                                  const std::vector<Key>&             keys,
+                                  const std::vector<Value>&           values,
+                                  Add                                 add,
+                                  Value                               identity,
+                                  const CombineRunResult<Key, Value>& result) {
+    ASSERT_EQ(result.status, spla::Status::Ok);
+
+    const auto                           indices = stable_radix_indices(keys, config.sort_bits);
+    std::vector<CpuSacEntry<Key, Value>> entries;
+    for (std::size_t i = 0; i < indices.size(); ++i) {
+        const Key  current      = keys[indices[i]];
+        const Key  next         = i + 1u < indices.size() ? keys[indices[i + 1u]] : static_cast<Key>(~Key(0));
+        const bool same_row     = (current >> combine_config.col_bits) == (next >> combine_config.col_bits);
+        const bool same_element = current == next;
+        const uint state        = (same_row ? 0u : 0x10000u) | (same_element ? 0u : 0x20003u);
+        entries.push_back({state, current, values[indices[i]]});
+    }
+
+    std::vector<Key>        expected_keys(entries.size());
+    std::vector<Value>      expected_values(entries.size());
+    std::vector<uint>       expected_states(entries.size());
+    CpuSacEntry<Key, Value> running = entries.front();
+    expected_keys.front()           = running.index;
+    expected_values.front()         = running.value;
+    expected_states.front()         = running.state;
+    for (std::size_t i = 1; i < entries.size(); ++i) {
+        running            = cpu_combine_entries(running, entries[i], combine_config.col_bits, add, identity);
+        expected_keys[i]   = running.index;
+        expected_values[i] = running.value;
+        expected_states[i] = running.state;
+    }
+    const uint expected_count = ((running.state >> 1) & 0x7fffu) - 1u + 1u;
+
+    EXPECT_EQ(result.keys, expected_keys);
+    EXPECT_EQ(result.values, expected_values);
+    EXPECT_EQ(result.states, expected_states);
+    EXPECT_EQ(result.count, expected_count);
 }
 
 TEST(sort_and_combine, config_and_local_memory) {
@@ -258,6 +380,133 @@ TEST(sort_and_combine, sort_padded_exchange_64bit) {
     }
 
     expect_sort_result(config, keys, values, run_sort_case<std::uint64_t, std::int32_t>(config, keys, values));
+}
+
+TEST(sort_and_combine, combine_32bit_plus_duplicates_and_row_boundaries) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const auto                  config = make_sort_config(32, 4u, 4u, 8u);
+    SortAndCombineCombineConfig combine_config;
+    combine_config.col_bits          = 4u;
+    combine_config.additive_identity = "0";
+    const std::vector<std::uint32_t> keys{
+            0x01u, 0x00u, 0x01u, 0x01u,
+            0x10u, 0x10u, 0x13u, 0x10u,
+            0x10u, 0x20u, 0x20u, 0x20u,
+            0x22u, 0x30u, ~std::uint32_t(0), 0x10u};
+    std::vector<std::int32_t> values(keys.size());
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        values[i] = static_cast<std::int32_t>(i + 1u);
+    }
+    values[14] = 0;
+
+    const auto result = run_combine_case(config, combine_config, spla::PLUS_INT, keys, values, [](std::int32_t a, std::int32_t b) { return a + b; }, std::int32_t(0));
+    expect_combine_result(config, combine_config, keys, values, [](std::int32_t a, std::int32_t b) { return a + b; }, std::int32_t(0), result);
+}
+
+TEST(sort_and_combine, combine_min_plus_semiring) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const auto                  config = make_sort_config(32, 4u, 4u, 8u);
+    SortAndCombineCombineConfig combine_config;
+    combine_config.col_bits          = 4u;
+    combine_config.additive_identity = "2147483647";
+    auto min_op                      = spla::OpBinary::make_int(
+            "sac_min",
+            "(int a, int b) { return a < b ? a : b; }",
+            [](int a, int b) { return std::min(a, b); });
+    const std::vector<std::uint32_t> keys{
+            0x01u, 0x00u, 0x01u, 0x01u,
+            0x10u, 0x10u, 0x13u, 0x10u,
+            0x10u, 0x20u, 0x20u, 0x20u,
+            0x22u, 0x30u, ~std::uint32_t(0), 0x10u};
+    const std::vector<std::int32_t> values{
+            12, 3, 7, 19,
+            5, 8, 2, 6,
+            4, 11, 9, 13,
+            17, 21, std::numeric_limits<std::int32_t>::max(), 10};
+    const auto min_cpu  = [](std::int32_t a, std::int32_t b) { return std::min(a, b); };
+    const auto identity = std::numeric_limits<std::int32_t>::max();
+
+    const auto result = run_combine_case(config, combine_config, min_op, keys, values, min_cpu, identity);
+    expect_combine_result(config, combine_config, keys, values, min_cpu, identity, result);
+}
+
+TEST(sort_and_combine, combine_64bit_reduced_bits) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const auto                  config = make_sort_config(64, 4u, 4u, 10u);
+    SortAndCombineCombineConfig combine_config;
+    combine_config.col_bits          = 5u;
+    combine_config.additive_identity = "0";
+    const std::vector<std::uint64_t> keys{
+            0x01ull, 0x00ull, 0x01ull, 0x01ull,
+            0x20ull, 0x20ull, 0x23ull, 0x20ull,
+            0x20ull, 0x40ull, 0x40ull, 0x40ull,
+            0x42ull, 0x60ull, ~std::uint64_t(0), 0x20ull};
+    std::vector<std::int32_t> values(keys.size());
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        values[i] = static_cast<std::int32_t>(i + 1u);
+    }
+    values[14]          = 0;
+    const auto plus_cpu = [](std::int32_t a, std::int32_t b) { return a + b; };
+
+    const auto result = run_combine_case(config, combine_config, spla::PLUS_INT, keys, values, plus_cpu, std::int32_t(0));
+    expect_combine_result(config, combine_config, keys, values, plus_cpu, std::int32_t(0), result);
+}
+
+TEST(sort_and_combine, combine_config_validation) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const auto config  = make_sort_config(32, 4u, 4u, 8u);
+    auto&      queue   = spla::get_acc_cl()->get_queue_default();
+    auto       context = queue.getInfo<CL_QUEUE_CONTEXT>();
+    const auto slots   = sac_tile_slots(config);
+
+    cl::Buffer keys(context, CL_MEM_READ_WRITE, slots * sizeof(std::uint32_t));
+    cl::Buffer values(context, CL_MEM_READ_WRITE, slots * sizeof(std::int32_t));
+    cl::Buffer count(context, CL_MEM_READ_WRITE, sizeof(uint));
+
+    SortAndCombineCombineBuffers buffers;
+    buffers.keys_input    = keys;
+    buffers.values_input  = values;
+    buffers.keys_output   = keys;
+    buffers.values_output = values;
+    buffers.states_output = keys;
+    buffers.count_output  = count;
+
+    SortAndCombineCombineConfig config_ok;
+    config_ok.col_bits = 4u;
+    EXPECT_EQ(sort_and_combine_combine(queue, config, config_ok, spla::PLUS_INT, buffers), spla::Status::Ok);
+
+    SortAndCombineCombineConfig bad_col_bits;
+    bad_col_bits.col_bits = 9u;
+    EXPECT_EQ(sort_and_combine_combine(queue, config, bad_col_bits, spla::PLUS_INT, buffers),
+              spla::Status::InvalidArgument);
+
+    SortAndCombineCombineConfig bad_identity;
+    bad_identity.col_bits = 4u;
+    bad_identity.additive_identity.clear();
+    EXPECT_EQ(sort_and_combine_combine(queue, config, bad_identity, spla::PLUS_INT, buffers),
+              spla::Status::InvalidArgument);
+
+    EXPECT_EQ(sort_and_combine_combine(queue, config, config_ok, spla::ref_ptr<spla::OpBinary>(), buffers),
+              spla::Status::InvalidArgument);
+    EXPECT_EQ(sort_and_combine_combine(queue, config, config_ok, spla::PLUS_FLOAT, buffers),
+              spla::Status::InvalidArgument);
+
+    SortAndCombineCombineBuffers bad_buffers = buffers;
+    bad_buffers.count_output                 = cl::Buffer();
+    EXPECT_EQ(sort_and_combine_combine(queue, config, config_ok, spla::PLUS_INT, bad_buffers),
+              spla::Status::InvalidArgument);
 }
 
 SPLA_GTEST_MAIN_WITH_FINALIZE

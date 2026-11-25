@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <string>
 
 namespace spla {
     namespace cl_mxm {
@@ -36,6 +37,20 @@ namespace spla {
             cl::Buffer values_input;
             cl::Buffer keys_output;
             cl::Buffer values_output;
+        };
+
+        struct SortAndCombineCombineBuffers {
+            cl::Buffer keys_input;
+            cl::Buffer values_input;
+            cl::Buffer keys_output;
+            cl::Buffer values_output;
+            cl::Buffer states_output;
+            cl::Buffer count_output;
+        };
+
+        struct SortAndCombineCombineConfig {
+            uint        col_bits          = 0;
+            std::string additive_identity = "0";
         };
 
         static inline bool sac_is_power_of_two(uint value) {
@@ -75,11 +90,44 @@ namespace spla {
             return static_cast<std::size_t>(16u) * config.threads * sizeof(std::uint32_t);
         }
 
+        static inline std::size_t sac_scan_local_bytes(const SortAndCombineConfig& config) {
+            const auto entry_bytes = sizeof(std::uint32_t) + sac_key_bytes(config) + sac_value_bytes(config);
+            return (2u * static_cast<std::size_t>(config.threads) + 1u) * entry_bytes;
+        }
+
         static inline std::size_t sac_local_memory_bytes(const SortAndCombineConfig& config, uint mem_banks) {
             const auto exchange_bytes = sac_exchange_slots(config, mem_banks) * (sac_key_bytes(config) + sac_value_bytes(config));
             const auto radix_bytes    = sac_radix_local_bytes(config, mem_banks);
             const auto first_bytes    = (static_cast<std::size_t>(config.threads) + 1u) * sac_key_bytes(config);
-            return std::max(std::max(exchange_bytes, radix_bytes), first_bytes);
+            const auto scan_bytes     = sac_scan_local_bytes(config);
+            return std::max(std::max(exchange_bytes, radix_bytes), std::max(first_bytes, scan_bytes));
+        }
+
+        static inline ref_ptr<Type> sac_resolve_value_type(const SortAndCombineConfig& config) {
+            switch (config.value_type) {
+                case SortAndCombineValueType::Int:
+                    return get_ttype<std::int32_t>().as<Type>();
+                case SortAndCombineValueType::UInt:
+                    return get_ttype<std::uint32_t>().as<Type>();
+                case SortAndCombineValueType::Float:
+                    return get_ttype<float>().as<Type>();
+                default:
+                    return ref_ptr<Type>();
+            }
+        }
+
+        static inline CLProgramBuilder& setup_sort_and_combine_builder(CLProgramBuilder&           builder,
+                                                                       const SortAndCombineConfig& config,
+                                                                       CLAccelerator*              accelerator,
+                                                                       const ref_ptr<Type>&        value_type) {
+            return builder.set_name("sort_and_combine")
+                    .add_define("SAC_KEY_BITS", static_cast<int>(config.key_bits))
+                    .add_define("SAC_THREADS", static_cast<int>(config.threads))
+                    .add_define("SAC_ELEMENTS_PER_THREAD", static_cast<int>(config.elements_per_thread))
+                    .add_define("WARP_SIZE", static_cast<int>(accelerator->get_wave_size()))
+                    .add_define("LM_NUM_MEM_BANKS", static_cast<int>(accelerator->get_num_of_mem_banks()))
+                    .add_type("SAC_VALUE_TYPE", value_type)
+                    .set_source(source_sort_and_combine);
         }
 
         static inline Status validate_sort_and_combine_config(const SortAndCombineConfig& config) {
@@ -119,32 +167,14 @@ namespace spla {
                 return Status::InvalidArgument;
             }
 
-            ref_ptr<Type> value_type;
-            switch (config.value_type) {
-                case SortAndCombineValueType::Int:
-                    value_type = get_ttype<std::int32_t>().as<Type>();
-                    break;
-                case SortAndCombineValueType::UInt:
-                    value_type = get_ttype<std::uint32_t>().as<Type>();
-                    break;
-                case SortAndCombineValueType::Float:
-                    value_type = get_ttype<float>().as<Type>();
-                    break;
-                default:
-                    return Status::InvalidArgument;
+            auto value_type = sac_resolve_value_type(config);
+            if (value_type.get() == nullptr) {
+                return Status::InvalidArgument;
             }
 
             auto*            accelerator = get_acc_cl();
             CLProgramBuilder builder;
-            builder.set_name("sort_and_combine")
-                    .add_define("SAC_KEY_BITS", static_cast<int>(config.key_bits))
-                    .add_define("SAC_THREADS", static_cast<int>(config.threads))
-                    .add_define("SAC_ELEMENTS_PER_THREAD", static_cast<int>(config.elements_per_thread))
-                    .add_define("WARP_SIZE", static_cast<int>(accelerator->get_wave_size()))
-                    .add_define("LM_NUM_MEM_BANKS", static_cast<int>(accelerator->get_num_of_mem_banks()))
-                    .add_type("SAC_VALUE_TYPE", value_type)
-                    .set_source(source_sort_and_combine)
-                    .acquire();
+            setup_sort_and_combine_builder(builder, config, accelerator, value_type).acquire();
 
             auto kernel = builder.make_kernel("spla_sac_sort_kernel");
             kernel.setArg(0, buffers.keys_input);
@@ -152,6 +182,64 @@ namespace spla {
             kernel.setArg(2, buffers.keys_output);
             kernel.setArg(3, buffers.values_output);
             kernel.setArg(4, config.sort_bits);
+
+            queue.enqueueNDRangeKernel(kernel,
+                                       cl::NullRange,
+                                       cl::NDRange(config.threads),
+                                       cl::NDRange(config.threads));
+            return Status::Ok;
+        }
+
+        static inline Status sort_and_combine_combine(cl::CommandQueue&                   queue,
+                                                      const SortAndCombineConfig&         config,
+                                                      const SortAndCombineCombineConfig&  combine_config,
+                                                      const ref_ptr<OpBinary>&            add_op,
+                                                      const SortAndCombineCombineBuffers& buffers) {
+            const Status validation_status = validate_sort_and_combine_config(config);
+            if (validation_status != Status::Ok) {
+                return validation_status;
+            }
+
+            auto value_type = sac_resolve_value_type(config);
+            if (value_type.get() == nullptr || add_op.get() == nullptr || add_op->get_type_res().get() == nullptr ||
+                add_op->get_type_res()->get_cpp() != value_type->get_cpp() ||
+                combine_config.additive_identity.empty() || combine_config.col_bits >= config.key_bits ||
+                combine_config.col_bits > config.sort_bits) {
+                return Status::InvalidArgument;
+            }
+
+            const auto slots       = sac_tile_slots(config);
+            const auto key_bytes   = sac_key_bytes(config);
+            const auto value_bytes = sac_value_bytes(config);
+            auto       has_slots   = [slots](const cl::Buffer& buffer, std::size_t element_bytes) {
+                return buffer.get() != nullptr && buffer.getInfo<CL_MEM_SIZE>() >= slots * element_bytes;
+            };
+            if (!has_slots(buffers.keys_input, key_bytes) || !has_slots(buffers.values_input, value_bytes) ||
+                !has_slots(buffers.keys_output, key_bytes) || !has_slots(buffers.values_output, value_bytes) ||
+                !has_slots(buffers.states_output, sizeof(std::uint32_t)) ||
+                buffers.count_output.get() == nullptr ||
+                buffers.count_output.getInfo<CL_MEM_SIZE>() < sizeof(std::uint32_t)) {
+                return Status::InvalidArgument;
+            }
+
+            auto*            accelerator = get_acc_cl();
+            CLProgramBuilder builder;
+            setup_sort_and_combine_builder(builder, config, accelerator, value_type)
+                    .add_define("SAC_COL_BITS", static_cast<int>(combine_config.col_bits))
+                    .add_define("SAC_ADDITIVE_IDENTITY", combine_config.additive_identity)
+                    .add_define("SAC_ADD_VALUES(a, b)", std::string("SAC_ADD(a, b)"))
+                    .add_define("SAC_SAME_ELEMENT(a, b)", std::string("((a) == (b))"))
+                    .add_define("SAC_SAME_ROW(a, b)", std::string("(((a) >> SAC_COL_BITS) == ((b) >> SAC_COL_BITS))"))
+                    .add_op("SAC_ADD", add_op)
+                    .acquire();
+
+            auto kernel = builder.make_kernel("spla_sac_combine_kernel");
+            kernel.setArg(0, buffers.keys_input);
+            kernel.setArg(1, buffers.values_input);
+            kernel.setArg(2, buffers.keys_output);
+            kernel.setArg(3, buffers.values_output);
+            kernel.setArg(4, buffers.states_output);
+            kernel.setArg(5, buffers.count_output);
 
             queue.enqueueNDRangeKernel(kernel,
                                        cl::NullRange,

@@ -56,6 +56,7 @@ namespace spla {
     public:
         CLProgramBuilder& set_name(const char* name);
         CLProgramBuilder& add_define(const char* define, int value);
+        CLProgramBuilder& add_define(const char* define, const std::string& value);
         CLProgramBuilder& add_type(const char* alias, const ref_ptr<Type>& type);
         CLProgramBuilder& add_op(const char* name, const ref_ptr<OpUnary>& op);
         CLProgramBuilder& add_op(const char* name, const ref_ptr<OpBinary>& op);

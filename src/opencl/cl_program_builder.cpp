@@ -42,6 +42,10 @@ namespace spla {
         m_defines.emplace_back(define, std::to_string(value));
         return *this;
     }
+    CLProgramBuilder& CLProgramBuilder::add_define(const char* define, const std::string& value) {
+        m_defines.emplace_back(define, value);
+        return *this;
+    }
     CLProgramBuilder& CLProgramBuilder::add_type(const char* define, const ref_ptr<Type>& type) {
         m_defines.emplace_back(define, type->get_cpp());
         return *this;
