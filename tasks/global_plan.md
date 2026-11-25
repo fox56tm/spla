@@ -8,12 +8,13 @@ Integration branch: `mxm-opencl` (stacked mode)
 | ID | Issue | Description | Status |
 |----|-------|-------------|--------|
 | T1 | #252 | OpenCL mxm: chunk pool and work distribution | [done #252] |
+| T2 | #266 | OpenCL mxm: reusable ARowStorage kernel module | [open #266] |
 
 ## Dependencies
-- None known yet; update when tasks are created.
+- T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
 
 ## Conflicts / overlapping changes
-- None known yet; update when tasks are created.
+- T2 touches `CMakeLists.txt` and `tests/CMakeLists.txt`, which T1 also touched; both changes are additive.
 
 ## Shared infrastructure
 - None identified yet; per-task reuse is recorded in `tasks/detailed_plan.md`.
@@ -22,7 +23,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - Run the `reusing` checklist when authoring each task.
 
 ## Execution order
-- T1 done → future sub-issues of #251 → single final PR `mxm-opencl` → `main`.
+- T1 done → T2 → remaining sub-issues of #251 → single final PR `mxm-opencl` → `main`.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.
