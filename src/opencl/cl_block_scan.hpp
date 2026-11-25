@@ -3,7 +3,7 @@
 
 #include <opencl/cl_accelerator.hpp>
 #include <opencl/cl_program_builder.hpp>
-#include <opencl/generated/auto_block_scan_test.hpp>
+#include <opencl/generated/auto_block_scan.hpp>
 
 #include <spla/config.hpp>
 
@@ -71,7 +71,7 @@ namespace spla {
                     .add_define("BS_SIZE", static_cast<int>(config.size))
                     .add_define("WARP_SIZE", static_cast<int>(accelerator->get_wave_size()))
                     .add_define("LM_NUM_MEM_BANKS", static_cast<int>(accelerator->get_num_of_mem_banks()))
-                    .set_source(source_block_scan_test)
+                    .set_source(source_block_scan)
                     .acquire();
 
             const char* kernel_name = op == BlockScanOp::Sum ? "spla_block_scan_sum_int_kernel"
@@ -109,7 +109,7 @@ namespace spla {
                     .add_define("BS_SIZE", static_cast<int>(config.size))
                     .add_define("WARP_SIZE", static_cast<int>(accelerator->get_wave_size()))
                     .add_define("LM_NUM_MEM_BANKS", static_cast<int>(accelerator->get_num_of_mem_banks()))
-                    .set_source(source_block_scan_test)
+                    .set_source(source_block_scan)
                     .acquire();
 
             const char* kernel_name = op == BlockScanOp::Sum ? "spla_block_scan_sum_uint_kernel"

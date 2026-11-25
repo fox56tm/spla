@@ -124,6 +124,78 @@ SPLA_DEFINE_BLOCK_SCAN(spla_block_scan_max_uint, uint, SPLA_BLOCK_SCAN_MAX_OP, 0
 #undef SPLA_BLOCK_SCAN_MAX_OP
 #undef SPLA_BLOCK_SCAN_SUM_OP
 
+#if defined(BS_SIZE) && defined(BS_THREADS)
+
+__kernel void spla_block_scan_sum_int_kernel(__global const int* g_values, __global int* g_result) {
+    const uint lid = get_local_id(0);
+
+    __local int s_values[LM_SIZE(BS_SIZE)];
+
+    for (uint slot = lid; slot < BS_SIZE; slot += BS_THREADS) {
+        s_values[LM_ADDR(slot)] = g_values[slot];
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    spla_block_scan_sum_int(s_values, BS_SIZE, BS_THREADS, lid);
+
+    for (uint slot = lid; slot < BS_SIZE; slot += BS_THREADS) {
+        g_result[slot] = s_values[LM_ADDR(slot)];
+    }
+}
+
+__kernel void spla_block_scan_max_int_kernel(__global const int* g_values, __global int* g_result) {
+    const uint lid = get_local_id(0);
+
+    __local int s_values[LM_SIZE(BS_SIZE)];
+
+    for (uint slot = lid; slot < BS_SIZE; slot += BS_THREADS) {
+        s_values[LM_ADDR(slot)] = g_values[slot];
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    spla_block_scan_max_int(s_values, BS_SIZE, BS_THREADS, lid);
+
+    for (uint slot = lid; slot < BS_SIZE; slot += BS_THREADS) {
+        g_result[slot] = s_values[LM_ADDR(slot)];
+    }
+}
+
+__kernel void spla_block_scan_sum_uint_kernel(__global const uint* g_values, __global uint* g_result) {
+    const uint lid = get_local_id(0);
+
+    __local uint s_values[LM_SIZE(BS_SIZE)];
+
+    for (uint slot = lid; slot < BS_SIZE; slot += BS_THREADS) {
+        s_values[LM_ADDR(slot)] = g_values[slot];
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    spla_block_scan_sum_uint(s_values, BS_SIZE, BS_THREADS, lid);
+
+    for (uint slot = lid; slot < BS_SIZE; slot += BS_THREADS) {
+        g_result[slot] = s_values[LM_ADDR(slot)];
+    }
+}
+
+__kernel void spla_block_scan_max_uint_kernel(__global const uint* g_values, __global uint* g_result) {
+    const uint lid = get_local_id(0);
+
+    __local uint s_values[LM_SIZE(BS_SIZE)];
+
+    for (uint slot = lid; slot < BS_SIZE; slot += BS_THREADS) {
+        s_values[LM_ADDR(slot)] = g_values[slot];
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    spla_block_scan_max_uint(s_values, BS_SIZE, BS_THREADS, lid);
+
+    for (uint slot = lid; slot < BS_SIZE; slot += BS_THREADS) {
+        g_result[slot] = s_values[LM_ADDR(slot)];
+    }
+}
+
+#endif
+
 #ifndef WD_INT_MIN
 #define WD_INT_MIN SPLA_INT_MIN
 #endif
