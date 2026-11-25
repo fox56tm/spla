@@ -49,7 +49,7 @@ truth for the kernel code.
   integration seam only; it exposes one op selector and does not route rows into
   merge categories.
 
-### S7: Device-only helper correction
+### S7: Device-only helper correction [done 285b1378]
 
 **Code:** remove the production test kernel from
 `src/opencl/kernels/a_row_storage.cl` and regenerate
