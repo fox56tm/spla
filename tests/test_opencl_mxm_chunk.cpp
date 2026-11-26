@@ -29,9 +29,11 @@
 
 #include <spla.hpp>
 
+#include <opencl/cl_mxm_chunk.hpp>
 #include <opencl/cl_program_builder.hpp>
 #include <opencl/generated/auto_chunk.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -39,6 +41,10 @@
 #include <vector>
 
 using uint = spla::uint;
+using spla::CLProgramBuilder;
+using spla::Status;
+
+namespace cl_mxm = spla::cl_mxm;
 
 namespace {
 
@@ -143,6 +149,57 @@ __kernel void spla_chunk_layout_test_kernel(__global uchar*                g_poo
     g_out_i[3]  = spla_direct_const_indices(direct, g_b_indices)[0];
     g_out_i[4]  = spla_direct_const_indices(direct, g_b_indices)[1];
     g_out_i[5]  = spla_chunk_firstrow(chunk);
+}
+)";
+
+    const char kAllocKernelsSource[] = R"(
+__kernel void spla_chunk_alloc_test_kernel(__global uint* g_chunk_alloc,
+                                           __global uint* g_offsets,
+                                           __global uint* g_ok,
+                                           __global int*  g_remaining) {
+    const uint lid = get_global_id(0);
+    uint       offset = 0u;
+    int        remaining = 1000;
+    const bool ok = spla_chunk_alloc(2u, g_chunk_alloc, 512u, &offset, &remaining, 1);
+    g_offsets[lid]   = offset;
+    g_ok[lid]        = ok ? 1u : 0u;
+    g_remaining[lid] = remaining;
+}
+
+__kernel void spla_chunk_complete_test_kernel(__global uint*   g_chunk_alloc,
+                                              __global uint*   g_pointer_alloc,
+                                              __global ulong*  g_pointers,
+                                              const uint       capacity,
+                                              __global uint*   g_pointer_pos,
+                                              __global uint*   g_status,
+                                              __global uint*   g_results,
+                                              __global int*    g_remaining,
+                                              const uint       pool_bytes) {
+    const uint lid = get_global_id(0);
+    int        remaining = 1000;
+    const uint result = spla_chunk_complete_alloc(1u,
+                                                  g_chunk_alloc,
+                                                  g_pointer_alloc,
+                                                  g_pointers,
+                                                  capacity,
+                                                  g_pointer_pos,
+                                                  pool_bytes,
+                                                  &remaining,
+                                                  g_status,
+                                                  1);
+    g_results[lid]   = result;
+    g_remaining[lid] = remaining;
+}
+
+__kernel void spla_direct_alloc_test_kernel(__global uint* g_chunk_alloc,
+                                            __global uint* g_results,
+                                            const uint     pool_bytes,
+                                            const int      next_pointers) {
+    uint       offset = 0u;
+    const bool ok = spla_direct_chunk_alloc(g_chunk_alloc, pool_bytes, &offset, next_pointers);
+    g_results[0] = ok ? 1u : 0u;
+    g_results[1] = offset;
+    g_results[2] = g_chunk_alloc[0];
 }
 )";
 
@@ -342,6 +399,126 @@ __kernel void spla_chunk_layout_test_kernel(__global uchar*                g_poo
         EXPECT_EQ(result.pool, expected);
     }
 
+    cl_mxm::ChunkConfig make_chunk_config(const uint index_bits = 32u) {
+        cl_mxm::ChunkConfig config;
+        config.value_type = spla::INT;
+        config.left_type  = spla::INT;
+        config.index_bits = index_bits;
+        return config;
+    }
+
+    cl::Kernel make_alloc_kernel(const cl_mxm::ChunkConfig& config, const char* name) {
+        const std::string source = std::string(source_chunk) + kAllocKernelsSource;
+        CLProgramBuilder  builder;
+        cl_mxm::setup_chunk_builder(builder, config)
+                .set_name("chunk_alloc_test")
+                .set_source(source.c_str())
+                .acquire();
+        return builder.make_kernel(name);
+    }
+
+    struct AllocCaseResult {
+        std::vector<uint> offsets;
+        std::vector<uint> ok;
+        std::vector<int>  remaining;
+        uint              chunk_alloc;
+    };
+
+    AllocCaseResult run_chunk_alloc_case() {
+        auto&                   queue  = spla::get_acc_cl()->get_queue_default();
+        const auto              config = make_chunk_config();
+        const std::vector<uint> initial_alloc(1u, 0u);
+        auto                    chunk_alloc = make_input_buffer<uint>(queue, initial_alloc);
+        auto                    offsets     = make_buffer<uint>(queue, 2u);
+        auto                    ok          = make_buffer<uint>(queue, 2u);
+        auto                    remaining   = make_buffer<int>(queue, 2u);
+
+        auto kernel = make_alloc_kernel(config, "spla_chunk_alloc_test_kernel");
+        kernel.setArg(0, chunk_alloc);
+        kernel.setArg(1, offsets);
+        kernel.setArg(2, ok);
+        kernel.setArg(3, remaining);
+        queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(2u), cl::NDRange(1u));
+
+        AllocCaseResult result;
+        result.offsets     = read_buffer<uint>(queue, offsets, 2u);
+        result.ok          = read_buffer<uint>(queue, ok, 2u);
+        result.remaining   = read_buffer<int>(queue, remaining, 2u);
+        result.chunk_alloc = read_buffer<uint>(queue, chunk_alloc, 1u)[0];
+        return result;
+    }
+
+    struct CompleteCaseResult {
+        std::vector<uint>          results;
+        std::vector<std::uint64_t> pointers;
+        uint                       pointer_alloc;
+        uint                       pointer_pos;
+        uint                       status;
+        std::vector<int>           remaining;
+        uint                       chunk_alloc;
+    };
+
+    CompleteCaseResult run_complete_case(const uint capacity, const uint pool_bytes, const uint work_items) {
+        auto&                            queue  = spla::get_acc_cl()->get_queue_default();
+        const auto                       config = make_chunk_config();
+        const std::vector<uint>          zero_u(1u, 0u);
+        const std::vector<std::uint64_t> zero_pointers(2u, 0u);
+        auto                             chunk_alloc   = make_input_buffer<uint>(queue, zero_u);
+        auto                             pointer_alloc = make_input_buffer<uint>(queue, zero_u);
+        auto                             pointers      = make_input_buffer<std::uint64_t>(queue, zero_pointers);
+        auto                             pointer_pos   = make_input_buffer<uint>(queue, zero_u);
+        auto                             status        = make_input_buffer<uint>(queue, zero_u);
+        auto                             results       = make_buffer<uint>(queue, work_items);
+        auto                             remaining     = make_buffer<int>(queue, work_items);
+
+        auto kernel = make_alloc_kernel(config, "spla_chunk_complete_test_kernel");
+        kernel.setArg(0, chunk_alloc);
+        kernel.setArg(1, pointer_alloc);
+        kernel.setArg(2, pointers);
+        kernel.setArg(3, capacity);
+        kernel.setArg(4, pointer_pos);
+        kernel.setArg(5, status);
+        kernel.setArg(6, results);
+        kernel.setArg(7, remaining);
+        kernel.setArg(8, pool_bytes);
+        queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(work_items), cl::NDRange(1u));
+
+        CompleteCaseResult result;
+        result.results       = read_buffer<uint>(queue, results, work_items);
+        result.pointers      = read_buffer<std::uint64_t>(queue, pointers, 2u);
+        result.pointer_alloc = read_buffer<uint>(queue, pointer_alloc, 1u)[0];
+        result.pointer_pos   = read_buffer<uint>(queue, pointer_pos, 1u)[0];
+        result.status        = read_buffer<uint>(queue, status, 1u)[0];
+        result.remaining     = read_buffer<int>(queue, remaining, work_items);
+        result.chunk_alloc   = read_buffer<uint>(queue, chunk_alloc, 1u)[0];
+        return result;
+    }
+
+    struct DirectAllocCaseResult {
+        uint ok;
+        uint offset;
+        uint chunk_alloc;
+    };
+
+    DirectAllocCaseResult run_direct_alloc_case(const uint pool_bytes, const int next_pointers) {
+        auto&                   queue  = spla::get_acc_cl()->get_queue_default();
+        const auto              config = make_chunk_config();
+        const std::vector<uint> initial_alloc(1u, 0u);
+        const std::vector<uint> initial_results(3u, 0u);
+        auto                    chunk_alloc = make_input_buffer<uint>(queue, initial_alloc);
+        auto                    results     = make_input_buffer<uint>(queue, initial_results);
+
+        auto kernel = make_alloc_kernel(config, "spla_direct_alloc_test_kernel");
+        kernel.setArg(0, chunk_alloc);
+        kernel.setArg(1, results);
+        kernel.setArg(2, pool_bytes);
+        kernel.setArg(3, next_pointers);
+        queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(1u), cl::NDRange(1u));
+
+        const auto values = read_buffer<uint>(queue, results, 3u);
+        return DirectAllocCaseResult{values[0], values[1], read_buffer<uint>(queue, chunk_alloc, 1u)[0]};
+    }
+
 }// namespace
 
 TEST(chunk, generated_source_has_no_kernel) {
@@ -362,6 +539,150 @@ TEST(chunk, layout_64bit) {
     }
     const auto result = run_layout_case<std::uint64_t, std::uint64_t>(64u, 64u, "long");
     expect_layout<std::uint64_t, std::uint64_t>(result, 64u);
+}
+
+TEST(chunk, alloc_atomic_success) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+    const auto result = run_chunk_alloc_case();
+    const auto size   = static_cast<uint>(cl_mxm::chunk_size_bytes(make_chunk_config(), 2u, true));
+
+    EXPECT_EQ(result.ok, std::vector<uint>(2u, 1u));
+    auto offsets = result.offsets;
+    std::sort(offsets.begin(), offsets.end());
+    EXPECT_EQ(offsets, (std::vector<uint>{16u, 16u + size}));
+    EXPECT_EQ(result.remaining, std::vector<int>(2u, 1000 - static_cast<int>(size)));
+    EXPECT_EQ(result.chunk_alloc, 2u * size);
+}
+
+TEST(chunk, complete_alloc_success) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+    const auto result = run_complete_case(2u, 512u, 1u);
+    const auto size   = static_cast<uint>(cl_mxm::chunk_size_bytes(make_chunk_config(), 1u, true));
+
+    EXPECT_EQ(result.results, (std::vector<uint>{16u}));
+    EXPECT_EQ(result.pointers[0], 16u);
+    EXPECT_EQ(result.pointers[1], 0u);
+    EXPECT_EQ(result.pointer_alloc, 1u);
+    EXPECT_EQ(result.pointer_pos, 0u);
+    EXPECT_EQ(result.status, 0u);
+    EXPECT_EQ(result.remaining, (std::vector<int>{1000 - static_cast<int>(size)}));
+    EXPECT_EQ(result.chunk_alloc, size);
+}
+
+TEST(chunk, complete_alloc_pointer_overflow) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+    const auto result = run_complete_case(1u, 512u, 2u);
+
+    auto results = result.results;
+    std::sort(results.begin(), results.end());
+    EXPECT_EQ(results, (std::vector<uint>{16u, 0xffffffffu}));
+    EXPECT_EQ(result.pointers[0], 16u);
+    EXPECT_EQ(result.pointer_alloc, 2u);
+    EXPECT_EQ(result.pointer_pos, 1u);
+    EXPECT_EQ(result.status, 0x2u);
+}
+
+TEST(chunk, complete_alloc_pool_overflow) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+    const auto result = run_complete_case(2u, 32u, 1u);
+    const auto size   = static_cast<uint>(cl_mxm::chunk_size_bytes(make_chunk_config(), 1u, true));
+
+    EXPECT_EQ(result.results, (std::vector<uint>{0xffffffffu}));
+    EXPECT_EQ(result.pointers, (std::vector<std::uint64_t>{0u, 0u}));
+    EXPECT_EQ(result.pointer_alloc, 0u);
+    EXPECT_EQ(result.pointer_pos, 0u);
+    EXPECT_EQ(result.status, 0x1u);
+    EXPECT_EQ(result.remaining, (std::vector<int>{1000 - static_cast<int>(size)}));
+    EXPECT_EQ(result.chunk_alloc, size);
+}
+
+TEST(chunk, direct_alloc_success) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+    const auto with_prefix = run_direct_alloc_case(512u, 1);
+    EXPECT_EQ(with_prefix.ok, 1u);
+    EXPECT_EQ(with_prefix.offset, 16u);
+    EXPECT_EQ(with_prefix.chunk_alloc, 80u);
+
+    const auto without_prefix = run_direct_alloc_case(512u, 0);
+    EXPECT_EQ(without_prefix.ok, 1u);
+    EXPECT_EQ(without_prefix.offset, 0u);
+    EXPECT_EQ(without_prefix.chunk_alloc, 64u);
+}
+
+TEST(chunk, direct_alloc_pool_overflow) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+    const auto result = run_direct_alloc_case(64u, 1);
+    EXPECT_EQ(result.ok, 0u);
+    EXPECT_EQ(result.offset, 16u);
+    EXPECT_EQ(result.chunk_alloc, 80u);
+}
+
+TEST(chunk, host_wrapper_validation) {
+    cl_mxm::ChunkConfig config;
+    EXPECT_EQ(cl_mxm::validate_chunk_config(config), Status::InvalidArgument);
+
+    config = make_chunk_config();
+    EXPECT_EQ(cl_mxm::validate_chunk_config(config), Status::Ok);
+    EXPECT_TRUE(cl_mxm::chunk_size_fits_uint(config, 0u));
+    EXPECT_FALSE(cl_mxm::chunk_size_fits_uint(config, std::numeric_limits<uint>::max()));
+
+    config.index_bits = 16u;
+    EXPECT_EQ(cl_mxm::validate_chunk_config(config), Status::InvalidArgument);
+}
+
+TEST(chunk, host_wrapper_layout_and_builder) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+    const auto config = make_chunk_config(32u);
+    ASSERT_EQ(cl_mxm::validate_chunk_config(config), Status::Ok);
+
+    const auto layout = cl_mxm::make_chunk_layout(config);
+    EXPECT_EQ(layout.header_bytes, 32u);
+    EXPECT_EQ(layout.member_offset, 24u);
+    EXPECT_EQ(layout.index_bytes, 4u);
+    EXPECT_EQ(layout.value_bytes, 4u);
+    EXPECT_EQ(layout.direct_indices_offset, 32u);
+    EXPECT_EQ(layout.direct_values_offset, 40u);
+    EXPECT_EQ(layout.direct_multiplier_byte, 48u);
+    EXPECT_EQ(cl_mxm::chunk_size_bytes(config, 3u, true), 80u);
+    EXPECT_EQ(cl_mxm::chunk_size_bytes(config, 3u, false), 64u);
+    EXPECT_EQ(cl_mxm::direct_chunk_size_bytes(config, true), 80u);
+    EXPECT_EQ(cl_mxm::direct_chunk_size_bytes(config, false), 64u);
+
+    const auto config64 = make_chunk_config(64u);
+    EXPECT_EQ(cl_mxm::make_chunk_layout(config64).index_bytes, 8u);
+    EXPECT_EQ(cl_mxm::chunk_size_bytes(config64, 3u, true), 96u);
+    EXPECT_EQ(cl_mxm::chunk_size_bytes(config64, 3u, false), 80u);
+
+    CLProgramBuilder builder;
+    cl_mxm::setup_chunk_builder(builder, config)
+            .set_name("chunk_host_wrapper_test")
+            .acquire();
+    const auto& program = builder.get_program();
+    ASSERT_TRUE(program);
+    ASSERT_EQ(program->get_defines_count(), 4u);
+    EXPECT_EQ(program->get_define(0).first, "CHUNK_VALUE_TYPE");
+    EXPECT_EQ(program->get_define(0).second, "int");
+    EXPECT_EQ(program->get_define(1).first, "CHUNK_LEFT_TYPE");
+    EXPECT_EQ(program->get_define(1).second, "int");
+    EXPECT_EQ(program->get_define(2).first, "CHUNK_INDEX_BITS");
+    EXPECT_EQ(program->get_define(2).second, "32");
+    EXPECT_EQ(program->get_define(3).first, "CHUNK_LEFT_BITS");
+    EXPECT_EQ(program->get_define(3).second, "32");
+    EXPECT_NE(program->get_source().find(source_chunk), std::string::npos);
 }
 
 SPLA_GTEST_MAIN_WITH_FINALIZE

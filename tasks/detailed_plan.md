@@ -20,7 +20,7 @@ This increment ports `GALATIC/include/device/Chunk.cuh` into spla's OpenCL mxm m
 - Consumed and starting-offset bits match GALATIC: `0x80000000` marks consumed first/last counts, `0x40000000` marks a starting offset in `first_row_count`, `startingoffset()` returns the low 30 bits when that flag is set, `firstCountCleared()` masks `0xC0000000`, and `lastCountCleared()` masks `0x80000000`.
 - Next-pointer helpers write/read `ulong` pool offsets at header-relative -16 (front) and -8 (back); zero means no next chunk.
 
-### S2: Pool allocation, failure status and host wrapper [pending]
+### S2: Pool allocation, failure status and host wrapper [done]
 
 **Code:** extend `chunk.cl` with `spla_chunk_alloc`, `spla_chunk_complete_alloc` and `spla_direct_chunk_alloc`, translating GALATIC's `allocChunk`, `completeChunkAlloc` and `allocDirectChunk` signatures to OpenCL device functions with pointer outputs. Add `src/opencl/cl_mxm_chunk.hpp` in `spla::cl_mxm` with `ChunkConfig`, `ChunkLayout`, `make_chunk_layout()`, `chunk_size_bytes()`, `direct_chunk_size_bytes()`, `setup_chunk_builder()` and `validate_chunk_config()`. Register the host header in `SRC_OPENCL` in `CMakeLists.txt`. The host wrapper configures `CHUNK_VALUE_TYPE`, `CHUNK_LEFT_TYPE`, `CHUNK_INDEX_BITS` and `CHUNK_LEFT_BITS` through `CLProgramBuilder`; future kernels can include `source_chunk` and call the device helpers directly.
 

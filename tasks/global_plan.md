@@ -10,7 +10,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T1 | #252 | OpenCL mxm: chunk pool and work distribution | [done #252] |
 | T2 | #266 | OpenCL mxm: reusable ARowStorage kernel module | [done #266] |
 | T3 | #267 | OpenCL mxm: port SortAndCombine.cuh | [done #267] |
-| T4 | #268 | OpenCL mxm: port Chunk.cuh | [pending] |
+| T4 | #268 | OpenCL mxm: port Chunk.cuh | [done #268] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.

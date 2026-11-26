@@ -306,8 +306,64 @@ static inline __global CHUNK_VALUE_TYPE* spla_direct_values(__global uchar* head
 }
 
 static inline __global const CHUNK_VALUE_TYPE* spla_direct_const_values(__global const uchar* header,
-                                                                        __global const CHUNK_VALUE_TYPE* values_base) {
+                                                                         __global const CHUNK_VALUE_TYPE* values_base) {
     return values_base + spla_direct_values_offset(header);
+}
+
+static inline bool spla_chunk_alloc(const uint          count,
+                                    __global uint*      chunk_alloc,
+                                    const uint          pool_bytes,
+                                    __private uint*     chunk_offset,
+                                    __private int*      worstcase_rem,
+                                    const int           next_pointers) {
+    const uint size      = spla_chunk_size(count, next_pointers);
+    const uint prefix    = next_pointers ? CHUNK_PREFIX_BYTES : 0u;
+    const uint base      = atomic_add(chunk_alloc, size);
+    *chunk_offset        = base + prefix;
+    if (worstcase_rem != 0) {
+        *worstcase_rem -= (int)size;
+    }
+    return *chunk_offset + size <= pool_bytes;
+}
+
+static inline uint spla_chunk_complete_alloc(const uint       count,
+                                             __global uint*   chunk_alloc,
+                                             __global uint*   chunk_pointer_alloc,
+                                             __global ulong*  chunk_pointers,
+                                             const uint       chunk_pointer_capacity,
+                                             __global uint*   chunk_pointer_pos,
+                                             const uint       pool_bytes,
+                                             __private int*   worstcase_rem,
+                                             __global uint*   status,
+                                             const int        next_pointers) {
+    uint offset = CHUNK_INVALID_OFFSET;
+    if (!spla_chunk_alloc(count, chunk_alloc, pool_bytes, &offset, worstcase_rem, next_pointers)) {
+        atomic_or(status, CHUNK_FAIL_POOL);
+        return CHUNK_INVALID_OFFSET;
+    }
+
+    const uint position = atomic_add(chunk_pointer_alloc, 1u);
+    if (position >= chunk_pointer_capacity) {
+        atomic_or(status, CHUNK_FAIL_POINTERS);
+        if (position == chunk_pointer_capacity) {
+            *chunk_pointer_pos = position;
+        }
+        return CHUNK_INVALID_OFFSET;
+    }
+
+    chunk_pointers[position] = (ulong)offset;
+    return offset;
+}
+
+static inline bool spla_direct_chunk_alloc(__global uint*  chunk_alloc,
+                                           const uint      pool_bytes,
+                                           __private uint* chunk_offset,
+                                           const int       next_pointers) {
+    const uint size   = spla_direct_chunk_size(next_pointers);
+    const uint prefix = next_pointers ? CHUNK_PREFIX_BYTES : 0u;
+    const uint base   = atomic_add(chunk_alloc, size);
+    *chunk_offset     = base + prefix;
+    return *chunk_offset + size <= pool_bytes;
 }
 
 #endif
