@@ -4,7 +4,7 @@ Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/268-ch
 
 This increment ports `GALATIC/include/device/Chunk.cuh` into spla's OpenCL mxm module. It is tracked as task #268 and attached to hub #251 as a sub-issue. The task delivers a reusable device-only chunk module, a host configuration/layout wrapper and dedicated tests; it does not wire the chunk module into the SpGEMM or merge kernels yet.
 
-### S1: Chunk and DirectChunk device layout [pending]
+### S1: Chunk and DirectChunk device layout [done]
 
 **Code:** add `src/opencl/kernels/chunk.cl` as a device-only module (no `__kernel`) and generate `src/opencl/generated/auto_chunk.hpp` via `python3 ./generate.py` (never edited by hand). Port every member of GALATIC's `Chunk` and `DirectChunk`: the byte layout, placement/casting, values/indices accessors, previous/next chunk pointer links, consumed/starting-offset/direct flags, counts with cleared flags, multiplier, `size()` helpers and the direct-chunk reference semantics. Device pointers become 64-bit byte offsets into the chunk pool, as chosen by the user; direct-chunk `indices`/`values` are stored as offsets and resolved against the B buffers passed to the helper. Reuse `common_def.cl` patterns for compile-time type aliases and the existing generated-kernel workflow; no CUB primitive appears in `Chunk.cuh`, so none is reimplemented.
 
