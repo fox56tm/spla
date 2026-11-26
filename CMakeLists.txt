@@ -262,6 +262,8 @@ if (SPLA_BUILD_OPENCL)
             src/opencl/cl_mxm_chunk_estimate.hpp
             src/opencl/cl_mxm_chunk.hpp
             src/opencl/cl_mxm_chunk_pool.hpp
+            src/opencl/cl_mxm_assign_combine_blocks.hpp
+            src/opencl/cl_mxm_assign_combine_scan.hpp
             src/opencl/cl_mxm_row_offsets.hpp
             src/opencl/cl_mxm_temp_mem.hpp
             src/opencl/cl_mxm_work_split.hpp
