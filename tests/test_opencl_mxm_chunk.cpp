@@ -123,8 +123,8 @@ __kernel void spla_chunk_layout_test_kernel(__global uchar*                g_poo
                                                      256u,
                                                      2u,
                                                      (ChunkIndex)33u,
-                                                      2ul,
-                                                      2ul,
+                                                       2ul * CHUNK_INDEX_BYTES,
+                                                       2ul * (ulong)sizeof(CHUNK_VALUE_TYPE),
                                                       (CHUNK_VALUE_TYPE)77,
                                                       99u);
     g_out_u[11] = spla_chunk_size(3u, 1);
@@ -360,11 +360,11 @@ __kernel void spla_direct_alloc_test_kernel(__global uint* g_chunk_alloc,
         EXPECT_EQ(result.uints[18], 0xffffffffu);
         EXPECT_EQ(result.uints[19], 99u);
         EXPECT_EQ(result.uints[20], 77u);
-        EXPECT_EQ(result.uints[21], 2u);
-        EXPECT_EQ(result.uints[22], 2u);
+        EXPECT_EQ(result.uints[21], 2u * index_bytes);
+        EXPECT_EQ(result.uints[22], 2u * sizeof(std::int32_t));
         EXPECT_EQ(result.ulongs[1], 33u);
-        EXPECT_EQ(result.ulongs[5], 2u);
-        EXPECT_EQ(result.ulongs[6], 2u);
+        EXPECT_EQ(result.ulongs[5], static_cast<std::uint64_t>(2u * index_bytes));
+        EXPECT_EQ(result.ulongs[6], static_cast<std::uint64_t>(2u * sizeof(std::int32_t)));
         EXPECT_EQ(result.ulongs[7], 77u);
         EXPECT_EQ(result.indices[6], 33u);
         EXPECT_EQ(result.values[3], 20);
@@ -415,8 +415,8 @@ __kernel void spla_direct_alloc_test_kernel(__global uint* g_chunk_alloc,
         write_bytes(expected, 52, static_cast<Index>(100u));
         write_bytes(expected, 52 + index_bytes, static_cast<Index>(101u));
         write_bytes(expected, 52 + 2u * index_bytes, static_cast<Index>(102u));
-        write_bytes(expected, 256 + 32u, static_cast<std::uint64_t>(2u));
-        write_bytes(expected, 256 + 40u, static_cast<std::uint64_t>(2u));
+        write_bytes(expected, 256 + 32u, static_cast<std::uint64_t>(2u * index_bytes));
+        write_bytes(expected, 256 + 40u, static_cast<std::uint64_t>(2u * sizeof(std::int32_t)));
         write_bytes(expected, 256 + 48u, static_cast<std::int32_t>(77));
 
         EXPECT_EQ(result.pool, expected);

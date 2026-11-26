@@ -280,22 +280,22 @@ static inline CHUNK_VALUE_TYPE spla_direct_multiplier(__global const uchar* head
 
 static inline __global ChunkIndex* spla_direct_indices(__global uchar* header,
                                                        __global ChunkIndex* indices_base) {
-    return indices_base + spla_direct_indices_offset(header);
+    return (__global ChunkIndex*)((__global uchar*)indices_base + spla_direct_indices_offset(header));
 }
 
 static inline __global const ChunkIndex* spla_direct_const_indices(__global const uchar* header,
                                                                    __global const ChunkIndex* indices_base) {
-    return indices_base + spla_direct_indices_offset(header);
+    return (__global const ChunkIndex*)((__global const uchar*)indices_base + spla_direct_indices_offset(header));
 }
 
 static inline __global CHUNK_VALUE_TYPE* spla_direct_values(__global uchar* header,
                                                             __global CHUNK_VALUE_TYPE* values_base) {
-    return values_base + spla_direct_values_offset(header);
+    return (__global CHUNK_VALUE_TYPE*)((__global uchar*)values_base + spla_direct_values_offset(header));
 }
 
 static inline __global const CHUNK_VALUE_TYPE* spla_direct_const_values(__global const uchar* header,
-                                                                         __global const CHUNK_VALUE_TYPE* values_base) {
-    return values_base + spla_direct_values_offset(header);
+                                                                       __global const CHUNK_VALUE_TYPE* values_base) {
+    return (__global const CHUNK_VALUE_TYPE*)((__global const uchar*)values_base + spla_direct_values_offset(header));
 }
 
 static inline bool spla_chunk_alloc(const uint          count,
