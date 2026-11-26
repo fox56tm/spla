@@ -1,179 +1,54 @@
-# Detailed plan: OpenCL mxm: port SortAndCombine.cuh (task #267)
+# Detailed plan: OpenCL mxm: port Chunk.cuh (task #268)
 
-Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/267-sort-and-combine`, created from `mxm-opencl` (see `git-workflow`).
+Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/268-chunk`, created from `mxm-opencl` (see `git-workflow`).
 
-This increment ports `GALATIC/include/device/SortAndCombine.cuh` into spla's
-OpenCL mxm module. It is tracked as task #267 and attached to hub #251 as a sub-issue.
-The task delivers a reusable kernel module, a host wrapper and dedicated tests; it
-does not wire the module into the SpGEMM or merge kernels yet.
+This increment ports `GALATIC/include/device/Chunk.cuh` into spla's OpenCL mxm module. It is tracked as task #268 and attached to hub #251 as a sub-issue. The task delivers a reusable device-only chunk module, a host configuration/layout wrapper and dedicated tests; it does not wire the chunk module into the SpGEMM or merge kernels yet.
 
-### S1: Block-radix sort kernel module [done 2b06e502]
+### S1: Chunk and DirectChunk device layout [pending]
 
-**Code:** add `src/opencl/kernels/sort_and_combine.cl` with a reusable, stable,
-block-local, in-place radix sort for paired keys/values and the production
-entry point `spla_sac_sort_kernel`; specialize keys for 32 and 64 bits with
-`SAC_KEY_BITS`, use `SAC_THREADS`, `SAC_ELEMENTS_PER_THREAD`, `SAC_VALUE_TYPE`
-and runtime `sort_bits`; add the generated header
-`src/opencl/generated/auto_sort_and_combine.hpp` via `python3 ./generate.py`
-(never edited by hand). Add `src/opencl/cl_sort_and_combine.hpp` in
-`spla::cl_mxm` with `SortAndCombineConfig`, `SortAndCombineSortBuffers`,
-`sac_key_bytes()`, `sac_tile_slots()`, `sac_radix_local_bytes()`,
-`validate_sort_and_combine_config()` and `sort_and_combine_sort()`. Register the
-host header in `SRC_OPENCL` in `CMakeLists.txt`. Reuse `LM_ADDR`/`LM_SIZE`,
-`CLProgramBuilder`, `CLAccelerator` limits and `spla::Status`.
+**Code:** add `src/opencl/kernels/chunk.cl` as a device-only module (no `__kernel`) and generate `src/opencl/generated/auto_chunk.hpp` via `python3 ./generate.py` (never edited by hand). Port every member of GALATIC's `Chunk` and `DirectChunk`: the byte layout, placement/casting, values/indices accessors, previous/next chunk pointer links, consumed/starting-offset/direct flags, counts with cleared flags, multiplier, `size()` helpers and the direct-chunk reference semantics. Device pointers become 64-bit byte offsets into the chunk pool, as chosen by the user; direct-chunk `indices`/`values` are stored as offsets and resolved against the B buffers passed to the helper. Reuse `common_def.cl` patterns for compile-time type aliases and the existing generated-kernel workflow; no CUB primitive appears in `Chunk.cuh`, so none is reimplemented.
 
-**Tests:** add `tests/test_opencl_sort_and_combine.cpp` registered as
-`test_opencl_sort_and_combine` inside `if (SPLA_BUILD_OPENCL)` in
-`tests/CMakeLists.txt`, with the same private include dirs as the other mxm
-tests. The test builds buffers, calls `sort_and_combine_sort()` and compares the
-read-back buffers with a CPU reference, matching the internal-kernel wrapper
-test pattern. Cover config validation, local-memory accounting, 32-bit and
-64-bit keys, full-width and reduced `sort_bits`, duplicate keys, invalid
-sentinel keys, values following keys, stable tie order, and blocked output
-arrangement. Expected arrays are computed by a plain CPU stable radix reference
-independent of the kernel.
+**Tests:** add `tests/test_opencl_mxm_chunk.cpp` registered as `test_opencl_mxm_chunk` inside `if (SPLA_BUILD_OPENCL)` in `tests/CMakeLists.txt`, with the same private include dirs as the other mxm tests. Follow the ARowStorage device-helper test pattern: a test-local kernel calls the new helpers and writes observable results to global buffers; compare against a CPU model of the GALATIC byte layout. Cover 32- and 64-bit index types, chunk `place`/`cast`, field offsets, values-before-indices packing, flag bits (`isDirect`, consumed bits, starting offset, cleared counts), multiplier 1 for ordinary chunks, direct-chunk placement/reference resolution/multiplier, both `nextPointers` modes in `size()`, and front/back next-pointer offsets. Also assert the generated source has no `__kernel`.
 
-**Docs:** this file is the record of the internal contract and the user
-guidance; no public API is introduced, so no Doxygen/README/Python doc update is
-required. The `.cl` source and its generated header are the single source of
-truth for the kernel code.
+**Docs:** this file is the record of the internal contract and the user guidance; no public API is introduced, so no Doxygen/README/Python doc update is required. The `.cl` source and its generated header are the single source of truth for device code.
 
 **Spec:**
-- Preserve CUB `BlockRadixSort` semantics: ascending, stable, in-place on
-  key/value registers, blocked output, `RADIX_BITS = 4`, LSB-first passes,
-  `ceil(sort_bits / 4)` passes, and sorting only bits `[0, sort_bits)` while
-  leaving the remaining stored key bits intact.
-- Compute the rank from a block-wide per-digit histogram: `rank = global
-  prefix count of all smaller digits + count of the same digit in earlier
-  threads + count of the same digit earlier in this thread`. Keep CUB's
-  4-bit radix digits, LSB-first passes and packed 16-bit per-thread counters;
-  scatter keys and values by rank into a padded local exchange array, then
-  read them back in blocked order. This is equivalent to CUB's stable
-  ascending `BlockRadixSort` ordering (see the S1 rank design note below).
-- Local scratch is a union of radix per-digit counters, key/value exchange
-  slots, inclusive-scan buffers and the boundary array; host sizing uses the
-  exact aligned maximum and the same `LM_ADDR`/`LM_SIZE` padding as the kernel.
-- With `sort_bits < key_bits`, callers must keep every bit consulted by
-  `SAC_SAME_ROW` and `SAC_SAME_ELEMENT` inside `[0, sort_bits)`; this matches
-  GALATIC's `colBits + rowBits` sort-width precondition.
-- Host validation requires an accelerator, key width of exactly 32 or 64 bits,
-  positive power-of-two `threads` and `elements_per_thread`,
-  `threads <= get_max_wgs()`, `sort_bits` within the key width, exchange/local
-  memory within `get_max_local_mem()`, and buffer sizes of at least
-  `threads * elements_per_thread` elements.
-- `spla_sac_sort_kernel` is the production sort entry point; it writes sorted
-  keys and values to global buffers and has no test-only op selector.
+- Preserve GALATIC's byte layout exactly: chunk header bytes are 32; `chunk_member_offset` is alignment of five 32-bit fields (four counts/keys plus `ChunkSortType`) to 8, i.e. 24; values start at header offset 24 and indices after `count * sizeof(CHUNK_VALUE_TYPE)`; a 16-byte prefix before each chunk holds front/back links at -16/-8 when `nextPointers` is enabled.
+- Field offsets depend on the index width: with 32-bit indices the fields are `firstrow@0`, `num_entries@4`, `last_row_count@8`, `first_row_count@12`, `sort_key@16`; with 64-bit indices they are `firstrow@0`, `num_entries@8`, `last_row_count@12`, `first_row_count@16`, `sort_key@20`. Use explicit byte-offset accessors rather than relying on OpenCL struct padding.
+- `chunk_size(count, nextPointers) = align16((nextPointers ? 16 : 0) + count * (value_bytes + index_bytes) + 32)`. `direct_chunk_size(nextPointers) = align16((nextPointers ? 16 : 0) + 64)`.
+- DirectChunk writes base fields `first_row_count = num` and `last_row_count = 0xFFFFFFFF`; stores `indices` at header offset 32, `values` at 40 and `multiplier` at 48. `isDirect()` is exactly `last_row_count == 0xFFFFFFFF`. DirectChunk accessors resolve through caller-supplied B buffers plus stored offsets; they never materialize the row.
+- Consumed and starting-offset bits match GALATIC: `0x80000000` marks consumed first/last counts, `0x40000000` marks a starting offset in `first_row_count`, `startingoffset()` returns the low 30 bits when that flag is set, `firstCountCleared()` masks `0xC0000000`, and `lastCountCleared()` masks `0x80000000`.
+- Next-pointer helpers write/read `ulong` pool offsets at header-relative -16 (front) and -8 (back); zero means no next chunk.
 
-### S2: Combine state and inclusive scan [done 9e6f61e4]
+### S2: Pool allocation, failure status and host wrapper [pending]
 
-**Code:** extend `sort_and_combine.cl` with `SacEntry` (`state`, `index`,
-`value`), `spla_sac_memoffset()`, `SAC_ADD_VALUES`, `SAC_ADDITIVE_IDENTITY`,
-`SAC_SAME_ELEMENT`, `SAC_SAME_ROW` macro bindings, boundary marker creation,
-the non-commutative inclusive scan, the returned result count and the production
-entry point `spla_sac_combine_kernel`; extend `cl_sort_and_combine.hpp` with
-combine buffers, `sac_scan_local_bytes()`, alignment-aware
-`sac_local_memory_bytes()`, `validate_sort_and_combine_count()` and
-`sort_and_combine_combine()`; regenerate the generated header. Keep the CMake
-registration from S1.
+**Code:** extend `chunk.cl` with `spla_chunk_alloc`, `spla_chunk_complete_alloc` and `spla_direct_chunk_alloc`, translating GALATIC's `allocChunk`, `completeChunkAlloc` and `allocDirectChunk` signatures to OpenCL device functions with pointer outputs. Add `src/opencl/cl_mxm_chunk.hpp` in `spla::cl_mxm` with `ChunkConfig`, `ChunkLayout`, `make_chunk_layout()`, `chunk_size_bytes()`, `direct_chunk_size_bytes()`, `setup_chunk_builder()` and `validate_chunk_config()`. Register the host header in `SRC_OPENCL` in `CMakeLists.txt`. The host wrapper configures `CHUNK_VALUE_TYPE`, `CHUNK_LEFT_TYPE`, `CHUNK_INDEX_BITS` and `CHUNK_LEFT_BITS` through `CLProgramBuilder`; future kernels can include `source_chunk` and call the device helpers directly.
 
-**Tests:** extend `tests/test_opencl_sort_and_combine.cpp` with CPU reference
-cases for raw state bits (`0x1`, `0x10000`, `0x20003`, memoffset/rowcount bits),
-combined values, result count, and write-out order. Cover duplicates inside one thread,
-duplicates across thread boundaries, row boundaries across threads, invalid
-padding keys with additive-identity values, `sort_bits < key width`, 32-bit and
-64-bit keys, and at least two different add operations (ordinary addition and
-min-plus) supplied through `CLProgramBuilder::add_op`. Exercise
-`spla_sac_sort_and_combine_entries()` from a test-local kernel and compare its
-output with the split sort/combine path.
+**Tests:** extend `tests/test_opencl_mxm_chunk.cpp` with device-kernel cases for allocation and pointer publication: atomic allocation returns offsets starting at 16, advances by the aligned `size()`, decrements `worstcaseRem` even on failed allocation, reports pool overflow through status bit 1, publishes successful chunk offsets into the 64-bit pointer array, reports pointer-array overflow through status bit 2 and writes `chunk_pointer_pos = capacity` only when the first failing position equals capacity. Cover direct-chunk allocation success/failure. Add host cases for layout/size parity with S1, type/index validation, and builder define setup.
 
-**Docs:** this file is the record of the internal contract; no public API is
-introduced, so no Doxygen/README/Python doc update is required.
+**Docs:** this file is the record of the internal contract; no public API is introduced, so no Doxygen/README/Python doc update is required.
 
 **Spec:**
-- Preserve `CombResult` state encoding exactly: bit 0 `isResult`, bits 1-15
-  `memoffset + 1`, bit 16 `isRowend`, bits 17+ `rowcount`; a boundary entry is
-  created with `(endRow ? 0x10000 : 0) | (endElement ? 0x20003 : 0)`.
-- Boundary markers are computed after sorting: for each blocked item compare
-  its key with the next key, and for each thread's last item compare with the
-  first key of the next thread; thread `THREADS` holds the sentinel `~0` so
-  trailing invalid keys do not create results.
-- Preserve `CombinerOp` exactly: `newastate = !sameRow(a.index, b.index) ?
-  (a.state & 0xFFFE) : (a.state & 0xFFFEFFFE)`; value =
-  `SAC_ADD(sameElement(a.index, b.index) ? a.value : additive_identity,
-  b.value)`; index = `b.index`; state = `newastate + b.state`; operand order is
-  `op(prefix, current)`.
-- Preserve CUB `BlockScan` behavior for multiple items per thread: thread-local
-  inclusive reduction, block-wide inclusive scan of thread aggregates with an
-  additive-identity seed, then thread-local inclusive scan; input and output
-  alias the same entry array and every thread receives the block aggregate.
-- Return `accumulate.memoffset() + 1` as the result count, exactly as in
-  GALATIC, and reject configurations whose count cannot fit in 15 bits in the
-  combine wrapper, not by changing the encoding.
-- The semiring add operation and additive identity are supplied as compile-time
-  macros through `CLProgramBuilder`; the two predicates are supplied as
-  compile-time macros defined by the calling kernel or by the production entry
-  point.
+- `spla_chunk_alloc(count, alloc, pool_bytes, offset, worstcaseRem, nextPointers)` computes `s`, subtracts `s` from `worstcaseRem`, sets `*offset = atomic_add(alloc, s) + (nextPointers ? 16 : 0)` and returns `*offset + s <= pool_bytes`. Keep GALATIC's conservative bound: the prefix is included in `s` and added to `offset`, so the check intentionally counts the prefix twice.
+- `spla_chunk_complete_alloc` calls `spla_chunk_alloc`; on pool failure it sets status bit `0x1` and returns `CHUNK_INVALID_OFFSET`. Otherwise it atomically reserves a pointer slot; if the slot is out of range it sets status bit `0x2`, writes `chunk_pointer_pos = capacity` only when `position == capacity`, and returns `CHUNK_INVALID_OFFSET`. On success it stores the chunk offset as a `ulong` and returns the offset.
+- `spla_direct_chunk_alloc` has the same atomic allocation rule as `spla_chunk_alloc` but uses `direct_chunk_size()` and has no `worstcaseRem` parameter.
+- OpenCL C has no device-side function callbacks, so GALATIC's two lambdas are replaced by a `uint` status bitmask written with `atomic_or`. This is the only intentional semantic translation; callers retain the same two recovery decisions.
+- The pointer array remains 8 bytes per entry (`ulong` offset), matching the existing `ChunkPoolEstimate::chunk_pointer_bytes = count * sizeof(void*)` and avoiding a change to T1's pool sizing.
+- Validate that value/left types resolve, index bits are 32 or 64, and count arithmetic cannot overflow `uint`; no accelerator is required for pure host layout checks.
 
 ## Design Notes (discovered during planning)
 
-### SortAndCombine scope and bindings
+### User guidance recorded verbatim on task #268
 
-User guidance recorded verbatim on task #267:
+- "Full Chunk.cuh port (Recommended)"
+- "64-bit byte offsets (Recommended)"
+- "Status bitmask (Recommended)"
+- "Device helper + host wrapper (Recommended)"
 
-- "Reusable module + host wrapper + tests (Recommended)"
-- "Compile-time macros via host wrapper (Recommended)"
-- "Both 32-bit and 64-bit (Recommended)"
+### Chunk pointer representation
 
-The OpenCL C 1.2 port therefore uses compile-time macros for type and operation
-specialization, mirrors GALATIC's CUB block primitives instead of substituting
-spla's device-wide sort/scan kernels, and covers both `SortType` widths used by
-GALATIC.
+Device pointers in GALATIC are replaced by 64-bit byte offsets into the chunk pool, both in the per-chunk front/back links and in `chunks_pointers`. This keeps the existing 8-byte-per-pointer allocation from T1 and avoids non-portable OpenCL pointer-to-integer casts. DirectChunk stores offsets into the B value/index buffers and resolves them through helpers that take those buffers as arguments.
 
-### SortAndCombine test entry point pattern
+### Failure interface
 
-User guidance recorded verbatim on task #267:
-
-- "Test like it was done before. Not see on a_row_storage testing. Follow pattern from other kernels."
-
-The module therefore exposes `spla_sac_sort_kernel` as its production sort
-entry point, compiled from the generated source by `sort_and_combine_sort()`,
-and tests call that wrapper as internal-kernel wrapper tests do elsewhere. No
-`*_test_kernel` or test-only op selector is kept in the production `.cl`.
-
-### Device helper reuse
-
-The reusable implementation lives in `src/opencl/kernels/sort_and_combine_device.cl`
-as OpenCL device helpers. `spla_sac_sort_and_combine_entries()` sorts the
-per-thread register arrays and then builds/scan-combines entries in the same
-work group, returning `memoffset + 1` exactly like GALATIC's
-`SortAndCombiner::combine()`. `sort_and_combine.cl` keeps the standalone sort
-and combine kernels as thin host-testable entry points. Future mxm kernels can
-include the device source and call the helper directly with their own local
-scratch, predicates, and semiring op; no device-side kernel launch is needed.
-
-### S1 rank computation
-
-CUB's generic `BlockRadixRank` packs 16-bit counters for digits `[8i, 8i+8)`
-into one 32-bit word and propagates the low half into the high half through
-`PrefixCallBack`. A direct copy of that packed exclusive-scan path was tried
-first: `prefixes[i]` counted only earlier equal digits in the thread, the scan
-added the block aggregate shifted left by 16 bits, and
-`rank = thread_prefix + block_prefix`. On `sort_32bit_full_width` this produced
-duplicate destinations and lost keys, for example ranks
-`[9, 1, 15, 5, ...]` mapped all four items of one thread into occupied slots.
-The root cause is that for `RADIX_BITS = 4` the smaller digits of an upper-half
-digit (e.g. digit 8 before digit 9) are not all represented by the propagated
-low-half total, so that prefix cannot by itself order all digits globally.
-
-The implemented equivalent keeps the 16-bit packed per-thread counters but
-stores each digit's count in a local `digits[16][THREADS]` array. A stable
-destination is then computed as:
-
-- `global_prefix[d]` — total count of all digits `< d` across the whole block;
-- `same_prefix[d]` — count of digit `d` in threads with a smaller blocked index;
-- `prefixes[i]` — count of digit `d` earlier in the current thread.
-
-`rank = global_prefix[d] + same_prefix[d] + prefixes[i]` reproduces CUB's
-observable stable ascending order without relying on the packed half carry.
-All 7 S1 sort tests pass with this design, including duplicate keys, ascending
-tie order, reduced `sort_bits`, 64-bit keys and padded exchange slots.
+`completeChunkAlloc` receives two C++ callbacks for out-of-memory and pointer-array overflow. OpenCL C 1.2 cannot pass device callbacks, so the port writes a status bitmask using `atomic_or`: bit 0 for pool overflow, bit 1 for pointer-array overflow. Callers keep GALATIC's restart semantics and decide how to recover.
