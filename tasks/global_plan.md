@@ -13,7 +13,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T4 | #268 | OpenCL mxm: port Chunk.cuh | [done #268] |
 | T5 | #269 | OpenCL mxm: port computeRowOffsets | [done #269] |
 | T6 | #270 | OpenCL mxm: port tempMemSize | [done #270] |
-| T7 | #271 | OpenCL mxm: port assignCombineBlocks and MergeCaseOffsets | [pending] |
+| T7 | #271 | OpenCL mxm: port assignCombineBlocks and MergeCaseOffsets | [done #271] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
