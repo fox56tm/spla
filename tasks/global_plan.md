@@ -14,6 +14,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T5 | #269 | OpenCL mxm: port computeRowOffsets | [done #269] |
 | T6 | #270 | OpenCL mxm: port tempMemSize | [done #270] |
 | T7 | #271 | OpenCL mxm: port assignCombineBlocks and MergeCaseOffsets | [done #271] |
+| T8 | #272 | OpenCL mxm: port addPotentiallySharedRow | pending |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -22,6 +23,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T5 follows T4; it ports the CSR row-offset computation that consumes the accumulated row counts.
 - T6 follows T5; it ports the temporary-memory sizing helper that reserves the aligned block-offset range area used by the merge paths.
 - T7 follows T6; it ports the merge-case classification, simple-row block grouping, and block-end offset assignment from `assignCombineBlocks`, together with the `MergeCaseOffsets` result type.
+- T8 follows T4; it ports the tagged row-head publication helper used by the SpGEMM chunk-emission and merge paths into the same chunk module.
 
 ## Conflicts / overlapping changes
 - T2 touches `CMakeLists.txt` and `tests/CMakeLists.txt`, which T1 also touched; both changes are additive.
@@ -30,6 +32,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T5 touches `CMakeLists.txt` and `tests/CMakeLists.txt`; its additions are additive to T1-T4.
 - T6 touches `CMakeLists.txt` and `tests/CMakeLists.txt`; its additions are additive to T1-T5.
 - T7 touches `CMakeLists.txt` and `tests/CMakeLists.txt`; its additions are additive to T1-T6.
+- T8 extends the existing chunk module and chunk test binary from T4; it adds no new CMake targets.
 
 ## Shared infrastructure
 - T3 reuses the generated-kernel workflow, `CLProgramBuilder`, `CLAccelerator` limits, `LM_ADDR`/`LM_SIZE`, and `spla::Status` already used by T1 and T2; per-task reuse is recorded in `tasks/detailed_plan.md`.
@@ -37,6 +40,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T5 reuses `cl_exclusive_scan`, `PLUS_UINT`, `CLAlloc`, `CLAccelerator` and `spla::Status`; no new kernel source is needed because CUB's `ExclusiveSum` has a direct spla analog. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T6 reuses `spla::aligns` from `core/common.hpp` and the host-only test registration pattern of `test_mxm_chunk_estimate`; scan scratch remains owned by `CLAlloc`, so only GALATIC's aligned block-offset range area is ported. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T7 reuses the generated-kernel workflow, `CLProgramBuilder`, `CLAccelerator` limits, `CLAlloc`, `spla::Status`, `temp_mem_size_bytes` from T6, and the existing test registration pattern of `test_opencl_mxm_row_offsets`; the scan scratch remains owned by `CLAlloc` and only the aligned range area uses the T6 helper. Per-task reuse is recorded in `tasks/detailed_plan.md`.
+- T8 reuses `source_chunk`, `spla_chunk_write_next_pointer`, `CLProgramBuilder`, `CLAccelerator` device extension information, `spla::Status`, and the OpenCL test pattern of `test_opencl_mxm_chunk`. It requires native `cl_khr_int64_base_atomics` instead of a lock-based fallback. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 
 ## Reuse
 - Run the `reusing` checklist when authoring each task.
