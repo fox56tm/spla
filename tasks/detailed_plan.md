@@ -4,7 +4,7 @@ Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/270-te
 
 This increment ports the aligned block-offset range-area sizing performed by `AcSpGEMMKernels::tempMemSize` in `GALATIC/include/device/HelperFunctions.cuh:609-631` into spla's OpenCL mxm module. It is tracked as task #270 and attached to hub #251 as a sub-issue. The task delivers a reusable host-side byte-size helper and dedicated host-only tests; it does not wire the helper into `assignCombineBlocks` yet.
 
-### S1: Range-area size helper, registration and tests [pending]
+### S1: Range-area size helper, registration and tests [done 7b6a504a]
 
 **Code:** add `src/opencl/cl_mxm_temp_mem.hpp` in `spla::cl_mxm` with `temp_mem_size_bytes(uint c_rows)`. Reuse `spla::aligns` from `src/core/common.hpp` and GALATIC's `uint2` pair width (8 bytes). Register the header in `SRC_OPENCL` in `CMakeLists.txt`. Reuse the host-only test registration pattern of `test_mxm_chunk_estimate`; no OpenCL context, accelerator query, allocator or new `.cl` kernel is needed because the helper only computes a byte count. No CUB storage query is ported: CUB's scratch is arch/policy-dependent (`cub/cub/device/dispatch/dispatch_scan.cuh`, `cub/cub/agent/single_pass_scan_operators.cuh`, `cub/cub/util_device.cuh`), while spla's scans allocate their own carry buffers through `CLAlloc` (`src/opencl/cl_prefix_sum.hpp:60-61`).
 
