@@ -123,10 +123,10 @@ __kernel void spla_chunk_layout_test_kernel(__global uchar*                g_poo
                                                      256u,
                                                      2u,
                                                      (ChunkIndex)33u,
-                                                     2ul,
-                                                     2ul,
-                                                     (ChunkLeft)77,
-                                                     99u);
+                                                      2ul,
+                                                      2ul,
+                                                      (CHUNK_VALUE_TYPE)77,
+                                                      99u);
     g_out_u[11] = spla_chunk_size(3u, 1);
     g_out_u[12] = spla_chunk_size(3u, 0);
     g_out_u[13] = spla_direct_chunk_size(1);
@@ -149,6 +149,22 @@ __kernel void spla_chunk_layout_test_kernel(__global uchar*                g_poo
     g_out_i[3]  = spla_direct_const_indices(direct, g_b_indices)[0];
     g_out_i[4]  = spla_direct_const_indices(direct, g_b_indices)[1];
     g_out_i[5]  = spla_chunk_firstrow(chunk);
+}
+)";
+
+    const char kFloatMultiplierKernelSource[] = R"(
+__kernel void spla_chunk_float_multiplier_kernel(__global uchar* g_pool,
+                                                 __global float*  g_out) {
+    __global uchar* direct = spla_direct_chunk_place(g_pool,
+                                                     0u,
+                                                     1u,
+                                                     (ChunkIndex)5u,
+                                                     0ul,
+                                                     0ul,
+                                                     (CHUNK_VALUE_TYPE)2.5f,
+                                                     7u);
+    g_out[0] = spla_direct_multiplier(direct);
+    g_out[1] = spla_chunk_multiplier(direct);
 }
 )";
 
@@ -245,8 +261,8 @@ __kernel void spla_direct_alloc_test_kernel(__global uint* g_chunk_alloc,
         std::vector<unsigned char> pool;
     };
 
-    template<typename Index, typename Left>
-    LayoutResult run_layout_case(uint index_bits, uint left_bits, const char* left_type) {
+    template<typename Index>
+    LayoutResult run_layout_case(uint index_bits) {
         auto*      accelerator = spla::get_acc_cl();
         auto&      queue       = accelerator->get_queue_default();
         cl::Buffer pool        = make_buffer<unsigned char>(queue, kPoolBytes);
@@ -266,9 +282,7 @@ __kernel void spla_direct_alloc_test_kernel(__global uint* g_chunk_alloc,
         spla::CLProgramBuilder builder;
         builder.set_name("chunk_layout_test")
                 .add_define("CHUNK_VALUE_TYPE", "int")
-                .add_define("CHUNK_LEFT_TYPE", left_type)
                 .add_define("CHUNK_INDEX_BITS", static_cast<int>(index_bits))
-                .add_define("CHUNK_LEFT_BITS", static_cast<int>(left_bits))
                 .set_source(source.c_str())
                 .acquire();
 
@@ -293,7 +307,7 @@ __kernel void spla_direct_alloc_test_kernel(__global uint* g_chunk_alloc,
         return result;
     }
 
-    template<typename Index, typename Left>
+    template<typename Index>
     void expect_layout(const LayoutResult& result, uint index_bits) {
         const uint index_bytes = index_bits == 64u ? 8u : 4u;
 
@@ -394,7 +408,7 @@ __kernel void spla_direct_alloc_test_kernel(__global uint* g_chunk_alloc,
         write_bytes(expected, 52 + 2u * index_bytes, static_cast<Index>(102u));
         write_bytes(expected, 256 + 32u, static_cast<std::uint64_t>(2u));
         write_bytes(expected, 256 + 40u, static_cast<std::uint64_t>(2u));
-        write_bytes(expected, 256 + 48u, static_cast<Left>(77));
+        write_bytes(expected, 256 + 48u, static_cast<std::int32_t>(77));
 
         EXPECT_EQ(result.pool, expected);
     }
@@ -402,7 +416,6 @@ __kernel void spla_direct_alloc_test_kernel(__global uint* g_chunk_alloc,
     cl_mxm::ChunkConfig make_chunk_config(const uint index_bits = 32u) {
         cl_mxm::ChunkConfig config;
         config.value_type = spla::INT;
-        config.left_type  = spla::INT;
         config.index_bits = index_bits;
         return config;
     }
@@ -529,16 +542,51 @@ TEST(chunk, layout_32bit) {
     if (!ensure_opencl()) {
         GTEST_SKIP() << "OpenCL accelerator is not available";
     }
-    const auto result = run_layout_case<std::uint32_t, std::uint32_t>(32u, 32u, "int");
-    expect_layout<std::uint32_t, std::uint32_t>(result, 32u);
+    const auto result = run_layout_case<std::uint32_t>(32u);
+    expect_layout<std::uint32_t>(result, 32u);
 }
 
 TEST(chunk, layout_64bit) {
     if (!ensure_opencl()) {
         GTEST_SKIP() << "OpenCL accelerator is not available";
     }
-    const auto result = run_layout_case<std::uint64_t, std::uint64_t>(64u, 64u, "long");
-    expect_layout<std::uint64_t, std::uint64_t>(result, 64u);
+    const auto result = run_layout_case<std::uint64_t>(64u);
+    expect_layout<std::uint64_t>(result, 64u);
+}
+
+TEST(chunk, direct_multiplier_float_value_type) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    auto&      queue = spla::get_acc_cl()->get_queue_default();
+    cl::Buffer pool  = make_buffer<unsigned char>(queue, 64u);
+    cl::Buffer out   = make_buffer<float>(queue, 2u);
+
+    cl_mxm::ChunkConfig config;
+    config.value_type = spla::FLOAT;
+    config.index_bits = 32u;
+    ASSERT_EQ(cl_mxm::validate_chunk_config(config), Status::Ok);
+
+    const std::string source = std::string(source_chunk) + kFloatMultiplierKernelSource;
+    CLProgramBuilder  builder;
+    cl_mxm::setup_chunk_builder(builder, config)
+            .set_name("chunk_float_multiplier_test")
+            .set_source(source.c_str())
+            .acquire();
+
+    auto kernel = builder.make_kernel("spla_chunk_float_multiplier_kernel");
+    kernel.setArg(0, pool);
+    kernel.setArg(1, out);
+    queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(1u), cl::NDRange(1u));
+
+    const auto values = read_buffer<float>(queue, out, 2u);
+    const auto bytes  = read_buffer<unsigned char>(queue, pool, 64u);
+    float      stored = 0.0f;
+    std::memcpy(&stored, bytes.data() + 48u, sizeof(float));
+    EXPECT_FLOAT_EQ(values[0], 2.5f);
+    EXPECT_FLOAT_EQ(values[1], 1.0f);
+    EXPECT_FLOAT_EQ(stored, 2.5f);
 }
 
 TEST(chunk, alloc_atomic_success) {
@@ -673,15 +721,11 @@ TEST(chunk, host_wrapper_layout_and_builder) {
             .acquire();
     const auto& program = builder.get_program();
     ASSERT_TRUE(program);
-    ASSERT_EQ(program->get_defines_count(), 4u);
+    ASSERT_EQ(program->get_defines_count(), 2u);
     EXPECT_EQ(program->get_define(0).first, "CHUNK_VALUE_TYPE");
     EXPECT_EQ(program->get_define(0).second, "int");
-    EXPECT_EQ(program->get_define(1).first, "CHUNK_LEFT_TYPE");
-    EXPECT_EQ(program->get_define(1).second, "int");
-    EXPECT_EQ(program->get_define(2).first, "CHUNK_INDEX_BITS");
-    EXPECT_EQ(program->get_define(2).second, "32");
-    EXPECT_EQ(program->get_define(3).first, "CHUNK_LEFT_BITS");
-    EXPECT_EQ(program->get_define(3).second, "32");
+    EXPECT_EQ(program->get_define(1).first, "CHUNK_INDEX_BITS");
+    EXPECT_EQ(program->get_define(1).second, "32");
     EXPECT_NE(program->get_source().find(source_chunk), std::string::npos);
 }
 

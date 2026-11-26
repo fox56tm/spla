@@ -22,7 +22,7 @@ This increment ports `GALATIC/include/device/Chunk.cuh` into spla's OpenCL mxm m
 
 ### S2: Pool allocation, failure status and host wrapper [done]
 
-**Code:** extend `chunk.cl` with `spla_chunk_alloc`, `spla_chunk_complete_alloc` and `spla_direct_chunk_alloc`, translating GALATIC's `allocChunk`, `completeChunkAlloc` and `allocDirectChunk` signatures to OpenCL device functions with pointer outputs. Add `src/opencl/cl_mxm_chunk.hpp` in `spla::cl_mxm` with `ChunkConfig`, `ChunkLayout`, `make_chunk_layout()`, `chunk_size_bytes()`, `direct_chunk_size_bytes()`, `setup_chunk_builder()` and `validate_chunk_config()`. Register the host header in `SRC_OPENCL` in `CMakeLists.txt`. The host wrapper configures `CHUNK_VALUE_TYPE`, `CHUNK_LEFT_TYPE`, `CHUNK_INDEX_BITS` and `CHUNK_LEFT_BITS` through `CLProgramBuilder`; future kernels can include `source_chunk` and call the device helpers directly.
+**Code:** extend `chunk.cl` with `spla_chunk_alloc`, `spla_chunk_complete_alloc` and `spla_direct_chunk_alloc`, translating GALATIC's `allocChunk`, `completeChunkAlloc` and `allocDirectChunk` signatures to OpenCL device functions with pointer outputs. Add `src/opencl/cl_mxm_chunk.hpp` in `spla::cl_mxm` with `ChunkConfig`, `ChunkLayout`, `make_chunk_layout()`, `chunk_size_bytes()`, `direct_chunk_size_bytes()`, `setup_chunk_builder()` and `validate_chunk_config()`. Register the host header in `SRC_OPENCL` in `CMakeLists.txt`. The host wrapper configures `CHUNK_VALUE_TYPE` and `CHUNK_INDEX_BITS` through `CLProgramBuilder`; the direct-chunk multiplier uses the same `CHUNK_VALUE_TYPE`, matching spla's homogeneous mxm semiring; future kernels can include `source_chunk` and call the device helpers directly.
 
 **Tests:** extend `tests/test_opencl_mxm_chunk.cpp` with device-kernel cases for allocation and pointer publication: atomic allocation returns offsets starting at 16, advances by the aligned `size()`, decrements `worstcaseRem` even on failed allocation, reports pool overflow through status bit 1, publishes successful chunk offsets into the 64-bit pointer array, reports pointer-array overflow through status bit 2 and writes `chunk_pointer_pos = capacity` only when the first failing position equals capacity. Cover direct-chunk allocation success/failure. Add host cases for layout/size parity with S1, type/index validation, and builder define setup.
 
@@ -34,7 +34,7 @@ This increment ports `GALATIC/include/device/Chunk.cuh` into spla's OpenCL mxm m
 - `spla_direct_chunk_alloc` has the same atomic allocation rule as `spla_chunk_alloc` but uses `direct_chunk_size()` and has no `worstcaseRem` parameter.
 - OpenCL C has no device-side function callbacks, so GALATIC's two lambdas are replaced by a `uint` status bitmask written with `atomic_or`. This is the only intentional semantic translation; callers retain the same two recovery decisions.
 - The pointer array remains 8 bytes per entry (`ulong` offset), matching the existing `ChunkPoolEstimate::chunk_pointer_bytes = count * sizeof(void*)` and avoiding a change to T1's pool sizing.
-- Validate that value/left types resolve, index bits are 32 or 64, and count arithmetic cannot overflow `uint`; no accelerator is required for pure host layout checks.
+- Validate that the value type resolves, index bits are 32 or 64, and count arithmetic cannot overflow `uint`; no accelerator is required for pure host layout checks.
 
 ## Design Notes (discovered during planning)
 
@@ -52,3 +52,7 @@ Device pointers in GALATIC are replaced by 64-bit byte offsets into the chunk po
 ### Failure interface
 
 `completeChunkAlloc` receives two C++ callbacks for out-of-memory and pointer-array overflow. OpenCL C 1.2 cannot pass device callbacks, so the port writes a status bitmask using `atomic_or`: bit 0 for pool overflow, bit 1 for pointer-array overflow. Callers keep GALATIC's restart semantics and decide how to recover.
+
+### Direct multiplier type
+
+GALATIC's `DirectChunk<LEFT_T, ...>` has a separate left-input scalar type because its semiring templates distinguish `leftInput_t`. spla has no such semiring type: `exec_mxm` receives multiply/add/init, and both CPU and OpenCL mxm dispatch cast `R/A/B`, both binary ops and init to one `T` (`src/cpu/cpu_mxm.hpp`, `src/opencl/cl_mxmT_masked.hpp`), while OpenCL exports one `TYPE` macro. Therefore the port maps GALATIC's `LEFT_T` to spla's single value type. The initial `ChunkConfig::left_type`, `CHUNK_LEFT_TYPE` and `CHUNK_LEFT_BITS` are removed because the emitted `CHUNK_LEFT_TYPE` was never referenced by the device helpers and `ChunkLeft` was derived from `CHUNK_LEFT_BITS`, which could truncate a `float` multiplier.

@@ -17,7 +17,6 @@ namespace spla {
 
         struct ChunkConfig {
             ref_ptr<Type> value_type;
-            ref_ptr<Type> left_type;
             uint          index_bits = 32;
         };
 
@@ -43,10 +42,6 @@ namespace spla {
             return layout;
         }
 
-        static inline uint chunk_left_bits(const ChunkConfig& config) {
-            return static_cast<uint>(config.left_type->get_size()) * 8u;
-        }
-
         static inline std::size_t chunk_size_bytes(const ChunkConfig& config, const uint count, const bool next_pointers) {
             const ChunkLayout layout = make_chunk_layout(config);
             const std::size_t prefix = next_pointers ? 16u : 0u;
@@ -68,21 +63,17 @@ namespace spla {
         static inline CLProgramBuilder& setup_chunk_builder(CLProgramBuilder& builder, const ChunkConfig& config) {
             return builder.set_name("chunk")
                     .add_type("CHUNK_VALUE_TYPE", config.value_type)
-                    .add_type("CHUNK_LEFT_TYPE", config.left_type)
                     .add_define("CHUNK_INDEX_BITS", static_cast<int>(config.index_bits))
-                    .add_define("CHUNK_LEFT_BITS", static_cast<int>(chunk_left_bits(config)))
                     .set_source(source_chunk);
         }
 
         static inline Status validate_chunk_config(const ChunkConfig& config) {
-            if (config.value_type.get() == nullptr || config.left_type.get() == nullptr) {
+            if (config.value_type.get() == nullptr) {
                 return Status::InvalidArgument;
             }
 
             const int value_size = config.value_type->get_size();
-            const int left_size  = config.left_type->get_size();
-            if ((config.index_bits != 32u && config.index_bits != 64u) || value_size <= 0 || value_size > 8 ||
-                left_size <= 0 || left_size > 8 || (left_size & 3u) != 0) {
+            if ((config.index_bits != 32u && config.index_bits != 64u) || value_size <= 0 || value_size > 8) {
                 return Status::InvalidArgument;
             }
 
