@@ -242,6 +242,15 @@ __kernel void spla_direct_alloc_test_kernel(__global uint* g_chunk_alloc,
     }
 
     template<typename T>
+    cl::Buffer make_zero_buffer(cl::CommandQueue& queue, std::size_t count) {
+        const std::vector<T> zeros(count, T{});
+        return cl::Buffer(queue.getInfo<CL_QUEUE_CONTEXT>(),
+                          CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
+                          count * sizeof(T),
+                          const_cast<T*>(zeros.data()));
+    }
+
+    template<typename T>
     std::vector<T> read_buffer(cl::CommandQueue& queue, cl::Buffer& buffer, std::size_t count) {
         std::vector<T> result(count);
         queue.enqueueReadBuffer(buffer, CL_TRUE, 0, count * sizeof(T), result.data());
@@ -265,7 +274,7 @@ __kernel void spla_direct_alloc_test_kernel(__global uint* g_chunk_alloc,
     LayoutResult run_layout_case(uint index_bits) {
         auto*      accelerator = spla::get_acc_cl();
         auto&      queue       = accelerator->get_queue_default();
-        cl::Buffer pool        = make_buffer<unsigned char>(queue, kPoolBytes);
+        cl::Buffer pool        = make_zero_buffer<unsigned char>(queue, kPoolBytes);
         cl::Buffer b_indices   = make_buffer<Index>(queue, 8u);
         cl::Buffer b_values    = make_buffer<std::int32_t>(queue, 8u);
         cl::Buffer out_u       = make_buffer<uint>(queue, kUintOutputs);
@@ -560,7 +569,7 @@ TEST(chunk, direct_multiplier_float_value_type) {
     }
 
     auto&      queue = spla::get_acc_cl()->get_queue_default();
-    cl::Buffer pool  = make_buffer<unsigned char>(queue, 64u);
+    cl::Buffer pool  = make_zero_buffer<unsigned char>(queue, 64u);
     cl::Buffer out   = make_buffer<float>(queue, 2u);
 
     cl_mxm::ChunkConfig config;
