@@ -214,7 +214,6 @@ namespace spla {
 
             static inline Status assign_scan_run(cl::CommandQueue&     queue,
                                                  uint                  n,
-                                                 uint                  active_rows,
                                                  const cl::Buffer&     source,
                                                  const cl::Buffer&     shared_rows,
                                                  const cl::Buffer&     max_per_row,
@@ -312,7 +311,7 @@ namespace spla {
                 apply.setArg(6, per_block_offsets);
                 apply.setArg(7, counters);
                 apply.setArg(8, static_cast<int>(n));
-                apply.setArg(9, static_cast<int>(active_rows));
+                apply.setArg(9, static_cast<int>(n));
                 queue.enqueueNDRangeKernel(apply,
                                            cl::NullRange,
                                            cl::NDRange(groups * block_size),
@@ -370,7 +369,6 @@ namespace spla {
             cl::Buffer           dummy = detail::assign_scan_dummy(queue);
             return detail::assign_scan_run(queue,
                                            n,
-                                           n,
                                            dummy,
                                            shared_rows,
                                            max_per_row,
@@ -401,7 +399,6 @@ namespace spla {
             plan.config           = config;
             cl::Buffer dummy      = detail::assign_scan_dummy(queue);
             return detail::assign_scan_run(queue,
-                                           n,
                                            n,
                                            dummy,
                                            shared_rows,
@@ -434,7 +431,6 @@ namespace spla {
             cl::Buffer dummy      = detail::assign_scan_dummy(queue);
             return detail::assign_scan_run(queue,
                                            n,
-                                           n,
                                            dummy,
                                            shared_rows,
                                            max_per_row,
@@ -451,7 +447,6 @@ namespace spla {
 
         static inline Status scan_block_markers(cl::CommandQueue&       queue,
                                                 uint                    n,
-                                                uint                    active_rows,
                                                 const cl::Buffer&       shared_rows,
                                                 const cl::Buffer&       block_offsets,
                                                 const cl::Buffer&       ranges,
@@ -467,7 +462,6 @@ namespace spla {
             cl::Buffer dummy = detail::assign_scan_dummy(queue);
             return detail::assign_scan_run(queue,
                                            n,
-                                           active_rows,
                                            dummy,
                                            shared_rows,
                                            block_offsets,
@@ -484,7 +478,6 @@ namespace spla {
 
         static inline Status scan_block_marker_pairs(cl::CommandQueue&       queue,
                                                      uint                    n,
-                                                     uint                    active_rows,
                                                      const cl::Buffer&       shared_rows,
                                                      const cl::Buffer&       block_offsets,
                                                      const cl::Buffer&       range_pairs,
@@ -500,7 +493,6 @@ namespace spla {
             cl::Buffer dummy = detail::assign_scan_dummy(queue);
             return detail::assign_scan_run(queue,
                                            n,
-                                           active_rows,
                                            dummy,
                                            shared_rows,
                                            block_offsets,

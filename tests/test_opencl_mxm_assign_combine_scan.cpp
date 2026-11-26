@@ -340,7 +340,7 @@ TEST(OpenClAssignCombineScan, RangeAndMarkerScans) {
     cl::Buffer block_offsets(accelerator->get_context(), CL_MEM_READ_WRITE,
                              (static_cast<std::size_t>(n) + 1u) * sizeof(uint));
     cl::Buffer counters(accelerator->get_context(), CL_MEM_READ_WRITE, 4u * sizeof(uint));
-    ASSERT_EQ(scan_block_markers(queue, n, n, rows, rows, ranges, block_offsets, counters, config, &allocator),
+    ASSERT_EQ(scan_block_markers(queue, n, rows, rows, ranges, block_offsets, counters, config, &allocator),
               spla::Status::Ok);
 
     std::vector<uint> expected_block_offsets(n + 1u, 0u);

@@ -154,7 +154,6 @@ namespace spla {
             if (status == Status::Ok) {
                 status = scan_block_marker_pairs(queue,
                                                  comb_shared_rows,
-                                                 comb_shared_rows,
                                                  per_block_offsets,
                                                  per_block_offsets,
                                                  range_out,
