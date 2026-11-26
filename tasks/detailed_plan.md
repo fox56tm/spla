@@ -4,7 +4,7 @@ Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/269-ro
 
 This increment ports `AcSpGEMMKernels::computeRowOffsets` from `GALATIC/include/device/HelperFunctions.cuh` into spla's OpenCL mxm module. It is tracked as task #269 and attached to hub #251 as a sub-issue. The task delivers a reusable host wrapper over spla's existing parallel exclusive scan and dedicated tests; it does not wire the wrapper into the SpGEMM pipeline yet.
 
-### S1: Row-offset wrapper, registration and tests [done]
+### S1: Row-offset wrapper, registration and tests [done 89a3a73d]
 
 **Code:** add `src/opencl/cl_mxm_row_offsets.hpp` in `spla::cl_mxm` with a `compute_row_offsets` function. Reuse `spla::cl_exclusive_scan<uint>` from `src/opencl/cl_prefix_sum.hpp` with `PLUS_UINT` cast to `TOpBinary<uint, uint, uint>`; do not add a new `.cl` file or generated kernel, because CUB's `ExclusiveSum` has a direct spla analog. Register the header in `SRC_OPENCL` in `CMakeLists.txt`. Reuse `CLAlloc* tmp_alloc` for scan carry buffers, `get_acc_cl()` for accelerator presence, `spla::Status` for validation, and the existing `mxm-opencl` configuration/limit checks.
 
