@@ -56,3 +56,7 @@ Device pointers in GALATIC are replaced by 64-bit byte offsets into the chunk po
 ### Direct multiplier type
 
 GALATIC's `DirectChunk<LEFT_T, ...>` has a separate left-input scalar type because its semiring templates distinguish `leftInput_t`. spla has no such semiring type: `exec_mxm` receives multiply/add/init, and both CPU and OpenCL mxm dispatch cast `R/A/B`, both binary ops and init to one `T` (`src/cpu/cpu_mxm.hpp`, `src/opencl/cl_mxmT_masked.hpp`), while OpenCL exports one `TYPE` macro. Therefore the port maps GALATIC's `LEFT_T` to spla's single value type. The initial `ChunkConfig::left_type`, `CHUNK_LEFT_TYPE` and `CHUNK_LEFT_BITS` are removed because the emitted `CHUNK_LEFT_TYPE` was never referenced by the device helpers and `ChunkLeft` was derived from `CHUNK_LEFT_BITS`, which could truncate a `float` multiplier.
+
+### Index alignment
+
+GALATIC computes `chunk_member_offset = 24` and packs indices immediately after values, so a 64-bit index array can start at an 8-byte-misaligned address when the value type is 4 bytes and the entry count is odd. The port preserves that byte layout and declares the device `ChunkIndex` alias byte-aligned so helper accessors remain valid for all counts.

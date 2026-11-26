@@ -19,10 +19,10 @@ static const char source_chunk[] = R"(
 #endif
 
 #if CHUNK_INDEX_BITS == 64
-typedef ulong ChunkIndex;
+typedef ulong __attribute__((aligned(1))) ChunkIndex;
 #define CHUNK_INDEX_BYTES 8u
 #else
-typedef uint ChunkIndex;
+typedef uint __attribute__((aligned(1))) ChunkIndex;
 #define CHUNK_INDEX_BYTES 4u
 #endif
 
