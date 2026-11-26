@@ -219,6 +219,67 @@ __kernel void spla_direct_alloc_test_kernel(__global uint* g_chunk_alloc,
 }
 )";
 
+    constexpr std::size_t   kSharedPoolBytes = 8192u;
+    constexpr uint          kSharedRow       = 7u;
+    constexpr uint          kConcurrentRows  = 64u;
+    constexpr std::uint64_t kFrontSentinel   = 0xDEADBEEFCAFEBABEull;
+    constexpr std::uint64_t kBackSentinel    = 0x0123456789ABCDEFull;
+
+    const char kSharedRowDecisionKernelSource[] = R"(
+__kernel void spla_chunk_shared_row_decision_kernel(__global const ulong* g_next,
+                                                    __global const uint*  g_force,
+                                                    __global const uint*  g_cas,
+                                                    __global uint*        g_out) {
+    const int id = (int) get_global_id(0);
+    g_out[id] = (uint) spla_chunk_shared_row_should_add_list(g_next[id], (int) g_force[id], (int) g_cas[id]);
+}
+)";
+
+    const char kSharedRowKernelSource[] = R"(
+__kernel void spla_chunk_shared_row_kernel(__global uchar* g_pool,
+                                           __global ulong* g_heads,
+                                           __global uint*  g_tracker,
+                                           __global uint*  g_alloc,
+                                           __global ulong* g_out_head,
+                                           __global ulong* g_out_front,
+                                           __global ulong* g_out_back,
+                                           __global uint*  g_out_tracker,
+                                           __global uint*  g_out_alloc,
+                                           const uint      row,
+                                           const ulong     new_offset,
+                                           const int       first_row,
+                                           const int       force) {
+    __global uchar* header = spla_chunk_header(g_pool, (uint) new_offset);
+    spla_chunk_write_next_front(header, 0xDEADBEEFCAFEBABEul);
+    spla_chunk_write_next_back(header, 0x0123456789ABCDEFull);
+
+    spla_chunk_add_potentially_shared_row(row, g_pool, new_offset, first_row, g_heads, g_tracker, g_alloc, force);
+
+    g_out_head[0]    = g_heads[row];
+    g_out_front[0]   = spla_chunk_read_next_front(header);
+    g_out_back[0]    = spla_chunk_read_next_back(header);
+    g_out_tracker[0] = g_tracker[0];
+    g_out_alloc[0]   = g_alloc[0];
+}
+)";
+
+    const char kSharedRowConcurrentKernelSource[] = R"(
+__kernel void spla_chunk_shared_row_concurrent_kernel(__global uchar* g_pool,
+                                                      __global ulong* g_heads,
+                                                      __global uint*  g_tracker,
+                                                      __global uint*  g_alloc,
+                                                      const uint      row,
+                                                      const uint      count) {
+    const int id = (int) get_global_id(0);
+    if (id >= (int) count) {
+        return;
+    }
+    const ulong offset = 64ul + (ulong) id * 64ul;
+    spla_chunk_place(g_pool, (uint) offset, 0u, (ChunkIndex) row, 0u, 0u, (ChunkSortType) id);
+    spla_chunk_add_potentially_shared_row(row, g_pool, offset, (id & 1) == 0 ? 1 : 0, g_heads, g_tracker, g_alloc, 0);
+}
+)";
+
     bool ensure_opencl() {
         auto* library = spla::Library::get();
         if (library->get_accelerator() != nullptr) {
@@ -541,6 +602,127 @@ __kernel void spla_direct_alloc_test_kernel(__global uint* g_chunk_alloc,
         return DirectAllocCaseResult{values[0], values[1], read_buffer<uint>(queue, chunk_alloc, 1u)[0]};
     }
 
+    bool has_int64_base_atomics() {
+        auto* accelerator = spla::get_acc_cl();
+        if (accelerator == nullptr) {
+            return false;
+        }
+        const std::string extensions = accelerator->get_device().getInfo<CL_DEVICE_EXTENSIONS>();
+        return extensions.find("cl_khr_int64_base_atomics") != std::string::npos;
+    }
+
+    std::uint64_t read_u64(const std::vector<unsigned char>& bytes, const std::size_t offset) {
+        std::uint64_t value = 0;
+        std::memcpy(&value, bytes.data() + offset, sizeof(value));
+        return value;
+    }
+
+    cl::Kernel make_shared_row_kernel(const char* source, const char* name) {
+        const auto        config         = make_chunk_config(32u);
+        const std::string program_source = std::string(source_chunk) + source;
+        CLProgramBuilder  builder;
+        cl_mxm::setup_chunk_builder(builder, config)
+                .set_name(name)
+                .set_source(program_source.c_str())
+                .acquire();
+        return builder.make_kernel(name);
+    }
+
+    std::vector<uint> run_shared_row_decision(const std::vector<std::uint64_t>& next,
+                                              const std::vector<uint>&          force,
+                                              const std::vector<uint>&          cas) {
+        auto& queue        = spla::get_acc_cl()->get_queue_default();
+        auto  next_buffer  = make_input_buffer<std::uint64_t>(queue, next);
+        auto  force_buffer = make_input_buffer<uint>(queue, force);
+        auto  cas_buffer   = make_input_buffer<uint>(queue, cas);
+        auto  out          = make_buffer<uint>(queue, next.size());
+
+        auto kernel = make_shared_row_kernel(kSharedRowDecisionKernelSource, "spla_chunk_shared_row_decision_kernel");
+        kernel.setArg(0, next_buffer);
+        kernel.setArg(1, force_buffer);
+        kernel.setArg(2, cas_buffer);
+        kernel.setArg(3, out);
+        queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(next.size()), cl::NDRange(1u));
+        return read_buffer<uint>(queue, out, next.size());
+    }
+
+    struct SharedRowCaseResult {
+        std::uint64_t head;
+        std::uint64_t front;
+        std::uint64_t back;
+        uint          tracker;
+        uint          alloc;
+    };
+
+    SharedRowCaseResult run_shared_row_case(const std::uint64_t initial_head,
+                                            const std::uint64_t new_offset,
+                                            const uint          row,
+                                            const int           first_row,
+                                            const int           force) {
+        auto& queue       = spla::get_acc_cl()->get_queue_default();
+        auto  pool        = make_zero_buffer<unsigned char>(queue, kSharedPoolBytes);
+        auto  heads       = make_input_buffer<std::uint64_t>(queue, std::vector<std::uint64_t>(32u, initial_head));
+        auto  tracker     = make_zero_buffer<uint>(queue, 32u);
+        auto  alloc       = make_zero_buffer<uint>(queue, 1u);
+        auto  out_head    = make_buffer<std::uint64_t>(queue, 1u);
+        auto  out_front   = make_buffer<std::uint64_t>(queue, 1u);
+        auto  out_back    = make_buffer<std::uint64_t>(queue, 1u);
+        auto  out_tracker = make_buffer<uint>(queue, 1u);
+        auto  out_alloc   = make_buffer<uint>(queue, 1u);
+
+        auto kernel = make_shared_row_kernel(kSharedRowKernelSource, "spla_chunk_shared_row_kernel");
+        kernel.setArg(0, pool);
+        kernel.setArg(1, heads);
+        kernel.setArg(2, tracker);
+        kernel.setArg(3, alloc);
+        kernel.setArg(4, out_head);
+        kernel.setArg(5, out_front);
+        kernel.setArg(6, out_back);
+        kernel.setArg(7, out_tracker);
+        kernel.setArg(8, out_alloc);
+        kernel.setArg(9, row);
+        kernel.setArg(10, new_offset);
+        kernel.setArg(11, first_row);
+        kernel.setArg(12, force);
+        queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(1u), cl::NDRange(1u));
+
+        return SharedRowCaseResult{read_buffer<std::uint64_t>(queue, out_head, 1u)[0],
+                                   read_buffer<std::uint64_t>(queue, out_front, 1u)[0],
+                                   read_buffer<std::uint64_t>(queue, out_back, 1u)[0],
+                                   read_buffer<uint>(queue, out_tracker, 1u)[0],
+                                   read_buffer<uint>(queue, out_alloc, 1u)[0]};
+    }
+
+    struct SharedRowConcurrentResult {
+        std::uint64_t              head;
+        uint                       alloc;
+        std::vector<uint>          tracker;
+        std::vector<unsigned char> pool;
+    };
+
+    SharedRowConcurrentResult run_shared_row_concurrent() {
+        auto& queue   = spla::get_acc_cl()->get_queue_default();
+        auto  pool    = make_zero_buffer<unsigned char>(queue, kSharedPoolBytes);
+        auto  heads   = make_zero_buffer<std::uint64_t>(queue, 32u);
+        auto  tracker = make_zero_buffer<uint>(queue, kConcurrentRows);
+        auto  alloc   = make_zero_buffer<uint>(queue, 1u);
+
+        auto kernel = make_shared_row_kernel(kSharedRowConcurrentKernelSource,
+                                             "spla_chunk_shared_row_concurrent_kernel");
+        kernel.setArg(0, pool);
+        kernel.setArg(1, heads);
+        kernel.setArg(2, tracker);
+        kernel.setArg(3, alloc);
+        kernel.setArg(4, kSharedRow);
+        kernel.setArg(5, kConcurrentRows);
+        queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(kConcurrentRows), cl::NDRange(1u));
+
+        return SharedRowConcurrentResult{read_buffer<std::uint64_t>(queue, heads, 32u)[kSharedRow],
+                                         read_buffer<uint>(queue, alloc, 1u)[0],
+                                         read_buffer<uint>(queue, tracker, kConcurrentRows),
+                                         read_buffer<unsigned char>(queue, pool, kSharedPoolBytes)};
+    }
+
 }// namespace
 
 TEST(chunk, generated_source_has_no_kernel) {
@@ -736,6 +918,88 @@ TEST(chunk, host_wrapper_layout_and_builder) {
     EXPECT_EQ(program->get_define(1).first, "CHUNK_INDEX_BITS");
     EXPECT_EQ(program->get_define(1).second, "32");
     EXPECT_NE(program->get_source().find(source_chunk), std::string::npos);
+}
+
+TEST(chunk, shared_row_atomics_status) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+    EXPECT_EQ(cl_mxm::shared_row_atomics_status(), has_int64_base_atomics() ? Status::Ok : Status::NotImplemented);
+}
+
+TEST(chunk, shared_row_decision_branches) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+    const std::vector<std::uint64_t> next{0ul, 0ul, 0ul, 0x10ul, 0x11ul, 0x11ul};
+    const std::vector<uint>          force{0u, 0u, 1u, 0u, 0u, 1u};
+    const std::vector<uint>          cas{1u, 0u, 0u, 0u, 0u, 0u};
+    const std::vector<uint>          expected{0u, 1u, 1u, 0u, 1u, 1u};
+    EXPECT_EQ(run_shared_row_decision(next, force, cas), expected);
+}
+
+TEST(chunk, shared_row_publishes_and_links) {
+    if (!ensure_opencl() || !has_int64_base_atomics()) {
+        GTEST_SKIP() << "OpenCL 64-bit base atomics are not available";
+    }
+
+    const auto empty = run_shared_row_case(0ul, 0x40ul, kSharedRow, 0, 0);
+    EXPECT_EQ(empty.head, 0x41ul);
+    EXPECT_EQ(empty.front, kFrontSentinel);
+    EXPECT_EQ(empty.back, 0ul);
+    EXPECT_EQ(empty.tracker, 0u);
+    EXPECT_EQ(empty.alloc, 0u);
+
+    const auto forced = run_shared_row_case(0ul, 0x80ul, kSharedRow + 2u, 1, 1);
+    EXPECT_EQ(forced.head, 0x82ul);
+    EXPECT_EQ(forced.front, 0ul);
+    EXPECT_EQ(forced.back, kBackSentinel);
+    EXPECT_EQ(forced.tracker, kSharedRow + 2u);
+    EXPECT_EQ(forced.alloc, 1u);
+
+    const auto pending = run_shared_row_case(0x1001ul, 0xC0ul, kSharedRow + 4u, 0, 0);
+    EXPECT_EQ(pending.head, 0xC0ul);
+    EXPECT_EQ(pending.front, kFrontSentinel);
+    EXPECT_EQ(pending.back, 0x1000ul);
+    EXPECT_EQ(pending.tracker, kSharedRow + 4u);
+    EXPECT_EQ(pending.alloc, 1u);
+
+    const auto first = run_shared_row_case(0x2002ul, 0x100ul, kSharedRow + 6u, 1, 0);
+    EXPECT_EQ(first.head, 0x102ul);
+    EXPECT_EQ(first.front, 0x2002ul);
+    EXPECT_EQ(first.back, kBackSentinel);
+    EXPECT_EQ(first.tracker, 0u);
+    EXPECT_EQ(first.alloc, 0u);
+}
+
+TEST(chunk, shared_row_concurrent_list) {
+    if (!ensure_opencl() || !has_int64_base_atomics()) {
+        GTEST_SKIP() << "OpenCL 64-bit base atomics are not available";
+    }
+
+    const auto result = run_shared_row_concurrent();
+    ASSERT_GE(result.alloc, 1u);
+    ASSERT_LE(result.alloc, kConcurrentRows);
+    for (uint i = 0u; i < result.alloc; ++i) {
+        EXPECT_EQ(result.tracker[i], kSharedRow);
+    }
+
+    std::vector<std::uint64_t> offsets;
+    std::uint64_t              encoded = result.head;
+    for (uint step = 0u; encoded != 0ul && step < kConcurrentRows + 2u; ++step) {
+        const std::uint64_t offset = encoded & ~3ul;
+        offsets.push_back(offset);
+        encoded = (encoded & 2ul) != 0ul ? read_u64(result.pool, static_cast<std::size_t>(offset) - 16u)
+                                         : read_u64(result.pool, static_cast<std::size_t>(offset) - 8u);
+    }
+    EXPECT_EQ(encoded, 0ul);
+
+    std::vector<std::uint64_t> expected;
+    for (uint i = 0u; i < kConcurrentRows; ++i) {
+        expected.push_back(64ul + static_cast<std::uint64_t>(i) * 64ul);
+    }
+    std::sort(offsets.begin(), offsets.end());
+    EXPECT_EQ(offsets, expected);
 }
 
 SPLA_GTEST_MAIN_WITH_FINALIZE

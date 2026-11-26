@@ -35,3 +35,9 @@ This increment ports the device helper `addPotentiallySharedRow` from `GALATIC/i
 ### Atomic-protocol decision
 
 GALATIC uses native 64-bit `atomicExch`/`atomicCAS` on a tagged pointer. The OpenCL port uses native `atom_xchg`/`atom_cmpxchg` on a tagged `ulong` byte offset instead. This preserves the single-word head update and the lock-free pending-marker protocol without adding locks, extra buffers, or host synchronization. Per the user's decision, devices without `cl_khr_int64_base_atomics` are reported through `Status::NotImplemented` rather than emulated.
+
+## Design Notes (discovered during implementation)
+
+### Pending marker after successful CAS
+
+A first publication that finds an empty head intentionally leaves bit 0 set in the head when the marking CAS succeeds. The second publisher is the work item that consumes that marker: it clears bit 0 from the linked value while appending the first chunk. The initial test expected a marker-free head and failed with `0x41` instead of `0x40`; the expectation was corrected because the helper matches GALATIC. This is the mechanism that records "this row has more than one chunk" without a separate flag array.

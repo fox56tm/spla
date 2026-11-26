@@ -67,6 +67,20 @@ namespace spla {
                     .set_source(source_chunk);
         }
 
+        static inline Status shared_row_atomics_status() {
+            CLAccelerator* accelerator = get_acc_cl();
+            if (accelerator == nullptr) {
+                return Status::NoAcceleration;
+            }
+
+            const std::string extensions = accelerator->get_device().getInfo<CL_DEVICE_EXTENSIONS>();
+            if (extensions.find("cl_khr_int64_base_atomics") == std::string::npos) {
+                return Status::NotImplemented;
+            }
+
+            return Status::Ok;
+        }
+
         static inline Status validate_chunk_config(const ChunkConfig& config) {
             if (config.value_type.get() == nullptr) {
                 return Status::InvalidArgument;

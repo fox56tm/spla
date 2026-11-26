@@ -30,6 +30,10 @@
 
 #include "common_def.cl"
 
+#ifdef cl_khr_int64_base_atomics
+#pragma OPENCL EXTENSION cl_khr_int64_base_atomics : enable
+#endif
+
 #ifndef CHUNK_VALUE_TYPE
 #define CHUNK_VALUE_TYPE int
 #endif
@@ -239,6 +243,46 @@ static inline ulong spla_chunk_read_next_front(__global const uchar* header) {
 static inline ulong spla_chunk_read_next_back(__global const uchar* header) {
     return *(__global const ulong*)(header - 8u);
 }
+
+static inline int spla_chunk_shared_row_should_add_list(const ulong next, const int force_addlist, const int cas_succeeded) {
+    if (next == 0ul) {
+        if (force_addlist != 0) {
+            return 1;
+        }
+        return cas_succeeded == 0 ? 1 : 0;
+    }
+    return (next & 1ul) != 0 ? 1 : 0;
+}
+
+#ifdef cl_khr_int64_base_atomics
+static inline void spla_chunk_add_potentially_shared_row(const uint row,
+                                                         __global uchar* chunks,
+                                                         const ulong chunk_offset,
+                                                         const int first_row,
+                                                         __global ulong* output_row_list_heads,
+                                                         __global uint* shared_rows_tracker,
+                                                         __global uint* shared_rows_alloc,
+                                                         const int force_addlist) {
+    const ulong encoded = chunk_offset | (first_row != 0 ? 2ul : 0ul);
+    volatile __global ulong* head = (volatile __global ulong*) (output_row_list_heads + row);
+
+    mem_fence(CLK_GLOBAL_MEM_FENCE);
+    const ulong next = atom_xchg(head, encoded);
+
+    int cas_succeeded = 1;
+    if (next == 0ul && force_addlist == 0) {
+        cas_succeeded = atom_cmpxchg(head, encoded, encoded | 1ul) == encoded ? 1 : 0;
+    }
+
+    const int addlist = spla_chunk_shared_row_should_add_list(next, force_addlist, cas_succeeded);
+    spla_chunk_write_next_pointer(spla_chunk_header(chunks, (uint) chunk_offset), next & ~1ul, first_row);
+
+    if (addlist != 0) {
+        const uint position = atomic_add(shared_rows_alloc, 1u);
+        shared_rows_tracker[position] = row;
+    }
+}
+#endif
 
 static inline __global ulong* spla_direct_indices_offset_field(__global uchar* header) {
     return (__global ulong*)(header + CHUNK_DIRECT_INDICES_OFFSET);
