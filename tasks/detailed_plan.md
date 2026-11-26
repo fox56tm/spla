@@ -4,7 +4,7 @@ Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/272-ad
 
 This increment ports the device helper `addPotentiallySharedRow` from `GALATIC/include/device/HelperFunctions.cuh:832-868` into spla's private `spla::cl_mxm` OpenCL chunk module. It preserves the tagged 64-bit row-head protocol, the front/back next-pointer placement, the pending-shared-row marker, and the exact condition under which a row is appended to `shared_rows_tracker`. No public C/C++ or Python API is changed.
 
-### S1: Tagged row-head publication with native 64-bit atomics
+### S1: Tagged row-head publication with native 64-bit atomics [done 77eaf21f]
 
 **Code:** extend `src/opencl/kernels/chunk.cl` with a pure decision helper and the device function `spla_chunk_add_potentially_shared_row`, then regenerate `src/opencl/generated/auto_chunk.hpp` with `generate.py`. Extend `src/opencl/cl_mxm_chunk.hpp` with the host-side `shared_row_atomics_status()` guard. Reuse the existing `spla_chunk_write_next_pointer` layout helper, the existing `source_chunk` generated-kernel workflow, the existing `CLProgramBuilder`, and the existing `cl::Buffer`-based OpenCL test pattern in `tests/test_opencl_mxm_chunk.cpp`. Do not add a new CMake target: the helper is part of the chunk module and its tests belong in the existing chunk test binary.
 
