@@ -30,6 +30,13 @@ namespace {
     constexpr uint kConsumedFlag       = 0x80000000u;
     constexpr uint kStartingOffsetFlag = 0x40000000u;
     constexpr uint kOffsetMask         = 0x3FFFFFFFu;
+    constexpr uint kFailPool           = 0x1u;
+    constexpr uint kFailPointers       = 0x2u;
+    constexpr uint kRestartOff         = 0u;
+    constexpr uint kRestartWrongCase   = 1u;
+    constexpr uint kRestartFirst       = 2u;
+    constexpr uint kRestartFinish      = 3u;
+    constexpr uint kRestartUnknown     = 4u;
 
     enum class ValueKind {
         Int,
@@ -91,18 +98,43 @@ namespace {
         std::vector<SourceChunk> chunks;
     };
 
+    struct RunOverrides {
+        bool              has_chunk_alloc  = false;
+        uint              chunk_alloc      = 0u;
+        bool              exhaust_pool     = false;
+        uint              pointer_alloc    = 0u;
+        bool              has_pointer_cap  = false;
+        uint              pointer_capacity = 0u;
+        uint              run_flag         = 0u;
+        uint              handled          = 0u;
+        uint              row_count        = 0u;
+        uint              restart          = 0u;
+        uint              restart_offset   = 0u;
+        uint              pointer_pos      = 0u;
+        std::vector<uint> handled_flags;
+        std::vector<uint> row_counts;
+        std::vector<uint> restarts;
+        std::vector<uint> sample_offsets;
+        std::vector<uint> restart_path;
+    };
+
     struct RunResult {
-        spla::Status               status        = spla::Status::Error;
-        uint                       flag          = 0u;
-        uint                       chunk_alloc   = 0u;
-        uint                       pointer_alloc = 0u;
-        uint                       handled       = 0u;
-        uint                       row_count     = 0u;
-        std::vector<std::uint64_t> pointers;
-        std::vector<unsigned char> pool;
-        std::vector<SourceChunk>   chunks;
-        std::vector<uint>          sample_offsets;
-        std::vector<uint>          restart_path;
+        spla::Status                          status        = spla::Status::Error;
+        uint                                  flag          = 0u;
+        uint                                  chunk_alloc   = 0u;
+        uint                                  pointer_alloc = 0u;
+        uint                                  pointer_pos   = 0u;
+        uint                                  handled       = 0u;
+        uint                                  row_count     = 0u;
+        std::vector<uint>                     handled_flags;
+        std::vector<uint>                     completion_flags;
+        std::vector<uint>                     row_counts;
+        std::vector<std::uint64_t>            pointers;
+        std::vector<unsigned char>            pool;
+        std::vector<SourceChunk>              chunks;
+        std::vector<std::vector<SourceChunk>> row_chunks;
+        std::vector<uint>                     sample_offsets;
+        std::vector<uint>                     restart_path;
     };
 
     template<typename A0, typename A1, typename R>
@@ -378,29 +410,44 @@ namespace {
         return buffers;
     }
 
-    RunResult run_kernel(const SourceRow&    row,
-                         uint                case_id,
-                         const SemiringSpec& semiring = make_semiring(SemiringKind::IntIntInt)) {
+    std::vector<uint> seed_values(const std::vector<uint>& provided, std::size_t count, uint fallback) {
+        std::vector<uint> result(count, fallback);
+        if (!provided.empty()) {
+            std::copy_n(provided.begin(), std::min(provided.size(), count), result.begin());
+        }
+        return result;
+    }
+
+    RunResult run_rows(const std::vector<SourceRow>& rows,
+                       uint                          case_id,
+                       const SemiringSpec&           semiring,
+                       const RunOverrides&           overrides = RunOverrides{}) {
         static_cast<void>(case_id);
         auto& queue   = spla::get_acc_cl()->get_queue_default();
         auto& context = spla::get_acc_cl()->get_context();
 
-        std::vector<SourceChunk>   chunks = row.chunks;
-        std::vector<uint>          direct_indices;
-        std::vector<unsigned char> direct_values;
-        uint                       source_end = kPrefixBytes;
+        std::vector<std::vector<SourceChunk>> row_chunks;
+        std::vector<uint>                     direct_indices;
+        std::vector<unsigned char>            direct_values;
+        uint                                  source_end = kPrefixBytes;
+        uint                                  row_slots  = 0u;
 
-        for (SourceChunk& chunk : chunks) {
-            if (chunk.kind == ChunkKind::Direct) {
-                chunk.direct_index_offset = static_cast<uint>(direct_indices.size()) * kIndexBytes;
-                chunk.direct_value_offset = static_cast<uint>(direct_values.size());
-                direct_indices.insert(direct_indices.end(), chunk.indices.begin(), chunk.indices.end());
-                for (const double value : chunk.values) {
-                    append_typed(direct_values, value, semiring.right);
+        for (const SourceRow& row : rows) {
+            row_slots                       = std::max(row_slots, row.id + 1u);
+            std::vector<SourceChunk> chunks = row.chunks;
+            for (SourceChunk& chunk : chunks) {
+                if (chunk.kind == ChunkKind::Direct) {
+                    chunk.direct_index_offset = static_cast<uint>(direct_indices.size()) * kIndexBytes;
+                    chunk.direct_value_offset = static_cast<uint>(direct_values.size());
+                    direct_indices.insert(direct_indices.end(), chunk.indices.begin(), chunk.indices.end());
+                    for (const double value : chunk.values) {
+                        append_typed(direct_values, value, semiring.right);
+                    }
                 }
+                chunk.offset = source_end;
+                source_end += chunk_bytes(chunk, semiring);
             }
-            chunk.offset = source_end;
-            source_end += chunk_bytes(chunk, semiring);
+            row_chunks.push_back(std::move(chunks));
         }
         if (direct_indices.empty()) {
             direct_indices.push_back(0u);
@@ -409,61 +456,70 @@ namespace {
             append_typed(direct_values, 0.0, semiring.right);
         }
 
-        const uint output_chunks = 16u;
+        const uint output_chunks = overrides.has_pointer_cap ? overrides.pointer_capacity : 16u;
         const uint output_bytes  = output_chunks *
                                   align16(kHeaderBytes + 64u * (semiring.value_bytes + kIndexBytes));
         const uint pool_bytes = source_end + output_bytes;
 
         std::vector<unsigned char> pool(pool_bytes, 0u);
-        for (std::size_t i = 0u; i < chunks.size(); ++i) {
-            const SourceChunk& chunk = chunks[i];
-            const uint         num   = static_cast<uint>(chunk.indices.size());
-            write_u32(pool, chunk.offset, row.id);
-            write_u32(pool, chunk.offset + 4u, num);
-            write_u32(pool,
-                      chunk.offset + 8u,
-                      chunk.kind == ChunkKind::Direct ? 0xFFFFFFFFu
-                                                      : (chunk.front ? 0u : num - chunk.first_count));
-            write_u32(pool,
-                      chunk.offset + 12u,
-                      chunk.kind == ChunkKind::Direct ? num : (chunk.front ? chunk.first_count : 0u));
-            write_u32(pool, chunk.offset + 16u, chunk.sort_key);
-            if (chunk.kind == ChunkKind::Direct) {
-                write_u64(pool, chunk.offset + 32u, chunk.direct_index_offset);
-                write_u64(pool, chunk.offset + 40u, chunk.direct_value_offset);
-                write_typed(pool, chunk.offset + 48u, chunk.multiplier, semiring.left);
-            } else {
-                for (uint j = 0u; j < num; ++j) {
-                    write_typed(pool, chunk.offset + kMemberOffset + j * semiring.value_bytes,
-                                chunk.values[j], semiring.value);
-                    write_u32(pool,
-                              chunk.offset + kMemberOffset + num * semiring.value_bytes + j * kIndexBytes,
-                              chunk.indices[j]);
+        std::vector<std::uint64_t> head_values(row_slots, 0ul);
+        for (std::size_t r = 0u; r < rows.size(); ++r) {
+            const SourceRow&                row    = rows[r];
+            const std::vector<SourceChunk>& chunks = row_chunks[r];
+            for (std::size_t i = 0u; i < chunks.size(); ++i) {
+                const SourceChunk& chunk = chunks[i];
+                const uint         num   = static_cast<uint>(chunk.indices.size());
+                write_u32(pool, chunk.offset, row.id);
+                write_u32(pool, chunk.offset + 4u, num);
+                write_u32(pool,
+                          chunk.offset + 8u,
+                          chunk.kind == ChunkKind::Direct ? 0xFFFFFFFFu
+                                                          : (chunk.front ? 0u : num - chunk.first_count));
+                write_u32(pool,
+                          chunk.offset + 12u,
+                          chunk.kind == ChunkKind::Direct ? num : (chunk.front ? chunk.first_count : 0u));
+                write_u32(pool, chunk.offset + 16u, chunk.sort_key);
+                if (chunk.kind == ChunkKind::Direct) {
+                    write_u64(pool, chunk.offset + 32u, chunk.direct_index_offset);
+                    write_u64(pool, chunk.offset + 40u, chunk.direct_value_offset);
+                    write_typed(pool, chunk.offset + 48u, chunk.multiplier, semiring.left);
+                } else {
+                    for (uint j = 0u; j < num; ++j) {
+                        write_typed(pool, chunk.offset + kMemberOffset + j * semiring.value_bytes,
+                                    chunk.values[j], semiring.value);
+                        write_u32(pool,
+                                  chunk.offset + kMemberOffset + num * semiring.value_bytes + j * kIndexBytes,
+                                  chunk.indices[j]);
+                    }
+                }
+                if (i + 1u < chunks.size()) {
+                    const SourceChunk&  next    = chunks[i + 1u];
+                    const std::uint64_t encoded = static_cast<std::uint64_t>(next.offset) | (next.front ? 2ul : 0ul);
+                    write_u64(pool, chunk.offset - (chunk.front ? kPrefixBytes : 8u), encoded);
                 }
             }
-            if (i + 1u < chunks.size()) {
-                const SourceChunk&  next    = chunks[i + 1u];
-                const std::uint64_t encoded = static_cast<std::uint64_t>(next.offset) | (next.front ? 2ul : 0ul);
-                write_u64(pool, chunk.offset - (chunk.front ? kPrefixBytes : 8u), encoded);
-            }
+            head_values[row.id] = chunks.empty()
+                                          ? 0ul
+                                          : static_cast<std::uint64_t>(chunks.front().offset) |
+                                                    (chunks.front().front ? 2ul : 0ul);
         }
 
-        const std::uint64_t        head         = chunks.empty()
-                                                          ? 0ul
-                                                          : static_cast<std::uint64_t>(chunks.front().offset) |
-                                                     (chunks.front().front ? 2ul : 0ul);
-        const uint                 status_slots = 1u;
-        const uint                 path_stride  = kMaxChunks + 4u;
-        const uint                 row_slots    = row.id + 1u;
-        std::vector<uint>          block_offsets{0u, 1u};
-        std::vector<uint>          shared_rows{row.id};
-        std::vector<std::uint64_t> head_values(row_slots, 0ul);
-        head_values[row.id] = head;
-        std::vector<uint> completion(status_slots, 0u);
-        std::vector<uint> handled(status_slots, 0u);
-        std::vector<uint> sample_offsets(kThreads, 0u);
-        std::vector<uint> restart_path(path_stride, 0u);
-        std::vector<uint> row_counts(row_slots, 0u);
+        const uint        block_count   = static_cast<uint>(rows.size());
+        const uint        status_slots  = block_count + overrides.restart_offset;
+        const uint        path_stride   = kMaxChunks + 4u;
+        const uint        sample_count  = block_count * kThreads;
+        const uint        restart_count = block_count * path_stride;
+        std::vector<uint> block_offsets(block_count + 1u);
+        std::iota(block_offsets.begin(), block_offsets.end(), 0u);
+        std::vector<uint> shared_rows;
+        for (const SourceRow& row : rows) {
+            shared_rows.push_back(row.id);
+        }
+        std::vector<uint> completion     = seed_values(overrides.restarts, status_slots, overrides.restart);
+        std::vector<uint> handled        = seed_values(overrides.handled_flags, status_slots, overrides.handled);
+        std::vector<uint> row_counts     = seed_values(overrides.row_counts, row_slots, overrides.row_count);
+        std::vector<uint> sample_offsets = seed_values(overrides.sample_offsets, sample_count, 0u);
+        std::vector<uint> restart_path   = seed_values(overrides.restart_path, restart_count, 0u);
 
         spla::cl_mxm::MergeGeneralizedBuffers buffers;
         buffers.block_offsets                            = make_initial_buffer<uint>(queue, block_offsets);
@@ -474,7 +530,10 @@ namespace {
                                                                       CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
                                                                       pool.size(),
                                                                       pool.data());
-        buffers.chunk_alloc                              = make_initial_buffer<uint>(queue, std::vector<uint>{source_end});
+        const uint initial_chunk_alloc                   = overrides.exhaust_pool
+                                                                   ? pool_bytes
+                                                                   : (overrides.has_chunk_alloc ? overrides.chunk_alloc : source_end);
+        buffers.chunk_alloc                              = make_initial_buffer<uint>(queue, std::vector<uint>{initial_chunk_alloc});
         buffers.chunk_pre_alloc                          = make_buffer<uint>(queue, 1u);
         buffers.direct_indices_base                      = make_initial_buffer<uint>(queue, direct_indices);
         buffers.direct_values_base                       = cl::Buffer(context,
@@ -482,38 +541,51 @@ namespace {
                                                                       direct_values.size(),
                                                                       direct_values.data());
         buffers.chunks_pointers                          = make_buffer<std::uint64_t>(queue, output_chunks);
-        buffers.chunk_pointer_alloc                      = make_initial_buffer<uint>(queue, std::vector<uint>{0u});
-        buffers.run_flag                                 = make_initial_buffer<uint>(queue, std::vector<uint>{0u});
+        buffers.chunk_pointer_alloc                      = make_initial_buffer<uint>(queue, std::vector<uint>{overrides.pointer_alloc});
+        buffers.run_flag                                 = make_initial_buffer<uint>(queue, std::vector<uint>{overrides.run_flag});
         buffers.restart_completion                       = make_initial_buffer<uint>(queue, completion);
         buffers.shared_rows_handled                      = make_initial_buffer<uint>(queue, handled);
         buffers.restart_sample_offsets                   = make_initial_buffer<uint>(queue, sample_offsets);
         buffers.restart_chunk_elements_consumed_and_path = make_initial_buffer<uint>(queue, restart_path);
-        buffers.chunk_pointer_pos                        = make_initial_buffer<uint>(queue, std::vector<uint>{0u});
-        buffers.block_count                              = 1u;
+        buffers.chunk_pointer_pos                        = make_initial_buffer<uint>(queue, std::vector<uint>{overrides.pointer_pos});
+        buffers.block_count                              = block_count;
         buffers.row_slots                                = row_slots;
         buffers.chunk_size                               = pool_bytes;
         buffers.chunk_pointer_capacity                   = output_chunks;
-        buffers.restart_offset                           = 0u;
+        buffers.restart_offset                           = overrides.restart_offset;
         buffers.direct_indices_count                     = static_cast<uint>(direct_indices.size());
         buffers.direct_values_count                      = static_cast<uint>(direct_values.size() / semiring.right_bytes);
-        buffers.restart_sample_offsets_count             = kThreads;
-        buffers.restart_path_count                       = path_stride;
+        buffers.restart_sample_offsets_count             = sample_count;
+        buffers.restart_path_count                       = restart_count;
 
         RunResult result;
-        result.status         = spla::cl_mxm::merge_generalized(queue, make_config(semiring), buffers);
-        result.flag           = read_buffer<uint>(queue, buffers.run_flag, 1u)[0];
-        result.chunk_alloc    = read_buffer<uint>(queue, buffers.chunk_alloc, 1u)[0];
-        result.pointer_alloc  = read_buffer<uint>(queue, buffers.chunk_pointer_alloc, 1u)[0];
-        result.handled        = read_buffer<uint>(queue, buffers.shared_rows_handled, status_slots)[0];
-        result.row_count      = read_buffer<uint>(queue, buffers.output_row_count, row_slots)[row.id];
-        result.pointers       = read_buffer<std::uint64_t>(queue, buffers.chunks_pointers, output_chunks);
-        result.pool           = read_buffer<unsigned char>(queue, buffers.chunks, pool_bytes);
-        result.chunks         = chunks;
-        result.sample_offsets = read_buffer<uint>(queue, buffers.restart_sample_offsets, kThreads);
-        result.restart_path   = read_buffer<uint>(queue, buffers.restart_chunk_elements_consumed_and_path,
-                                                  path_stride);
+        result.status           = spla::cl_mxm::merge_generalized(queue, make_config(semiring), buffers);
+        result.flag             = read_buffer<uint>(queue, buffers.run_flag, 1u)[0];
+        result.chunk_alloc      = read_buffer<uint>(queue, buffers.chunk_alloc, 1u)[0];
+        result.pointer_alloc    = read_buffer<uint>(queue, buffers.chunk_pointer_alloc, 1u)[0];
+        result.pointer_pos      = read_buffer<uint>(queue, buffers.chunk_pointer_pos, 1u)[0];
+        result.handled_flags    = read_buffer<uint>(queue, buffers.shared_rows_handled, status_slots);
+        result.completion_flags = read_buffer<uint>(queue, buffers.restart_completion, status_slots);
+        result.row_counts       = read_buffer<uint>(queue, buffers.output_row_count, row_slots);
+        result.pointers         = read_buffer<std::uint64_t>(queue, buffers.chunks_pointers, output_chunks);
+        result.pool             = read_buffer<unsigned char>(queue, buffers.chunks, pool_bytes);
+        result.row_chunks       = row_chunks;
+        result.chunks           = row_chunks.front();
+        result.sample_offsets   = read_buffer<uint>(queue, buffers.restart_sample_offsets, sample_count);
+        result.restart_path     = read_buffer<uint>(queue, buffers.restart_chunk_elements_consumed_and_path,
+                                                    restart_count);
+        result.handled          = result.handled_flags[0];
+        result.row_count        = result.row_counts[rows.front().id];
         return result;
     }
+
+    RunResult run_kernel(const SourceRow&    row,
+                         uint                case_id,
+                         const SemiringSpec& semiring  = make_semiring(SemiringKind::IntIntInt),
+                         const RunOverrides& overrides = RunOverrides{}) {
+        return run_rows(std::vector<SourceRow>{row}, case_id, semiring, overrides);
+    }
+
 
     std::vector<std::pair<uint, double>> actual_entries(const RunResult&    result,
                                                         const SemiringSpec& semiring) {
@@ -594,6 +666,66 @@ namespace {
         chunk.indices    = indices;
         chunk.values     = values;
         return chunk;
+    }
+
+    uint source_count(const SourceChunk& chunk) {
+        if (chunk.kind == ChunkKind::Direct) {
+            return static_cast<uint>(chunk.indices.size());
+        }
+        if (chunk.front) {
+            return chunk.first_count;
+        }
+        return static_cast<uint>(chunk.indices.size()) - chunk.first_count;
+    }
+
+    RunOverrides exhausted_state(const SourceRow& row, uint restart = kRestartFirst, uint row_count = 0u) {
+        std::vector<SourceChunk> chunks = row.chunks;
+        std::stable_sort(chunks.begin(), chunks.end(), [](const SourceChunk& a, const SourceChunk& b) {
+            return a.sort_key < b.sort_key;
+        });
+
+        RunOverrides overrides;
+        overrides.restart   = restart;
+        overrides.row_count = row_count;
+        uint total          = 0u;
+        uint minimum        = ~0u;
+        uint maximum        = 0u;
+        for (uint rank = 0u; rank < static_cast<uint>(chunks.size()); ++rank) {
+            const uint count = source_count(chunks[rank]);
+            overrides.restart_path.push_back(count);
+            total += count;
+            for (const uint index : chunks[rank].indices) {
+                minimum = std::min(minimum, index);
+                maximum = std::max(maximum, index);
+            }
+        }
+        overrides.restart_path.resize(kMaxChunks + 4u, 0u);
+        overrides.sample_offsets.assign(kThreads, total);
+        overrides.restart_path[kMaxChunks]      = kThreads;
+        overrides.restart_path[kMaxChunks + 1u] = minimum == ~0u ? 0u : minimum;
+        overrides.restart_path[kMaxChunks + 2u] = maximum;
+        overrides.restart_path[kMaxChunks + 3u] = total;
+        return overrides;
+    }
+
+    struct OutputChunkInfo {
+        uint offset;
+        uint count;
+        uint start;
+    };
+
+    std::vector<OutputChunkInfo> output_chunk_info(const RunResult& result) {
+        std::vector<OutputChunkInfo> chunks;
+        for (uint p = 0u; p < result.pointer_alloc && p < result.pointers.size(); ++p) {
+            const uint offset = static_cast<uint>(result.pointers[p]);
+            if (offset + kHeaderBytes > result.pool.size()) {
+                continue;
+            }
+            chunks.push_back(OutputChunkInfo{offset,
+                                             read_u32(result.pool, offset + 4u),
+                                             read_u32(result.pool, offset + 12u) & kOffsetMask});
+        }
+        return chunks;
     }
 
     TEST(OpenClMxmMergeGeneralizedKernel, SingleChunkWithDuplicateColumns) {
@@ -756,6 +888,205 @@ namespace {
             row.chunks.push_back(ordinary(true, 9u, 2u, {2u, 8u}, {4.0, 5.0}));
             expect_output(row, run_kernel(row, 10u + i, semiring), 10u + i, semiring);
         }
+    }
+
+    TEST(OpenClMxmMergeGeneralizedKernel, ReportsPoolFailureAndPreservesRestartState) {
+        ASSERT_TRUE(ensure_opencl());
+        SourceRow row;
+        row.id = 20u;
+        row.chunks.push_back(ordinary(true, 0u, 3u, {1u, 2u, 3u}, {1.0, 2.0, 3.0}));
+        RunOverrides overrides;
+        overrides.exhaust_pool = true;
+        overrides.restart      = kRestartFirst;
+        const RunResult result = run_kernel(row, 20u, make_semiring(SemiringKind::IntIntInt), overrides);
+        EXPECT_EQ(result.status, spla::Status::Ok);
+        EXPECT_EQ(result.flag, kFailPool);
+        EXPECT_EQ(result.handled, 0u);
+        EXPECT_EQ(result.row_count, 0u);
+        EXPECT_EQ(result.pointer_alloc, 0u);
+        EXPECT_EQ(result.completion_flags[0], kRestartFirst);
+    }
+
+    TEST(OpenClMxmMergeGeneralizedKernel, ReportsPointerFailureAndSetsPointerPosition) {
+        ASSERT_TRUE(ensure_opencl());
+        SourceRow row;
+        row.id = 21u;
+        row.chunks.push_back(ordinary(true, 0u, 3u, {1u, 2u, 3u}, {1.0, 2.0, 3.0}));
+        RunOverrides overrides;
+        overrides.pointer_alloc    = 1u;
+        overrides.has_pointer_cap  = true;
+        overrides.pointer_capacity = 1u;
+        const RunResult result     = run_kernel(row, 21u, make_semiring(SemiringKind::IntIntInt), overrides);
+        EXPECT_EQ(result.status, spla::Status::Ok);
+        EXPECT_EQ(result.flag, kFailPointers);
+        EXPECT_EQ(result.pointer_alloc, 2u);
+        EXPECT_EQ(result.pointer_pos, 1u);
+        EXPECT_EQ(result.handled, 0u);
+        EXPECT_EQ(result.row_count, 0u);
+        EXPECT_EQ(result.completion_flags[0], kRestartFirst);
+    }
+
+    TEST(OpenClMxmMergeGeneralizedKernel, PointerFailureKeepsAdvancedPointerPosition) {
+        ASSERT_TRUE(ensure_opencl());
+        SourceRow row;
+        row.id = 22u;
+        row.chunks.push_back(ordinary(true, 0u, 2u, {1u, 2u}, {1.0, 2.0}));
+        RunOverrides overrides;
+        overrides.pointer_alloc    = 2u;
+        overrides.has_pointer_cap  = true;
+        overrides.pointer_capacity = 1u;
+        overrides.pointer_pos      = 7u;
+        const RunResult result     = run_kernel(row, 22u, make_semiring(SemiringKind::IntIntInt), overrides);
+        EXPECT_EQ(result.status, spla::Status::Ok);
+        EXPECT_EQ(result.flag, kFailPointers);
+        EXPECT_EQ(result.pointer_alloc, 3u);
+        EXPECT_EQ(result.pointer_pos, 7u);
+        EXPECT_EQ(result.handled, 0u);
+    }
+
+    TEST(OpenClMxmMergeGeneralizedKernel, CombinedFailureBitsArePreserved) {
+        ASSERT_TRUE(ensure_opencl());
+        SourceRow row;
+        row.id = 23u;
+        row.chunks.push_back(ordinary(true, 0u, 2u, {1u, 2u}, {1.0, 2.0}));
+        RunOverrides overrides;
+        overrides.run_flag     = kFailPool | kFailPointers;
+        overrides.restart      = kRestartUnknown;
+        const RunResult result = run_kernel(row, 23u, make_semiring(SemiringKind::IntIntInt), overrides);
+        EXPECT_EQ(result.status, spla::Status::Ok);
+        EXPECT_EQ(result.flag, kFailPool | kFailPointers);
+        EXPECT_EQ(result.handled, 0u);
+        EXPECT_EQ(result.row_count, 0u);
+        EXPECT_EQ(result.pointer_alloc, 0u);
+        EXPECT_EQ(result.completion_flags[0], kRestartUnknown);
+    }
+
+    TEST(OpenClMxmMergeGeneralizedKernel, RestartMetadataRoundTripsForAllStates) {
+        ASSERT_TRUE(ensure_opencl());
+        const uint states[] = {kRestartOff, kRestartWrongCase, kRestartFirst, kRestartFinish, kRestartUnknown};
+        for (uint i = 0u; i < 5u; ++i) {
+            SourceRow row;
+            row.id = 24u + i;
+            row.chunks.push_back(ordinary(true, 0u, 2u, {10u, 20u}, {1.0, 2.0}));
+            RunOverrides overrides;
+            overrides.restart      = states[i];
+            const RunResult result = run_kernel(row, 24u + i, make_semiring(SemiringKind::IntIntInt), overrides);
+            EXPECT_EQ(result.status, spla::Status::Ok) << "restart " << states[i];
+            EXPECT_EQ(result.flag, 0u) << "restart " << states[i];
+            EXPECT_EQ(result.handled, 1u) << "restart " << states[i];
+            EXPECT_EQ(result.completion_flags[0], states[i]) << "restart " << states[i];
+        }
+    }
+
+    TEST(OpenClMxmMergeGeneralizedKernel, ResumeFirstIterationDoesNotReconsumeInputs) {
+        ASSERT_TRUE(ensure_opencl());
+        SourceRow row;
+        row.id = 30u;
+        row.chunks.push_back(ordinary(true, 0u, 3u, {3u, 4u, 5u}, {1.0, 2.0, 3.0}));
+        const RunOverrides overrides = exhausted_state(row, kRestartFirst, 0u);
+        const RunResult    result    = run_kernel(row, 30u, make_semiring(SemiringKind::IntIntInt), overrides);
+        EXPECT_EQ(result.status, spla::Status::Ok);
+        EXPECT_EQ(result.flag, 0u);
+        EXPECT_EQ(result.handled, 1u);
+        EXPECT_EQ(result.row_count, 0u);
+        EXPECT_EQ(result.pointer_alloc, 1u);
+        EXPECT_EQ(result.completion_flags[0], kRestartFirst);
+        EXPECT_TRUE(actual_entries(result, make_semiring(SemiringKind::IntIntInt)).empty());
+    }
+
+    TEST(OpenClMxmMergeGeneralizedKernel, RestartOffsetSkipsHandledBlocks) {
+        ASSERT_TRUE(ensure_opencl());
+        SourceRow skipped;
+        skipped.id = 1u;
+        skipped.chunks.push_back(ordinary(true, 0u, 2u, {1u, 2u}, {1.0, 2.0}));
+        SourceRow active;
+        active.id = 2u;
+        active.chunks.push_back(ordinary(true, 0u, 3u, {3u, 4u, 5u}, {3.0, 4.0, 5.0}));
+        RunOverrides overrides;
+        overrides.restart_offset = 1u;
+        overrides.handled_flags  = {0u, 1u, 0u};
+        const RunResult result   = run_rows({skipped, active}, 31u, make_semiring(SemiringKind::IntIntInt), overrides);
+        EXPECT_EQ(result.status, spla::Status::Ok);
+        EXPECT_EQ(result.flag, 0u);
+        EXPECT_EQ(result.handled_flags[1], 1u);
+        EXPECT_EQ(result.handled_flags[2], 1u);
+        EXPECT_EQ(result.row_counts[1], 0u);
+        EXPECT_EQ(result.row_counts[2], 3u);
+    }
+
+    TEST(OpenClMxmMergeGeneralizedKernel, MultiPassChunksCarryCumulativeStarts) {
+        ASSERT_TRUE(ensure_opencl());
+        SourceRow row;
+        row.id = 11u;
+        std::vector<uint>   indices(80u);
+        std::vector<double> values(80u);
+        for (uint i = 0u; i < 80u; ++i) {
+            indices[i] = 1000u + i;
+            values[i]  = static_cast<double>(i + 1u);
+        }
+        row.chunks.push_back(ordinary(true, 1u, static_cast<uint>(indices.size()), indices, values));
+        const RunResult result = run_kernel(row, 32u);
+        expect_output(row, result, 32u);
+
+        const auto chunks = output_chunk_info(result);
+        ASSERT_GT(chunks.size(), 1u);
+        uint cumulative = 0u;
+        for (const OutputChunkInfo& chunk : chunks) {
+            EXPECT_EQ(chunk.start, cumulative);
+            cumulative += chunk.count;
+        }
+        EXPECT_EQ(cumulative, expected_entries(row, make_semiring(SemiringKind::IntIntInt)).size());
+    }
+
+    TEST(OpenClMxmMergeGeneralizedKernel, ResamplingHeavyUnevenRowCompletes) {
+        ASSERT_TRUE(ensure_opencl());
+        SourceRow row;
+        row.id = 12u;
+        row.chunks.push_back(ordinary(true, 0u, 1u, {1u}, {1.0}));
+        row.chunks.push_back(ordinary(true, 1u, 1u, {10000u}, {2.0}));
+        row.chunks.push_back(ordinary(false, 2u, 0u, {5000u, 5001u, 5002u}, {3.0, 4.0, 5.0}));
+        row.chunks.push_back(ordinary(true, 3u, 1u, {20000u}, {6.0}));
+        expect_output(row, run_kernel(row, 33u), 33u);
+    }
+
+    TEST(OpenClMxmMergeGeneralizedKernel, EmitsAdditiveIdentityResults) {
+        ASSERT_TRUE(ensure_opencl());
+        SourceRow row;
+        row.id = 13u;
+        row.chunks.push_back(ordinary(true, 0u, 4u, {3u, 3u, 3u, 4u}, {1.0, -1.0, 0.0, 0.0}));
+        const RunResult result = run_kernel(row, 34u);
+        expect_output(row, result, 34u);
+        const auto actual = actual_entries(result, make_semiring(SemiringKind::IntIntInt));
+        ASSERT_EQ(actual.size(), 2u);
+        for (const auto& entry : actual) {
+            EXPECT_DOUBLE_EQ(entry.second, 0.0);
+        }
+    }
+
+    TEST(OpenClMxmMergeGeneralizedKernel, NonCommutativeAddUsesStripedOrder) {
+        ASSERT_TRUE(ensure_opencl());
+        const SemiringSpec semiring = make_semiring(SemiringKind::ScaleAddInt);
+        SourceRow          row;
+        row.id = 14u;
+        row.chunks.push_back(ordinary(true, 0u, 3u, {5u, 5u, 5u}, {1.0, 2.0, 4.0}));
+        const RunResult result = run_kernel(row, 35u, semiring);
+        expect_output(row, result, 35u, semiring);
+        const auto actual = actual_entries(result, semiring);
+        ASSERT_EQ(actual.size(), 1u);
+        EXPECT_DOUBLE_EQ(actual[0].second, 43.0);
+    }
+
+    TEST(OpenClMxmMergeGeneralizedKernel, DirectChunkAppliesMultiplier) {
+        ASSERT_TRUE(ensure_opencl());
+        SourceRow row;
+        row.id = 15u;
+        row.chunks.push_back(direct(3.0, {2u, 6u}, {4.0, 5.0}));
+        const RunResult result = run_kernel(row, 36u);
+        expect_output(row, result, 36u);
+        const auto actual = actual_entries(result, make_semiring(SemiringKind::IntIntInt));
+        ASSERT_EQ(actual.size(), 2u);
+        EXPECT_DOUBLE_EQ(actual[0].second, 12.0);
+        EXPECT_DOUBLE_EQ(actual[1].second, 15.0);
     }
 
 }// namespace
