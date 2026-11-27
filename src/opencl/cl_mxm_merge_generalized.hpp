@@ -70,15 +70,6 @@ namespace spla {
             uint       restart_path_count           = 0u;
         };
 
-        static inline uint mgg_bit_width(uint value) {
-            uint bits = 0u;
-            while (value != 0u) {
-                ++bits;
-                value >>= 1u;
-            }
-            return bits;
-        }
-
         static inline uint mgg_elements_per_thread(const MergeGeneralizedConfig& config) {
             return 2u * config.input_elements_per_thread;
         }
