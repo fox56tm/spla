@@ -22,13 +22,13 @@ Task #275 ports GALATIC's `mergeSharedRowsSimple` SIMPLE merge path to spla as a
 - Allocate one output chunk per shared row with `spla_chunk_alloc(..., next_pointers = 0)`. Pool failure sets run flag `0x1`; pointer-array overflow sets `0x2` and writes `chunk_pointer_pos` only when the first failing position is not beyond capacity. Increment `shared_rows_handled` only after successful completion.
 - Do not explicitly filter additive-identity results in this kernel; GALATIC's `MergeSimple` writes every `isResult()` entry. Document this decision in the design notes.
 
-### S2: generic private host wrapper
+### S2: generic private host wrapper [done ffc8a0b0]
 
 **Code:** add `src/opencl/cl_mxm_merge_simple.hpp` and register it in the OpenCL source list in `CMakeLists.txt`. Define `MergeSimpleConfig`, `MergeSimpleLimits`, `current_merge_simple_limits()`, `MergeSimpleBuffers`, `merge_simple_local_memory_bytes()`, config/validation helpers, `setup_merge_simple_builder()` and `merge_simple()`. Inject `MS_VALUE_TYPE` via `add_type`, the semiring add via `add_op("MS_ADD", ...)`, and all numeric macro parameters via `add_define`. Derive `MS_COL_BITS`, `MS_SORT_BITS`, `WD_SCAN_SUM_SIZE` and `WD_SCAN_MAX_SIZE` from `threads`, `key_bits` and `elements_per_thread`.
 
 **Tests:** extend `tests/test_opencl_mxm_merge_simple.cpp` to call the wrapper instead of building the program manually. Keep the S1 semantic cases. Add validation cases for null type/op, result type mismatch, non-power-of-two threads, invalid key width, undersized buffers, and local-memory limits using synthetic limits where no accelerator is needed. Add a `PLUS_INT`, a custom `INT` min and a `PLUS_FLOAT` semiring case to prove genericity.
 
-**Docs:** update `tasks/detailed_plan.md` with the S2 commit hash and record the generic wrapper contract in the design notes, then mirror the detailed plan to issue #275. No public API docs; the wrapper is private and its config struct is the source of truth.
+**Docs:** S2 is implemented in commit `ffc8a0b0`. The generic wrapper contract and implementation findings are recorded in the design notes, and the detailed plan is mirrored to issue #275. No public API docs; the wrapper is private and its config struct is the source of truth.
 
 **Spec:**
 - `MergeSimpleConfig` carries `threads`, `input_elements_per_thread`, `key_bits`, `value_type`, `add_op` and `additive_identity`; `elements_per_thread` is derived as `2 * input_elements_per_thread`.
