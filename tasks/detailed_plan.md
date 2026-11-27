@@ -32,7 +32,7 @@ Task #275 ports GALATIC's `mergeSharedRowsSimple` SIMPLE merge path to spla as a
 
 **Spec:**
 - `MergeSimpleConfig` carries `threads`, `input_elements_per_thread`, `key_bits`, `value_type`, `add_op` and `additive_identity`; `elements_per_thread` is derived as `2 * input_elements_per_thread`.
-- `MS_COL_BITS` is `32 - bit_width(threads - 1)` for 32-bit keys and `32` for 64-bit keys; `MS_SORT_BITS` is `32` for 32-bit keys and `32 + (32 - bit_width(threads - 1)) + 1` for 64-bit keys, matching GALATIC.
+- `MS_COL_BITS` is `32 - bit_width(threads - 1)` for 32-bit keys and `32` for 64-bit keys; `MS_SORT_BITS` is `32` for 32-bit keys and `32 + bit_width(threads - 1) + 1` for 64-bit keys, matching GALATIC.
 - Require power-of-two threads of at least 2, `threads <= max_wgs`, `elements_per_thread <= 8`, `tile <= 0x7fff`, `col_bits < key_bits`, `sort_bits <= key_bits`, `add_op->get_type_res()->get_cpp() == value_type->get_cpp()`, non-empty additive identity, and local memory within `max_local_mem`.
 - Use portable 32-bit chunk indices and avoid the `cl_khr_int64_base_atomics` gate.
 - Validate buffer presence and byte sizes before building the program; return `Status::InvalidArgument` for bad buffers and `Status::NoAcceleration` when no OpenCL accelerator exists.
