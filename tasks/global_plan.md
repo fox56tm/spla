@@ -15,7 +15,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T6 | #270 | OpenCL mxm: port tempMemSize | [done #270] |
 | T7 | #271 | OpenCL mxm: port assignCombineBlocks and MergeCaseOffsets | [done #271] |
 | T8 | #272 | OpenCL mxm: port addPotentiallySharedRow | [done #272] |
-| T9 | #273 | OpenCL mxm: port updateMinValue and updateMaxValue | |
+| T9 | #273 | OpenCL mxm: port updateMinValue and updateMaxValue | [done #273] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.

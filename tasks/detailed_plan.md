@@ -4,7 +4,7 @@ Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/273-up
 
 This increment ports the four device helpers from `GALATIC/include/device/HelperFunctions.cuh:739-786` into a new reusable `spla::cl_mxm` OpenCL helper module. It preserves the local per-item min/max seeding from `*sv`, the warp-wide min/max reduction whose result is valid in lane 0, the single lane-0 `atomicMin`/`atomicMax` update, the unrolled bounded `num` array overloads, and GALATIC's `INDEX_TYPE = uint32_t` use. No public C/C++ or Python API is changed.
 
-### S1: Typed warp min/max update helpers [pending]
+### S1: Typed warp min/max update helpers [done a20ff935]
 
 **Code:** add `src/opencl/kernels/mxm_helper_functions.cl` and regenerate `src/opencl/generated/auto_mxm_helper_functions.hpp` with `generate.py`; add `src/opencl/cl_mxm_helper_functions.hpp` with the builder setup/validation. Reuse `common_def.cl`, the `WARP_SIZE`, `LM_ADDR` and `LM_SIZE` conventions from `common_func.cl`, the generated-kernel workflow, `CLProgramBuilder`, `spla::Status`, and the OpenCL test pattern of `test_opencl_mxm_chunk`. Register a new test binary in `tests/CMakeLists.txt` with the same include directories as the other mxm OpenCL tests. Do not modify modules from tasks T1-T8.
 
