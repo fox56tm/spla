@@ -38,13 +38,13 @@ Task #275 ports GALATIC's `mergeSharedRowsSimple` SIMPLE merge path to spla as a
 - Validate buffer presence and byte sizes before building the program; return `Status::InvalidArgument` for bad buffers and `Status::NoAcceleration` when no OpenCL accelerator exists.
 - Give custom test ops unique names because `CLProgramBuilder` caches operations by name.
 
-### S3: failure, restart and completion coverage
+### S3: failure, restart and completion coverage [done 5c1a7844]
 
 **Code:** adjust only the kernel or wrapper if the added tests expose missing GALATIC-equivalent behavior. Keep all fixes inside the modules introduced by S1-S2.
 
 **Tests:** extend `tests/test_opencl_mxm_merge_simple.cpp` with forced chunk-pool failure, forced chunk-pointer failure, combined failure bits, `restart_offset` progress skipping, exact `chunk_pointer_pos` behavior, column keys near the short/long boundary, and a non-commutative custom add to verify scan order. Add a CPU reference comparison for every output chunk and assert that no additive-identity filtering happens in this path.
 
-**Docs:** mark S3 done with its commit hash, add implementation findings to `## Design Notes (discovered during implementation)`, mirror the detailed plan to issue #275, mark T11 `[done #275]` in `tasks/global_plan.md`, and mirror the global plan to hub #251. The last S3 commit carries `Closes #275` as a standalone line.
+**Docs:** S3 is implemented in commit `5c1a7844`, which carries `Closes #275` as a standalone line. Implementation findings are recorded in the design notes, the detailed plan is mirrored to issue #275, T11 is marked `[done #275]` in `tasks/global_plan.md`, and the global plan is mirrored to hub #251.
 
 **Spec:**
 - Pool failure must leave `shared_rows_handled` unchanged and set only run flag `0x1` in the isolated test; pointer failure must set `0x2`.
