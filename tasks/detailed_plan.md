@@ -44,7 +44,7 @@ Task #280 ports GALATIC's `mergeSharedRowsGeneralized` ITERATIVE merge path to s
 - Local-memory sizing mirrors the fused kernel's common struct and scratch union: scalars plus per-chunk pointer/kind/count/consumed/current-path/indexing arrays, `THREADS` sample offsets, the index-sort scratch, the work-distribution scratch from the existing module, SAC scratch and coalesced output staging. Use the same `LM_SIZE`/`LM_ADDR` decisions as the kernel.
 - Give custom test ops unique names because `CLProgramBuilder` caches operations by name. Launch `block_count * threads` work items with local size `threads`.
 
-### S3: failure, restart, multi-pass and completion coverage
+### S3: failure, restart, multi-pass and completion coverage [done 3b8c76f8]
 
 **Code:** adjust only the kernel or wrapper if the added tests expose missing GALATIC-equivalent behavior. Keep all fixes inside the modules introduced by S1-S2.
 
@@ -53,7 +53,7 @@ Task #280 ports GALATIC's `mergeSharedRowsGeneralized` ITERATIVE merge path to s
 **Docs:** S3 records implementation findings, marks T13 `[done #280]` in `tasks/global_plan.md`, mirrors the global plan to hub #251, mirrors the detailed plan to issue #280, and commits `Closes #280` as a standalone line in the final subtask commit. No public API docs are required.
 
 **Spec:**
-- Pool failure leaves `shared_rows_handled` unchanged, sets only run flag `0x1` and preserves the pre-path checkpoint. Pointer failure sets `0x2`; both persist the incoming restart state.
+- Pool failure leaves `shared_rows_handled` unchanged, sets only run flag `0x1` and preserves the pre-path checkpoint. Pointer failure sets `0x2`; both persist the normalized `FIRST_ITERATION` restart state written after sampling, matching GALATIC `acSpGEMM_MergeGeneralized.cuh:430`.
 - `chunk_pointer_pos` is written only when the first failing pointer position equals capacity; when it is already past capacity the caller value is preserved.
 - A nonzero `restart_offset` skips handled rows and indexes completion/handled arrays with `block + restart_offset`, while restart metadata remains indexed by `block`.
 - Sorted-rank processing and original-order checkpointing coexist exactly as in GALATIC; tests use a non-identity sort order to pin this behavior.
@@ -105,6 +105,15 @@ GALATIC stores native pointers in restart arrays and uses `Either<RIGHT*, OUT*>`
 - Config validation requires the full thread tile to cover `max_chunks`, matching the kernel's `LengthSamplesPerThread <= InputElementsPerThread` work-distribution assumption, but intentionally allows non-power-of-two `input_elements_per_thread` in `1..4` as GALATIC's templating does.
 - Buffer validation checks the explicit `restart_sample_offsets_count >= block_count * THREADS` and `restart_path_count >= block_count * (max_chunks + 4)` requirements in addition to byte sizes, so undersized restart arrays are rejected before launch.
 - Generic wrapper tests cover `INT/INT/INT`, `INT/INT/FLOAT`, `FLOAT/FLOAT/FLOAT`, `UINT/UINT/UINT` and a custom non-commutative `INT` add. Direct chunks use separate typed direct-index/direct-value buffers and a typed multiplier written in the chunk header.
+
+### S3 implementation findings
+
+- Failure checkpoints normalize `restart` to `FIRST_ITERATION` after sampling, so both pool and pointer failures persist that value rather than the incoming state; GALATIC does the same at `acSpGEMM_MergeGeneralized.cuh:430`.
+- A nonzero `run_flag` causes an early return before chunk walking, matching the sibling SPLA merge ports, so combined failure bits are verified as a preserved seeded state rather than produced by two simultaneous allocation failures in one launch.
+- `restart_offset` shifts only completion/handled indexing: a skipped block 0 is marked at `shared_rows_handled[restart_offset]`, while an active block 1 is marked at `shared_rows_handled[1 + restart_offset]`.
+- Multi-pass output chunks are ordered by allocation and their masked starting offsets must equal the cumulative number of entries emitted by earlier passes.
+- Additive-identity results are emitted and counted; the test row produces two zero-valued output entries after duplicate-column combination.
+- `FIRST_ITERATION` resume with fully consumed restart counts and a complete sample table emits only the empty completion chunk and never re-reads input values.
 
 ### Scope boundaries
 
