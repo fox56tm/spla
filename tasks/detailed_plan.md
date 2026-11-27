@@ -4,7 +4,7 @@ Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/280-me
 
 Task #280 ports GALATIC's `mergeSharedRowsGeneralized` ITERATIVE merge path to spla as a fused OpenCL kernel plus a private generic host wrapper and unit tests. The port reuses the existing chunk layout, work-distribution scans, radix sort, sort/combine, generated-kernel workflow and generic wrapper pattern from the MergeSimple and MergeMaxChunks tasks. No public C/C++ or Python API is changed. Host-side pool growth, pointer-array growth and the documented three-recovery limit remain outside this task; the kernel preserves GALATIC's failure-bit, restart-state and restart-progress contract so those paths can be wired later.
 
-### S1: fused MergeGeneralized OpenCL kernel and direct kernel tests
+### S1: fused MergeGeneralized OpenCL kernel and direct kernel tests [done 18254540]
 
 **Code:** add `src/opencl/kernels/mxm_merge_generalized.cl` and regenerate `src/opencl/generated/auto_mxm_merge_generalized.hpp` with `python ./generate.py`. Include `common_func.cl`, `block_radix_sort.cl`, `block_scan.cl`, `chunk.cl`, `work_distribution.cl` and `sort_and_combine_device.cl`; reuse their radix sort, scans, chunk layout/allocators, work distribution and SAC combine instead of duplicating them. Implement `spla_mxm_merge_generalized_kernel` with GALATIC's full parameter surface (including the unused `block_offsets` and `chunk_pre_alloc` arguments) plus explicit OpenCL direct-array base arguments for first-row DirectChunks. Register only the new test target in `tests/CMakeLists.txt`; no host wrapper yet.
 
