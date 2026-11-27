@@ -78,18 +78,20 @@ uint lower_bound_local(const uint          x,
     #define UPDATE_VALUE_COUNT 8u
 #endif
 
-static inline UPDATE_VALUE_TYPE spla_mxm_warp_reduce_min(const UPDATE_VALUE_TYPE       value,
+#define MXM_WARP_SIZE 32u
+
+static inline UPDATE_VALUE_TYPE spla_mxm_warp_reduce_min(const UPDATE_VALUE_TYPE             value,
                                                          volatile __local UPDATE_VALUE_TYPE* scratch) {
     const uint local_id = (uint) get_local_id(0);
-    const uint lane_id  = local_id % WARP_SIZE;
+    const uint lane_id  = local_id % MXM_WARP_SIZE;
     const uint base     = local_id - lane_id;
 
     scratch[LM_ADDR(local_id)] = value;
     barrier(CLK_LOCAL_MEM_FENCE);
 
     UPDATE_VALUE_TYPE reduced = value;
-    for (uint offset = 1u; offset < WARP_SIZE; offset <<= 1u) {
-        if (lane_id + offset < WARP_SIZE) {
+    for (uint offset = 1u; offset < MXM_WARP_SIZE; offset <<= 1u) {
+        if (lane_id + offset < MXM_WARP_SIZE) {
             reduced = min(reduced, scratch[LM_ADDR(local_id + offset)]);
         }
         barrier(CLK_LOCAL_MEM_FENCE);
@@ -100,18 +102,18 @@ static inline UPDATE_VALUE_TYPE spla_mxm_warp_reduce_min(const UPDATE_VALUE_TYPE
     return scratch[LM_ADDR(base)];
 }
 
-static inline UPDATE_VALUE_TYPE spla_mxm_warp_reduce_max(const UPDATE_VALUE_TYPE       value,
+static inline UPDATE_VALUE_TYPE spla_mxm_warp_reduce_max(const UPDATE_VALUE_TYPE             value,
                                                          volatile __local UPDATE_VALUE_TYPE* scratch) {
     const uint local_id = (uint) get_local_id(0);
-    const uint lane_id  = local_id % WARP_SIZE;
+    const uint lane_id  = local_id % MXM_WARP_SIZE;
     const uint base     = local_id - lane_id;
 
     scratch[LM_ADDR(local_id)] = value;
     barrier(CLK_LOCAL_MEM_FENCE);
 
     UPDATE_VALUE_TYPE reduced = value;
-    for (uint offset = 1u; offset < WARP_SIZE; offset <<= 1u) {
-        if (lane_id + offset < WARP_SIZE) {
+    for (uint offset = 1u; offset < MXM_WARP_SIZE; offset <<= 1u) {
+        if (lane_id + offset < MXM_WARP_SIZE) {
             reduced = max(reduced, scratch[LM_ADDR(local_id + offset)]);
         }
         barrier(CLK_LOCAL_MEM_FENCE);
@@ -122,32 +124,32 @@ static inline UPDATE_VALUE_TYPE spla_mxm_warp_reduce_max(const UPDATE_VALUE_TYPE
     return scratch[LM_ADDR(base)];
 }
 
-static inline void spla_mxm_update_min_value(__global UPDATE_VALUE_TYPE*             sv,
-                                             const UPDATE_VALUE_TYPE                value,
-                                             volatile __local UPDATE_VALUE_TYPE*    scratch) {
+static inline void spla_mxm_update_min_value(__global UPDATE_VALUE_TYPE*         sv,
+                                             const UPDATE_VALUE_TYPE             value,
+                                             volatile __local UPDATE_VALUE_TYPE* scratch) {
     const UPDATE_VALUE_TYPE reduced = spla_mxm_warp_reduce_min(value, scratch);
-    const uint              lane_id = (uint) get_local_id(0) % WARP_SIZE;
+    const uint              lane_id = (uint) get_local_id(0) % MXM_WARP_SIZE;
     if (lane_id == 0u) {
         atomic_min(sv, reduced);
     }
 }
 
-static inline void spla_mxm_update_max_value(__global UPDATE_VALUE_TYPE*             sv,
-                                             const UPDATE_VALUE_TYPE                value,
-                                             volatile __local UPDATE_VALUE_TYPE*    scratch) {
+static inline void spla_mxm_update_max_value(__global UPDATE_VALUE_TYPE*         sv,
+                                             const UPDATE_VALUE_TYPE             value,
+                                             volatile __local UPDATE_VALUE_TYPE* scratch) {
     const UPDATE_VALUE_TYPE reduced = spla_mxm_warp_reduce_max(value, scratch);
-    const uint              lane_id = (uint) get_local_id(0) % WARP_SIZE;
+    const uint              lane_id = (uint) get_local_id(0) % MXM_WARP_SIZE;
     if (lane_id == 0u) {
         atomic_max(sv, reduced);
     }
 }
 
 static inline UPDATE_VALUE_TYPE spla_mxm_local_min(const __private UPDATE_VALUE_TYPE* values,
-                                                   const uint                         num,
+                                                   const int                          num,
                                                    const UPDATE_VALUE_TYPE            initial) {
     UPDATE_VALUE_TYPE reduced = initial;
-    #pragma unroll
-    for (uint i = 0u; i < UPDATE_VALUE_COUNT; ++i) {
+#pragma unroll
+    for (int i = 0; i < (int) UPDATE_VALUE_COUNT; ++i) {
         if (i < num) {
             reduced = min(reduced, values[i]);
         }
@@ -156,11 +158,11 @@ static inline UPDATE_VALUE_TYPE spla_mxm_local_min(const __private UPDATE_VALUE_
 }
 
 static inline UPDATE_VALUE_TYPE spla_mxm_local_max(const __private UPDATE_VALUE_TYPE* values,
-                                                   const uint                         num,
+                                                   const int                          num,
                                                    const UPDATE_VALUE_TYPE            initial) {
     UPDATE_VALUE_TYPE reduced = initial;
-    #pragma unroll
-    for (uint i = 0u; i < UPDATE_VALUE_COUNT; ++i) {
+#pragma unroll
+    for (int i = 0; i < (int) UPDATE_VALUE_COUNT; ++i) {
         if (i < num) {
             reduced = max(reduced, values[i]);
         }
@@ -168,18 +170,18 @@ static inline UPDATE_VALUE_TYPE spla_mxm_local_max(const __private UPDATE_VALUE_
     return reduced;
 }
 
-static inline void spla_mxm_update_min_value_array(__global UPDATE_VALUE_TYPE*          sv,
-                                                   const __private UPDATE_VALUE_TYPE*   values,
-                                                   const uint                           num,
-                                                   volatile __local UPDATE_VALUE_TYPE*  scratch) {
+static inline void spla_mxm_update_min_value_array(__global UPDATE_VALUE_TYPE*         sv,
+                                                   const __private UPDATE_VALUE_TYPE*  values,
+                                                   const int                           num,
+                                                   volatile __local UPDATE_VALUE_TYPE* scratch) {
     const UPDATE_VALUE_TYPE local_value = spla_mxm_local_min(values, num, *sv);
     spla_mxm_update_min_value(sv, local_value, scratch);
 }
 
-static inline void spla_mxm_update_max_value_array(__global UPDATE_VALUE_TYPE*          sv,
-                                                   const __private UPDATE_VALUE_TYPE*   values,
-                                                   const uint                           num,
-                                                   volatile __local UPDATE_VALUE_TYPE*  scratch) {
+static inline void spla_mxm_update_max_value_array(__global UPDATE_VALUE_TYPE*         sv,
+                                                   const __private UPDATE_VALUE_TYPE*  values,
+                                                   const int                           num,
+                                                   volatile __local UPDATE_VALUE_TYPE* scratch) {
     const UPDATE_VALUE_TYPE local_value = spla_mxm_local_max(values, num, *sv);
     spla_mxm_update_max_value(sv, local_value, scratch);
 }
@@ -187,13 +189,13 @@ static inline void spla_mxm_update_max_value_array(__global UPDATE_VALUE_TYPE*  
 static inline void spla_mxm_update_min_value_array_full(__global UPDATE_VALUE_TYPE*         sv,
                                                         const __private UPDATE_VALUE_TYPE*  values,
                                                         volatile __local UPDATE_VALUE_TYPE* scratch) {
-    spla_mxm_update_min_value_array(sv, values, UPDATE_VALUE_COUNT, scratch);
+    spla_mxm_update_min_value_array(sv, values, (int) UPDATE_VALUE_COUNT, scratch);
 }
 
 static inline void spla_mxm_update_max_value_array_full(__global UPDATE_VALUE_TYPE*         sv,
                                                         const __private UPDATE_VALUE_TYPE*  values,
                                                         volatile __local UPDATE_VALUE_TYPE* scratch) {
-    spla_mxm_update_max_value_array(sv, values, UPDATE_VALUE_COUNT, scratch);
+    spla_mxm_update_max_value_array(sv, values, (int) UPDATE_VALUE_COUNT, scratch);
 }
 
 #endif

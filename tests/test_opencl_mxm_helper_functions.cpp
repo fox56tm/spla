@@ -46,26 +46,23 @@ namespace cl_mxm = spla::cl_mxm;
 namespace {
 
     constexpr uint kValueCount = 8u;
-
-    uint warp_size() {
-        return spla::get_acc_cl()->get_wave_size();
-    }
+    constexpr uint kWarpSize   = 32u;
 
     std::size_t local_1warp() {
-        return warp_size();
+        return kWarpSize;
     }
 
     std::size_t local_4warps() {
-        return static_cast<std::size_t>(warp_size()) * 4u;
+        return static_cast<std::size_t>(kWarpSize) * 4u;
     }
 
     const char kScalarKernelSource[] = R"(
 __kernel void spla_mxm_scalar_update_kernel(__global UPDATE_VALUE_TYPE* g_min,
                                             __global UPDATE_VALUE_TYPE* g_max) {
-    volatile __local UPDATE_VALUE_TYPE scratch[LM_SIZE(WARP_SIZE * 4u)];
+    volatile __local UPDATE_VALUE_TYPE scratch[LM_SIZE(MXM_WARP_SIZE * 4u)];
     const uint gid  = (uint) get_global_id(0);
     const uint lid  = (uint) get_local_id(0);
-    const uint lane = lid % WARP_SIZE;
+    const uint lane = lid % MXM_WARP_SIZE;
 
     UPDATE_VALUE_TYPE min_value = 1000u + ((gid * 37u) % 4096u);
     UPDATE_VALUE_TYPE max_value = min_value;
@@ -77,11 +74,39 @@ __kernel void spla_mxm_scalar_update_kernel(__global UPDATE_VALUE_TYPE* g_min,
     spla_mxm_update_min_value(g_min, min_value, scratch);
     spla_mxm_update_max_value(g_max, max_value, scratch);
 }
+
+__kernel void spla_mxm_scalar_lane_boundary_kernel(__global UPDATE_VALUE_TYPE* g_min,
+                                                   __global UPDATE_VALUE_TYPE* g_max) {
+    volatile __local UPDATE_VALUE_TYPE scratch[LM_SIZE(MXM_WARP_SIZE * 4u)];
+    const uint lid = (uint) get_local_id(0);
+
+    UPDATE_VALUE_TYPE min_value = 1000u + lid;
+    UPDATE_VALUE_TYPE max_value = min_value;
+    if (lid == 0u) {
+        min_value = 0xffffffffu;
+        max_value = 0u;
+    }
+    if (lid == 8u) {
+        min_value = 1u;
+        max_value = 0xffffffffu;
+    }
+    if (lid == 16u) {
+        min_value = 2u;
+        max_value = 0xfffffffeu;
+    }
+    if (lid == 24u) {
+        min_value = 3u;
+        max_value = 0xfffffffdu;
+    }
+
+    spla_mxm_update_min_value(g_min, min_value, scratch);
+    spla_mxm_update_max_value(g_max, max_value, scratch);
+}
 )";
 
     const char kArrayKernelSource[] = R"(
-__kernel void spla_mxm_array_min_kernel(__global UPDATE_VALUE_TYPE* g_min, const uint num) {
-    volatile __local UPDATE_VALUE_TYPE scratch[LM_SIZE(WARP_SIZE * 4u)];
+__kernel void spla_mxm_array_min_kernel(__global UPDATE_VALUE_TYPE* g_min, const int num) {
+    volatile __local UPDATE_VALUE_TYPE scratch[LM_SIZE(MXM_WARP_SIZE * 4u)];
     const uint gid = (uint) get_global_id(0);
     UPDATE_VALUE_TYPE values[UPDATE_VALUE_COUNT];
     for (uint i = 0u; i < UPDATE_VALUE_COUNT; ++i) {
@@ -91,8 +116,8 @@ __kernel void spla_mxm_array_min_kernel(__global UPDATE_VALUE_TYPE* g_min, const
     spla_mxm_update_min_value_array(g_min, values, num, scratch);
 }
 
-__kernel void spla_mxm_array_max_kernel(__global UPDATE_VALUE_TYPE* g_max, const uint num) {
-    volatile __local UPDATE_VALUE_TYPE scratch[LM_SIZE(WARP_SIZE * 4u)];
+__kernel void spla_mxm_array_max_kernel(__global UPDATE_VALUE_TYPE* g_max, const int num) {
+    volatile __local UPDATE_VALUE_TYPE scratch[LM_SIZE(MXM_WARP_SIZE * 4u)];
     const uint gid = (uint) get_global_id(0);
     UPDATE_VALUE_TYPE values[UPDATE_VALUE_COUNT];
     for (uint i = 0u; i < UPDATE_VALUE_COUNT; ++i) {
@@ -103,7 +128,7 @@ __kernel void spla_mxm_array_max_kernel(__global UPDATE_VALUE_TYPE* g_max, const
 }
 
 __kernel void spla_mxm_array_min_full_kernel(__global UPDATE_VALUE_TYPE* g_min) {
-    volatile __local UPDATE_VALUE_TYPE scratch[LM_SIZE(WARP_SIZE * 4u)];
+    volatile __local UPDATE_VALUE_TYPE scratch[LM_SIZE(MXM_WARP_SIZE * 4u)];
     const uint gid = (uint) get_global_id(0);
     UPDATE_VALUE_TYPE values[UPDATE_VALUE_COUNT];
     for (uint i = 0u; i < UPDATE_VALUE_COUNT; ++i) {
@@ -114,7 +139,7 @@ __kernel void spla_mxm_array_min_full_kernel(__global UPDATE_VALUE_TYPE* g_min) 
 }
 
 __kernel void spla_mxm_array_max_full_kernel(__global UPDATE_VALUE_TYPE* g_max) {
-    volatile __local UPDATE_VALUE_TYPE scratch[LM_SIZE(WARP_SIZE * 4u)];
+    volatile __local UPDATE_VALUE_TYPE scratch[LM_SIZE(MXM_WARP_SIZE * 4u)];
     const uint gid = (uint) get_global_id(0);
     UPDATE_VALUE_TYPE values[UPDATE_VALUE_COUNT];
     for (uint i = 0u; i < UPDATE_VALUE_COUNT; ++i) {
@@ -144,8 +169,7 @@ __kernel void spla_mxm_array_max_full_kernel(__global UPDATE_VALUE_TYPE* g_max) 
     cl::Kernel make_kernel(const cl_mxm::HelperFunctionsConfig& config, const char* source, const char* name) {
         const std::string program_source = std::string(source_mxm_helper_functions) + source;
         CLProgramBuilder  builder;
-        builder.add_define("WARP_SIZE", static_cast<int>(warp_size()))
-                .add_define("LM_NUM_MEM_BANKS", static_cast<int>(spla::get_acc_cl()->get_num_of_mem_banks()));
+        builder.add_define("LM_NUM_MEM_BANKS", static_cast<int>(spla::get_acc_cl()->get_num_of_mem_banks()));
         cl_mxm::setup_mxm_helper_functions_builder(builder, config)
                 .set_name(name)
                 .set_source(program_source.c_str())
@@ -179,11 +203,13 @@ __kernel void spla_mxm_array_max_full_kernel(__global UPDATE_VALUE_TYPE* g_max) 
         uint max;
     };
 
-    ScalarResult run_scalar_case(const std::size_t local_size, const std::size_t groups) {
+    ScalarResult run_scalar_case(const std::size_t local_size,
+                                 const std::size_t groups,
+                                 const char*       kernel_name = "spla_mxm_scalar_update_kernel") {
         auto& queue  = spla::get_acc_cl()->get_queue_default();
         auto  g_min  = make_buffer(queue, std::numeric_limits<uint>::max());
         auto  g_max  = make_buffer(queue, 0u);
-        auto  kernel = make_kernel(make_config(), kScalarKernelSource, "spla_mxm_scalar_update_kernel");
+        auto  kernel = make_kernel(make_config(), kScalarKernelSource, kernel_name);
         kernel.setArg(0, g_min);
         kernel.setArg(1, g_max);
         queue.enqueueNDRangeKernel(kernel,
@@ -196,7 +222,7 @@ __kernel void spla_mxm_array_max_full_kernel(__global UPDATE_VALUE_TYPE* g_max) 
 
     uint run_array_case(const char*       kernel_name,
                         const uint        initial,
-                        const uint        num,
+                        const int         num,
                         const bool        full,
                         const std::size_t local_size,
                         const std::size_t groups) {
@@ -218,7 +244,7 @@ __kernel void spla_mxm_array_max_full_kernel(__global UPDATE_VALUE_TYPE* g_max) 
         uint result = std::numeric_limits<uint>::max();
         for (std::size_t group = 0u; group < groups; ++group) {
             for (std::size_t lane = 1u; lane < local_size; ++lane) {
-                if (lane % warp_size() == 0u) {
+                if (lane % kWarpSize == 0u) {
                     continue;
                 }
                 result = std::min(result, scalar_min_value(static_cast<uint>(group * local_size + lane)));
@@ -231,7 +257,7 @@ __kernel void spla_mxm_array_max_full_kernel(__global UPDATE_VALUE_TYPE* g_max) 
         uint result = 0u;
         for (std::size_t group = 0u; group < groups; ++group) {
             for (std::size_t lane = 1u; lane < local_size; ++lane) {
-                if (lane % warp_size() == 0u) {
+                if (lane % kWarpSize == 0u) {
                     continue;
                 }
                 result = std::max(result, scalar_min_value(static_cast<uint>(group * local_size + lane)));
@@ -240,14 +266,15 @@ __kernel void spla_mxm_array_max_full_kernel(__global UPDATE_VALUE_TYPE* g_max) 
         return result;
     }
 
-    uint expected_array_min(const uint num, const std::size_t local_size, const std::size_t groups, const bool full) {
-        uint       result = std::numeric_limits<uint>::max();
-        const uint count  = full ? kValueCount : num;
+    uint expected_array_min(const int num, const std::size_t local_size, const std::size_t groups, const bool full) {
+        uint      result = std::numeric_limits<uint>::max();
+        const int count  = full ? static_cast<int>(kValueCount) : num;
         for (std::size_t group = 0u; group < groups; ++group) {
             for (std::size_t item = 0u; item < local_size; ++item) {
                 const uint gid = static_cast<uint>(group * local_size + item);
-                for (uint i = 0u; i < count; ++i) {
-                    const uint value = i == kValueCount - 1u ? 1u : array_value(gid, i);
+                for (int i = 0; i < count; ++i) {
+                    const uint index = static_cast<uint>(i);
+                    const uint value = index == kValueCount - 1u ? 1u : array_value(gid, index);
                     result           = std::min(result, value);
                 }
             }
@@ -255,15 +282,17 @@ __kernel void spla_mxm_array_max_full_kernel(__global UPDATE_VALUE_TYPE* g_max) 
         return result;
     }
 
-    uint expected_array_max(const uint num, const std::size_t local_size, const std::size_t groups, const bool full) {
-        uint       result = 0u;
-        const uint count  = full ? kValueCount : num;
+    uint expected_array_max(const int num, const std::size_t local_size, const std::size_t groups, const bool full) {
+        uint      result = 0u;
+        const int count  = full ? static_cast<int>(kValueCount) : num;
         for (std::size_t group = 0u; group < groups; ++group) {
             for (std::size_t item = 0u; item < local_size; ++item) {
                 const uint gid = static_cast<uint>(group * local_size + item);
-                for (uint i = 0u; i < count; ++i) {
-                    const uint value = i == kValueCount - 1u ? std::numeric_limits<uint>::max() : array_value(gid, i);
-                    result           = std::max(result, value);
+                for (int i = 0; i < count; ++i) {
+                    const uint index = static_cast<uint>(i);
+                    const uint value =
+                            index == kValueCount - 1u ? std::numeric_limits<uint>::max() : array_value(gid, index);
+                    result = std::max(result, value);
                 }
             }
         }
@@ -301,18 +330,16 @@ TEST(mxm_helper_functions, host_wrapper_builder) {
     }
 
     CLProgramBuilder builder;
-    builder.add_define("WARP_SIZE", static_cast<int>(warp_size()))
-            .add_define("LM_NUM_MEM_BANKS", static_cast<int>(spla::get_acc_cl()->get_num_of_mem_banks()));
+    builder.add_define("LM_NUM_MEM_BANKS", static_cast<int>(spla::get_acc_cl()->get_num_of_mem_banks()));
     cl_mxm::setup_mxm_helper_functions_builder(builder, make_config()).acquire();
     const auto& program = builder.get_program();
     ASSERT_TRUE(program);
-    ASSERT_EQ(program->get_defines_count(), 4u);
-    EXPECT_EQ(program->get_define(0).first, "WARP_SIZE");
-    EXPECT_EQ(program->get_define(1).first, "LM_NUM_MEM_BANKS");
-    EXPECT_EQ(program->get_define(2).first, "UPDATE_VALUE_TYPE");
-    EXPECT_EQ(program->get_define(2).second, "uint");
-    EXPECT_EQ(program->get_define(3).first, "UPDATE_VALUE_COUNT");
-    EXPECT_EQ(program->get_define(3).second, "8");
+    ASSERT_EQ(program->get_defines_count(), 3u);
+    EXPECT_EQ(program->get_define(0).first, "LM_NUM_MEM_BANKS");
+    EXPECT_EQ(program->get_define(1).first, "UPDATE_VALUE_TYPE");
+    EXPECT_EQ(program->get_define(1).second, "uint");
+    EXPECT_EQ(program->get_define(2).first, "UPDATE_VALUE_COUNT");
+    EXPECT_EQ(program->get_define(2).second, "8");
     EXPECT_NE(program->get_source().find(source_mxm_helper_functions), std::string::npos);
 }
 
@@ -334,6 +361,16 @@ TEST(mxm_helper_functions, scalar_update_multiple_warps_and_groups) {
     const auto result = run_scalar_case(local_4warps(), 2u);
     EXPECT_EQ(result.min, expected_scalar_min(local_4warps(), 2u));
     EXPECT_EQ(result.max, expected_scalar_max(local_4warps(), 2u));
+}
+
+TEST(mxm_helper_functions, scalar_update_uses_fixed_32_lane_boundaries) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const auto result = run_scalar_case(local_1warp(), 1u, "spla_mxm_scalar_lane_boundary_kernel");
+    EXPECT_EQ(result.min, 1u);
+    EXPECT_EQ(result.max, 0xffffffffu);
 }
 
 TEST(mxm_helper_functions, array_update_all_items) {
@@ -363,7 +400,7 @@ TEST(mxm_helper_functions, array_update_partial_items_ignores_tail) {
         GTEST_SKIP() << "OpenCL accelerator is not available";
     }
 
-    const uint num = kValueCount - 1u;
+    const int  num = static_cast<int>(kValueCount) - 1;
     const auto min = run_array_case("spla_mxm_array_min_kernel",
                                     std::numeric_limits<uint>::max(),
                                     num,
@@ -381,12 +418,24 @@ TEST(mxm_helper_functions, array_update_partial_items_ignores_tail) {
     EXPECT_EQ(max, expected_array_max(num, local_1warp(), 1u, false));
 }
 
+TEST(mxm_helper_functions, array_update_negative_num_folds_nothing) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const auto min = run_array_case("spla_mxm_array_min_kernel", 42u, -1, false, local_1warp(), 1u);
+    const auto max = run_array_case("spla_mxm_array_max_kernel", 42u, -1, false, local_1warp(), 1u);
+
+    EXPECT_EQ(min, 42u);
+    EXPECT_EQ(max, 42u);
+}
+
 TEST(mxm_helper_functions, array_update_seeds_from_shared_value) {
     if (!ensure_opencl()) {
         GTEST_SKIP() << "OpenCL accelerator is not available";
     }
 
-    const uint num = kValueCount - 1u;
+    const int  num = static_cast<int>(kValueCount) - 1;
     const auto min = run_array_case("spla_mxm_array_min_kernel", 1u, num, false, local_1warp(), 1u);
     const auto max = run_array_case("spla_mxm_array_max_kernel",
                                     std::numeric_limits<uint>::max(),
