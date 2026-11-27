@@ -28,7 +28,7 @@ Task #280 ports GALATIC's `mergeSharedRowsGeneralized` ITERATIVE merge path to s
 - Allocate one output chunk per pass with `spla_chunk_alloc(..., next_pointers=0)`. On success, place a chunk with `CHUNK_STARTING_OFFSET_FLAG | sum_out`, last count 0 and sort key 0, write its byte offset into `chunks_pointers`, increment `output_row_count[row]`, and write combined entries through the coalesced output staging union. Pool failure sets run flag `0x1`, pointer-array overflow sets `0x2` and writes `chunk_pointer_pos` only when the failing position equals capacity. On failure, persist `restart_completion[block + restart_offset] = restart` and the restart chunk metadata, but do not checkpoint the current path; the failed path is recomputed.
 - Checkpoint after a successful write: store `elementsInChunkConsumed` in ORIGINAL chunk order (user-confirmed GALATIC fidelity), then `elementsHandled = sample_offsets[globalPath - 1]`, `globalPath` and `elementsHandled` into the helper slots. If `completed` and `currentMaxColumnIdRow == maxColumnIdRow`, break and mark the row handled; otherwise set the `~0` sentinel, `currentMin = currentMax + 1`, `currentMax = maxColumnIdRow`, request resampling, and set `restart = ITERATION_UNKNOWN` at the end of the iteration.
 
-### S2: generic private host wrapper
+### S2: generic private host wrapper [done dc431d0e]
 
 **Code:** add `src/opencl/cl_mxm_merge_generalized.hpp` and register it in the OpenCL source list in `CMakeLists.txt`. Define `MergeGeneralizedConfig`, `MergeGeneralizedLimits`, `current_merge_generalized_limits()`, `MergeGeneralizedBuffers`, `merge_generalized_local_memory_bytes()`, config/validation helpers, `setup_merge_generalized_builder()` and `merge_generalized()`. Inject `MGG_LEFT_TYPE`, `MGG_RIGHT_TYPE`, `MGG_VALUE_TYPE`, `MGG_ADD`, `MGG_MUL` and `MGG_ADDITIVE_IDENTITY` through `CLProgramBuilder`, and all numeric macro parameters through `add_define`. Pass the direct indices/values buffers as the two explicit kernel arguments. Derive `MGG_ELEMENTS_PER_THREAD`, `MGG_LENGTH_SAMPLES_PER_THREAD`, `WD_SCAN_SUM_SIZE` and `WD_SCAN_MAX_SIZE` with the existing `scan_sum_pow2`/`scan_max_pow2` helpers.
 
@@ -97,6 +97,14 @@ GALATIC stores native pointers in restart arrays and uses `Either<RIGHT*, OUT*>`
 - The allocated output chunk offset must be shared through `MxMMergeGeneralizedCommon::chunk_offset`; a private `chunk_offset` declared inside the lid-0 allocation block is not visible to the threads that write the combined entries.
 - The device `chunk_size` argument is the full pool byte capacity, not the initial allocation cursor. Passing the source-only cursor makes every output allocation fail with `CHUNK_FAIL_POOL`.
 - Row-indexed buffers must be sized by the row id: `output_row_list_heads` and `output_row_count` are addressed by the shared row id, while completion/handled arrays are addressed by block plus `restart_offset`.
+
+### S2 implementation findings
+
+- The wrapper injects numeric `MGG_ELEMENTS_PER_THREAD`, `MGG_LENGTH_SAMPLES_PER_THREAD`, `WD_SCAN_SUM_SIZE` and `WD_SCAN_MAX_SIZE` values through `CLProgramBuilder`; those derived macros are guarded in `mxm_merge_generalized.cl` so direct `CLProgramBuilder` users can still rely on the in-kernel defaults.
+- Local-memory validation mirrors the kernel's `MxMMergeGeneralizedCommon` plus `MggScratch` union: the common state includes five 32-bit per-chunk arrays (`element_count`, `elements_consumed`, `current_path_elements`, `indexing`, `sort_keys`) and `THREADS` sample offsets, while the scratch union covers block-and flags, index radix sort, work distribution, SAC and output staging.
+- Config validation requires the full thread tile to cover `max_chunks`, matching the kernel's `LengthSamplesPerThread <= InputElementsPerThread` work-distribution assumption, but intentionally allows non-power-of-two `input_elements_per_thread` in `1..4` as GALATIC's templating does.
+- Buffer validation checks the explicit `restart_sample_offsets_count >= block_count * THREADS` and `restart_path_count >= block_count * (max_chunks + 4)` requirements in addition to byte sizes, so undersized restart arrays are rejected before launch.
+- Generic wrapper tests cover `INT/INT/INT`, `INT/INT/FLOAT`, `FLOAT/FLOAT/FLOAT`, `UINT/UINT/UINT` and a custom non-commutative `INT` add. Direct chunks use separate typed direct-index/direct-value buffers and a typed multiplier written in the chunk header.
 
 ### Scope boundaries
 
