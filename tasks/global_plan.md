@@ -16,6 +16,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T7 | #271 | OpenCL mxm: port assignCombineBlocks and MergeCaseOffsets | [done #271] |
 | T8 | #272 | OpenCL mxm: port addPotentiallySharedRow | [done #272] |
 | T9 | #273 | OpenCL mxm: port updateMinValue and updateMaxValue | [done #273] |
+| T10 | #274 | OpenCL mxm: align updateMinValue and updateMaxValue with GALATIC semantics | pending |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -26,6 +27,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T7 follows T6; it ports the merge-case classification, simple-row block grouping, and block-end offset assignment from `assignCombineBlocks`, together with the `MergeCaseOffsets` result type.
 - T8 follows T4; it ports the tagged row-head publication helper used by the SpGEMM chunk-emission and merge paths into the same chunk module.
 - T9 follows T8; it ports the warp-level shared min/max update helpers used by the SpGEMM kernel into a reusable mxm helper module.
+- T10 follows T9; it aligns the helper module with fixed 32-lane GALATIC warp semantics, signed `num`, and block-local accumulator address-space semantics before compute wiring.
 
 ## Conflicts / overlapping changes
 - T2 touches `CMakeLists.txt` and `tests/CMakeLists.txt`, which T1 also touched; both changes are additive.
@@ -36,6 +38,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T7 touches `CMakeLists.txt` and `tests/CMakeLists.txt`; its additions are additive to T1-T6.
 - T8 extends the existing chunk module and chunk test binary from T4; it adds no new CMake targets.
 - T9 adds a new helper module, generated source, host wrapper and test binary; it does not modify the modules changed by T1-T8.
+- T10 extends the helper module and its test binary from T9; it does not modify the modules changed by T1-T8.
 
 ## Shared infrastructure
 - T3 reuses the generated-kernel workflow, `CLProgramBuilder`, `CLAccelerator` limits, `LM_ADDR`/`LM_SIZE`, and `spla::Status` already used by T1 and T2; per-task reuse is recorded in `tasks/detailed_plan.md`.
@@ -45,12 +48,13 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T7 reuses the generated-kernel workflow, `CLProgramBuilder`, `CLAccelerator` limits, `CLAlloc`, `spla::Status`, `temp_mem_size_bytes` from T6, and the existing test registration pattern of `test_opencl_mxm_row_offsets`; the scan scratch remains owned by `CLAlloc` and only the aligned range area uses the T6 helper. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T8 reuses `source_chunk`, `spla_chunk_write_next_pointer`, `CLProgramBuilder`, `CLAccelerator` device extension information, `spla::Status`, and the OpenCL test pattern of `test_opencl_mxm_chunk`. It requires native `cl_khr_int64_base_atomics` instead of a lock-based fallback. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T9 reuses `common_def.cl`, the `WARP_SIZE` and `LM_ADDR` conventions, the generated-kernel workflow, `CLProgramBuilder`, `spla::Status`, and the OpenCL test pattern of `test_opencl_mxm_chunk`. CUB's `WarpReduceShfl` is observed in `cub/`; the port uses a portable local-memory butterfly instead of a naive per-lane atomic. Per-task reuse is recorded in `tasks/detailed_plan.md`.
+- T10 reuses the helper module, generated source, host wrapper and test binary from T9, plus GALATIC's helper definitions and CUB observations as the semantic reference. It adds explicit address-space variants without duplicating the reduction algorithm. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 
 ## Reuse
 - Run the `reusing` checklist when authoring each task.
 
 ## Execution order
-- T1 done → T2 → remaining sub-issues of #251 → single final PR `mxm-opencl` → `main`.
+- T1 done → T2 → T10 (current) → remaining sub-issues of #251 → single final PR `mxm-opencl` → `main`.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.
