@@ -21,7 +21,7 @@ Task #273 added reusable device helpers from `GALATIC/include/device/HelperFunct
 - The lane-8/16/24 regression must include non-identity scalar candidates at local IDs 8, 16, and 24. Expected results must include those values; old 8-lane grouping would have treated them as lane 0 and excluded them.
 - The negative-`num` test must initialize the shared accumulator to a non-identity value and assert that the result is unchanged after the array update.
 
-### S2: address-space-correct accumulator variants
+### S2: address-space-correct accumulator variants [done b1cb8c29]
 
 **Code:** continue in `src/opencl/kernels/mxm_helper_functions.cl` and regenerate `src/opencl/generated/auto_mxm_helper_functions.hpp`. Factor the common warp reduction once, then add explicit `_global` and `_local` min/max scalar, array, and `_array_full` helpers. Reuse `spla_mxm_local_min`/`spla_mxm_local_max` for per-item folding and keep the lane-0 single-atomic rule for both address spaces.
 

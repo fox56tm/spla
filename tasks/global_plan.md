@@ -16,7 +16,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T7 | #271 | OpenCL mxm: port assignCombineBlocks and MergeCaseOffsets | [done #271] |
 | T8 | #272 | OpenCL mxm: port addPotentiallySharedRow | [done #272] |
 | T9 | #273 | OpenCL mxm: port updateMinValue and updateMaxValue | [done #273] |
-| T10 | #274 | OpenCL mxm: align updateMinValue and updateMaxValue with GALATIC semantics | pending |
+| T10 | #274 | OpenCL mxm: align updateMinValue and updateMaxValue with GALATIC semantics | [done #274] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -54,7 +54,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - Run the `reusing` checklist when authoring each task.
 
 ## Execution order
-- T1 done → T2 → T10 (current) → remaining sub-issues of #251 → single final PR `mxm-opencl` → `main`.
+- T1-T10 done → single final PR `mxm-opencl` → `main`.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.
