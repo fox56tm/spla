@@ -4,7 +4,7 @@ Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/274-ga
 
 Task #273 added reusable device helpers from `GALATIC/include/device/HelperFunctions.cuh:739-786`, but three semantic details need correction before compute wiring: fixed 32-lane warp grouping, signed `num`, and an address-space-correct accumulator corresponding to GALATIC's `__shared__` block state. No public C/C++ or Python API is changed.
 
-### S1: fixed 32-lane warp and signed num
+### S1: fixed 32-lane warp and signed num [done fec52c88]
 
 **Code:** modify `src/opencl/kernels/mxm_helper_functions.cl` and regenerate `src/opencl/generated/auto_mxm_helper_functions.hpp` with `generate.py`. Reuse the existing reduce loop, `LM_ADDR`/`LM_SIZE` bank mapping, generated-kernel workflow, and `CLProgramBuilder`. Do not touch modules from tasks T1-T9 other than this helper and its test.
 
@@ -51,11 +51,11 @@ Task #273 added reusable device helpers from `GALATIC/include/device/HelperFunct
 
 ### Fixed GALATIC warp width
 
-`cub::WarpReduce<T>` defaults to `CUB_PTX_WARP_THREADS`, and GALATIC defines `WARP_SIZE 32`; its helpers therefore reduce over fixed 32-lane physical warps. The previous OpenCL helper used the accelerator wave size, which is correct for min/max results because atomic min/max is idempotent, but violates the agreed fixed-32 contract and changes how many lane-0 atomics are issued. `MXM_WARP_SIZE 32u` internalizes the contract without colliding with the runtime `WARP_SIZE` define used by other OpenCL modules.
+`cub::WarpReduce<T>` defaults to `CUB_PTX_WARP_THREADS`, and GALATIC defines `WARP_SIZE 32`; its helpers therefore reduce over fixed 32-lane physical warps. The previous OpenCL helper used the accelerator wave size, which is correct for min/max results because atomic min/max is idempotent, but violates the agreed fixed-32 contract and changes how many lane-0 atomics are issued. S1 replaces that dependency with internal `MXM_WARP_SIZE 32u`, avoiding collisions with the runtime `WARP_SIZE` define used by other OpenCL modules.
 
 ### Signed num
 
-GALATIC declares `int num = N` and uses signed `i < num`. The previous unsigned helper turns `num == -1` into a very large positive count, folding all array values instead of none. There is no live GALATIC call site using the array overloads, but exact semantic equivalence requires signed `num`.
+GALATIC declares `int num = N` and uses signed `i < num`. The previous unsigned helper turns `num == -1` into a very large positive count, folding all array values instead of none. There is no live GALATIC call site using the array overloads, but exact semantic equivalence requires signed `num`; S1 changes the array helpers and `_array_full` wrappers to signed counts.
 
 ### Accumulator address space
 
