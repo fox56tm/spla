@@ -29,14 +29,15 @@
 
 #include <spla.hpp>
 
-#include <opencl/cl_program_builder.hpp>
-#include <opencl/generated/auto_mxm_merge_simple.hpp>
+#include <opencl/cl_mxm_merge_simple.hpp>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <numeric>
+#include <string>
 #include <vector>
 
 using uint = spla::uint;
@@ -55,17 +56,21 @@ namespace {
     constexpr uint kChunkFailPointers = 0x2u;
 
     struct MergeConfig {
-        uint key_bits  = 32u;
-        uint col_bits  = 30u;
-        uint sort_bits = 32u;
+        uint key_bits = 32u;
+    };
+
+    enum class AddMode {
+        Sum,
+        SumFloat,
+        Min
     };
 
     struct ChunkSpec {
-        uint                      first_count = 0u;
-        uint                      sort_key    = 0u;
-        bool                      front       = true;
-        std::vector<uint>         indices;
-        std::vector<std::int32_t> values;
+        uint               first_count = 0u;
+        uint               sort_key    = 0u;
+        bool               front       = true;
+        std::vector<uint>  indices;
+        std::vector<float> values;
 
         uint num() const { return static_cast<uint>(indices.size()); }
         uint last_count() const { return num() - first_count; }
@@ -78,9 +83,9 @@ namespace {
     };
 
     struct ExpectedRow {
-        uint                      row = 0u;
-        std::vector<uint>         indices;
-        std::vector<std::int32_t> values;
+        uint               row = 0u;
+        std::vector<uint>  indices;
+        std::vector<float> values;
     };
 
     struct RunCase {
@@ -88,6 +93,7 @@ namespace {
         std::vector<RowSpec> rows;
         std::vector<uint>    handled;
         MergeConfig          config;
+        AddMode              add_mode         = AddMode::Sum;
         uint                 pointer_capacity = 0u;
         uint                 pool_extra       = 4096u;
     };
@@ -110,6 +116,30 @@ namespace {
         }
         return library->set_accelerator(spla::AcceleratorType::OpenCL) == spla::Status::Ok &&
                library->get_accelerator() != nullptr;
+    }
+
+    struct RunSemiring {
+        spla::ref_ptr<spla::Type>     value_type;
+        spla::ref_ptr<spla::OpBinary> add_op;
+        std::string                   additive_identity;
+    };
+
+    bool uses_float_values(AddMode mode) {
+        return mode == AddMode::SumFloat;
+    }
+
+    RunSemiring make_semiring(AddMode mode) {
+        if (mode == AddMode::SumFloat) {
+            return {spla::FLOAT, spla::PLUS_FLOAT, "0"};
+        }
+        if (mode == AddMode::Min) {
+            return {spla::INT,
+                    spla::OpBinary::make_int("merge_simple_min_int",
+                                             "(int a, int b) { return a < b ? a : b; }",
+                                             [](int a, int b) { return std::min(a, b); }),
+                    "2147483647"};
+        }
+        return {spla::INT, spla::PLUS_INT, "0"};
     }
 
     template<typename T>
@@ -150,8 +180,13 @@ namespace {
         std::memcpy(pool.data() + offset, &value, sizeof(std::uint64_t));
     }
 
-    void write_i32(std::vector<unsigned char>& pool, std::size_t offset, std::int32_t value) {
-        std::memcpy(pool.data() + offset, &value, sizeof(std::int32_t));
+    void write_value(std::vector<unsigned char>& pool, std::size_t offset, float value, AddMode mode) {
+        if (uses_float_values(mode)) {
+            std::memcpy(pool.data() + offset, &value, sizeof(float));
+            return;
+        }
+        const auto integer = static_cast<std::int32_t>(value);
+        std::memcpy(pool.data() + offset, &integer, sizeof(std::int32_t));
     }
 
     uint read_u32(const std::vector<unsigned char>& pool, std::size_t offset) {
@@ -160,20 +195,25 @@ namespace {
         return value;
     }
 
-    std::int32_t read_i32(const std::vector<unsigned char>& pool, std::size_t offset) {
+    float read_value(const std::vector<unsigned char>& pool, std::size_t offset, AddMode mode) {
+        if (uses_float_values(mode)) {
+            float value = 0.0f;
+            std::memcpy(&value, pool.data() + offset, sizeof(float));
+            return value;
+        }
         std::int32_t value = 0;
         std::memcpy(&value, pool.data() + offset, sizeof(std::int32_t));
-        return value;
+        return static_cast<float>(value);
     }
 
-    void place_chunk(std::vector<unsigned char>& pool, uint offset, const RowSpec& row, const ChunkSpec& chunk) {
+    void place_chunk(std::vector<unsigned char>& pool, uint offset, const RowSpec& row, const ChunkSpec& chunk, AddMode mode) {
         write_u32(pool, offset, row.row);
         write_u32(pool, offset + 4u, chunk.num());
         write_u32(pool, offset + 8u, chunk.front ? 0u : chunk.last_count());
         write_u32(pool, offset + 12u, chunk.front ? chunk.first_count : 0u);
         write_u32(pool, offset + 16u, chunk.sort_key);
         for (uint i = 0u; i < chunk.num(); ++i) {
-            write_i32(pool, offset + kChunkMemberOffset + i * kValueBytes, chunk.values[i]);
+            write_value(pool, offset + kChunkMemberOffset + i * kValueBytes, chunk.values[i], mode);
             write_u32(pool,
                       offset + kChunkMemberOffset + chunk.num() * kValueBytes + i * kIndexBytes,
                       chunk.indices[i]);
@@ -184,8 +224,8 @@ namespace {
         std::vector<ExpectedRow> result;
         for (const RowSpec& row : test.rows) {
             struct Entry {
-                uint         column;
-                std::int32_t value;
+                uint  column;
+                float value;
             };
             std::vector<Entry> entries;
             for (const ChunkSpec* chunk : {&row.first, &row.second}) {
@@ -207,12 +247,15 @@ namespace {
                 return (static_cast<std::uint64_t>(a.column) - min_column) <
                        (static_cast<std::uint64_t>(b.column) - min_column);
             });
+            const auto add = [mode = test.add_mode](float a, float b) {
+                return mode == AddMode::Min ? std::min(a, b) : a + b;
+            };
 
             ExpectedRow expected;
             expected.row = row.row;
             for (const Entry& entry : entries) {
                 if (!expected.indices.empty() && expected.indices.back() == entry.column) {
-                    expected.values.back() += entry.value;
+                    expected.values.back() = add(expected.values.back(), entry.value);
                 } else {
                     expected.indices.push_back(entry.column);
                     expected.values.push_back(entry.value);
@@ -264,8 +307,8 @@ namespace {
             const uint second_offset = offset;
             offset += chunk_bytes(row.second.num());
 
-            place_chunk(pool, first_offset, row, row.first);
-            place_chunk(pool, second_offset, row, row.second);
+            place_chunk(pool, first_offset, row, row.first, test.add_mode);
+            place_chunk(pool, second_offset, row, row.second, test.add_mode);
 
             const std::uint64_t next = static_cast<std::uint64_t>(second_offset) | (row.second.front ? 2ul : 0ul);
             write_u64(pool,
@@ -292,42 +335,35 @@ namespace {
 
         auto g_row_counts = make_initial_buffer<uint>(queue, {}, row_slots);
 
-        std::string            source(source_mxm_merge_simple);
-        spla::CLProgramBuilder builder;
-        builder.set_name("mxm_merge_simple_test")
-                .add_define("MS_THREADS", static_cast<int>(kThreads))
-                .add_define("MS_ELEMENTS_PER_THREAD", static_cast<int>(kElementsPerThread))
-                .add_define("MS_KEY_BITS", static_cast<int>(test.config.key_bits))
-                .add_define("MS_COL_BITS", static_cast<int>(test.config.col_bits))
-                .add_define("MS_VALUE_TYPE", "int")
-                .add_define("MS_INDEX_TYPE", "uint")
-                .add_define("MS_ADDITIVE_IDENTITY", "0")
-                .add_define("LM_NUM_MEM_BANKS", static_cast<int>(accelerator->get_num_of_mem_banks()))
-                .add_op("MS_ADD", spla::PLUS_INT)
-                .set_source(source.c_str())
-                .acquire();
+        const RunSemiring semiring = make_semiring(test.add_mode);
 
-        auto kernel = builder.make_kernel("spla_mxm_merge_simple_kernel");
-        kernel.setArg(0, g_block_offsets);
-        kernel.setArg(1, g_shared_rows);
-        kernel.setArg(2, g_heads);
-        kernel.setArg(3, g_row_counts);
-        kernel.setArg(4, g_pool);
-        kernel.setArg(5, g_chunk_alloc);
-        kernel.setArg(6, pool_bytes);
-        kernel.setArg(7, g_pointers);
-        kernel.setArg(8, g_pointer_alloc);
-        kernel.setArg(9, pointer_capacity);
-        kernel.setArg(10, g_flag);
-        kernel.setArg(11, g_handled);
-        kernel.setArg(12, 0u);
-        kernel.setArg(13, g_pointer_pos);
-        kernel.setArg(14, test.config.sort_bits);
+        spla::cl_mxm::MergeSimpleConfig config;
+        config.threads                   = kThreads;
+        config.input_elements_per_thread = kInputElements;
+        config.key_bits                  = test.config.key_bits;
+        config.value_type                = semiring.value_type;
+        config.add_op                    = semiring.add_op;
+        config.additive_identity         = semiring.additive_identity;
 
-        queue.enqueueNDRangeKernel(kernel,
-                                   cl::NullRange,
-                                   cl::NDRange(kThreads * blocks),
-                                   cl::NDRange(kThreads));
+        spla::cl_mxm::MergeSimpleBuffers buffers;
+        buffers.block_offsets          = g_block_offsets;
+        buffers.shared_rows            = g_shared_rows;
+        buffers.output_row_list_heads  = g_heads;
+        buffers.output_row_count       = g_row_counts;
+        buffers.chunks                 = g_pool;
+        buffers.chunk_alloc            = g_chunk_alloc;
+        buffers.chunks_pointers        = g_pointers;
+        buffers.chunk_pointer_alloc    = g_pointer_alloc;
+        buffers.run_flag               = g_flag;
+        buffers.shared_rows_handled    = g_handled;
+        buffers.chunk_pointer_pos      = g_pointer_pos;
+        buffers.block_count            = static_cast<uint>(blocks);
+        buffers.shared_row_count       = static_cast<uint>(test.rows.size());
+        buffers.row_slots              = row_slots;
+        buffers.chunk_size             = pool_bytes;
+        buffers.chunk_pointer_capacity = pointer_capacity;
+
+        EXPECT_EQ(spla::cl_mxm::merge_simple(queue, config, buffers), spla::Status::Ok);
 
         RunResult result;
         result.flag          = read_buffer<uint>(queue, g_flag, 1u)[0];
@@ -369,13 +405,13 @@ namespace {
                 const std::size_t value_offset = offset + kChunkMemberOffset + j * kValueBytes;
                 const std::size_t index_offset = offset + kChunkMemberOffset + row.indices.size() * kValueBytes +
                                                  j * kIndexBytes;
-                EXPECT_EQ(read_i32(result.pool, value_offset), row.values[j]);
+                EXPECT_FLOAT_EQ(read_value(result.pool, value_offset, test.add_mode), row.values[j]);
                 EXPECT_EQ(read_u32(result.pool, index_offset), row.indices[j]);
             }
         }
     }
 
-    ChunkSpec make_chunk(std::vector<uint> indices, std::vector<std::int32_t> values, uint first_count, uint sort_key, bool front) {
+    ChunkSpec make_chunk(std::vector<uint> indices, std::vector<float> values, uint first_count, uint sort_key, bool front) {
         ChunkSpec chunk;
         chunk.indices     = std::move(indices);
         chunk.values      = std::move(values);
@@ -418,16 +454,16 @@ TEST(mxm_merge_simple, combines_rows_with_64bit_sort) {
     }
 
     RunCase test;
-    test.block_offsets = {0u, 2u};
-    test.handled       = {0u};
-    test.config        = {64u, 32u, 35u};
-    test.rows          = {
+    test.block_offsets   = {0u, 2u};
+    test.handled         = {0u};
+    test.config.key_bits = 64u;
+    test.rows            = {
             {3u,
-                      make_chunk({0xfffffff0u, 0xfffffff5u}, {2, 4}, 1u, 1u, true),
-                      make_chunk({0xfffffff5u, 0xfffffffeu}, {6, 8}, 1u, 2u, false)},
+                        make_chunk({0xfffffff0u, 0xfffffff5u}, {2, 4}, 1u, 1u, true),
+                        make_chunk({0xfffffff5u, 0xfffffffeu}, {6, 8}, 1u, 2u, false)},
             {5u,
-                      make_chunk({100u, 200u}, {3, 5}, 1u, 3u, false),
-                      make_chunk({200u, 300u}, {7, 9}, 1u, 4u, true)},
+                        make_chunk({100u, 200u}, {3, 5}, 1u, 3u, false),
+                        make_chunk({200u, 300u}, {7, 9}, 1u, 4u, true)},
     };
 
     const RunResult result = run_case(test);
@@ -506,6 +542,174 @@ TEST(mxm_merge_simple, tracks_restart_progress) {
     const RunResult result = run_case(test);
     expect_output(result, test);
     EXPECT_EQ(result.handled, std::vector<uint>({3u}));
+}
+
+TEST(mxm_merge_simple, derives_config_from_generic_types) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    auto*                           accelerator = spla::get_acc_cl();
+    spla::cl_mxm::MergeSimpleLimits limits{accelerator->get_max_wgs(),
+                                           accelerator->get_max_local_mem(),
+                                           accelerator->get_num_of_mem_banks(),
+                                           accelerator->get_wave_size()};
+
+    spla::cl_mxm::MergeSimpleConfig config;
+    config.threads                   = kThreads;
+    config.input_elements_per_thread = kInputElements;
+    config.key_bits                  = 32u;
+    config.value_type                = spla::INT;
+    config.add_op                    = spla::PLUS_INT;
+    config.additive_identity         = "0";
+
+    EXPECT_EQ(spla::cl_mxm::merge_simple_elements_per_thread(config), kElementsPerThread);
+    EXPECT_EQ(spla::cl_mxm::merge_simple_col_bits(config), 30u);
+    EXPECT_EQ(spla::cl_mxm::merge_simple_sort_bits(config), 32u);
+    EXPECT_GT(spla::cl_mxm::merge_simple_local_memory_bytes(config, limits), 0u);
+    EXPECT_EQ(spla::cl_mxm::validate_merge_simple_config(config, limits), spla::Status::Ok);
+
+    config.key_bits = 64u;
+    EXPECT_EQ(spla::cl_mxm::merge_simple_col_bits(config), 32u);
+    EXPECT_EQ(spla::cl_mxm::merge_simple_sort_bits(config), 35u);
+    EXPECT_EQ(spla::cl_mxm::validate_merge_simple_config(config, limits), spla::Status::Ok);
+}
+
+TEST(mxm_merge_simple, rejects_invalid_configs) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    auto*                           accelerator = spla::get_acc_cl();
+    spla::cl_mxm::MergeSimpleLimits limits{accelerator->get_max_wgs(),
+                                           accelerator->get_max_local_mem(),
+                                           accelerator->get_num_of_mem_banks(),
+                                           accelerator->get_wave_size()};
+
+    auto valid = []() {
+        spla::cl_mxm::MergeSimpleConfig config;
+        config.threads                   = kThreads;
+        config.input_elements_per_thread = kInputElements;
+        config.key_bits                  = 32u;
+        config.value_type                = spla::INT;
+        config.add_op                    = spla::PLUS_INT;
+        config.additive_identity         = "0";
+        return config;
+    };
+
+    auto config                      = valid();
+    config.input_elements_per_thread = 5u;
+    EXPECT_EQ(spla::cl_mxm::validate_merge_simple_config(config, limits), spla::Status::InvalidArgument);
+
+    config          = valid();
+    config.key_bits = 16u;
+    EXPECT_EQ(spla::cl_mxm::validate_merge_simple_config(config, limits), spla::Status::InvalidArgument);
+
+    config         = valid();
+    config.threads = 3u;
+    EXPECT_EQ(spla::cl_mxm::validate_merge_simple_config(config, limits), spla::Status::InvalidArgument);
+
+    config            = valid();
+    config.value_type = spla::FLOAT;
+    EXPECT_EQ(spla::cl_mxm::validate_merge_simple_config(config, limits), spla::Status::InvalidArgument);
+
+    config        = valid();
+    config.add_op = spla::ref_ptr<spla::OpBinary>();
+    EXPECT_EQ(spla::cl_mxm::validate_merge_simple_config(config, limits), spla::Status::InvalidArgument);
+
+    config                   = valid();
+    config.additive_identity = "";
+    EXPECT_EQ(spla::cl_mxm::validate_merge_simple_config(config, limits), spla::Status::InvalidArgument);
+
+    spla::cl_mxm::MergeSimpleLimits small = limits;
+    small.max_local_mem                   = 1u;
+    EXPECT_EQ(spla::cl_mxm::validate_merge_simple_config(valid(), small), spla::Status::InvalidArgument);
+    EXPECT_EQ(spla::cl_mxm::validate_merge_simple_config(valid(), spla::cl_mxm::MergeSimpleLimits{}),
+              spla::Status::NoAcceleration);
+}
+
+TEST(mxm_merge_simple, rejects_invalid_buffers) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    auto& queue  = spla::get_acc_cl()->get_queue_default();
+    auto  config = []() {
+        spla::cl_mxm::MergeSimpleConfig result;
+        result.threads                   = kThreads;
+        result.input_elements_per_thread = kInputElements;
+        result.key_bits                  = 32u;
+        result.value_type                = spla::INT;
+        result.add_op                    = spla::PLUS_INT;
+        result.additive_identity         = "0";
+        return result;
+    }();
+
+    spla::cl_mxm::MergeSimpleBuffers buffers;
+    buffers.block_offsets          = make_initial_buffer<uint>(queue, {0u, 1u, 2u});
+    buffers.shared_rows            = make_initial_buffer<uint>(queue, {0u});
+    buffers.output_row_list_heads  = make_buffer<std::uint64_t>(queue, 1u);
+    buffers.output_row_count       = make_initial_buffer<uint>(queue, {0u});
+    buffers.chunks                 = make_buffer<unsigned char>(queue, 16u);
+    buffers.chunk_alloc            = make_initial_buffer<uint>(queue, {16u});
+    buffers.chunks_pointers        = make_buffer<std::uint64_t>(queue, 1u);
+    buffers.chunk_pointer_alloc    = make_initial_buffer<uint>(queue, {0u});
+    buffers.run_flag               = make_initial_buffer<uint>(queue, {0u});
+    buffers.shared_rows_handled    = make_initial_buffer<uint>(queue, {0u});
+    buffers.chunk_pointer_pos      = make_initial_buffer<uint>(queue, {0u});
+    buffers.block_count            = 1u;
+    buffers.shared_row_count       = 1u;
+    buffers.row_slots              = 1u;
+    buffers.chunk_size             = 16u;
+    buffers.chunk_pointer_capacity = 1u;
+
+    EXPECT_EQ(spla::cl_mxm::validate_merge_simple_buffers(config, buffers), spla::Status::Ok);
+
+    auto bad_pool       = buffers;
+    bad_pool.chunk_size = 0u;
+    EXPECT_EQ(spla::cl_mxm::validate_merge_simple_buffers(config, bad_pool), spla::Status::InvalidArgument);
+
+    auto bad_rows        = buffers;
+    bad_rows.shared_rows = cl::Buffer();
+    EXPECT_EQ(spla::cl_mxm::validate_merge_simple_buffers(config, bad_rows), spla::Status::InvalidArgument);
+}
+
+TEST(mxm_merge_simple, supports_custom_int_min_semiring) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    RunCase test;
+    test.block_offsets = {0u, 1u};
+    test.handled       = {0u};
+    test.add_mode      = AddMode::Min;
+    test.rows          = {
+            {0u,
+                      make_chunk({10u, 20u}, {5.0f, 1.0f}, 1u, 1u, true),
+                      make_chunk({20u, 30u}, {4.0f, 2.0f}, 1u, 2u, false)},
+    };
+
+    const RunResult result = run_case(test);
+    expect_output(result, test);
+}
+
+TEST(mxm_merge_simple, supports_float_plus_semiring) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    RunCase test;
+    test.block_offsets = {0u, 1u};
+    test.handled       = {0u};
+    test.add_mode      = AddMode::SumFloat;
+    test.rows          = {
+            {0u,
+                      make_chunk({10u, 20u}, {1.5f, 2.5f}, 1u, 1u, true),
+                      make_chunk({20u, 30u}, {0.5f, 4.0f}, 1u, 2u, false)},
+    };
+
+    const RunResult result = run_case(test);
+    expect_output(result, test);
 }
 
 SPLA_GTEST_MAIN_WITH_FINALIZE

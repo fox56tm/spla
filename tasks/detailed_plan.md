@@ -86,3 +86,12 @@ The kernel is fused per workgroup and keeps GALATIC's local-memory phase reuse, 
 - Direct kernel tests must size `output_row_list_heads` by the maximum row id, not by the number of shared rows, otherwise sparse row ids read out of bounds.
 - Output chunk pointer order is not deterministic; tests locate output chunks by the stored row id.
 - Short 32-bit keys only have `32 - bit_width(threads - 1)` column bits, so unit-test row ids must fit that field. The long 64-bit test uses `MS_COL_BITS = 32` and `sort_bits = 35` for four threads.
+
+### Implementation findings from S2
+
+- The host wrapper is generic over `ref_ptr<Type>` and `ref_ptr<OpBinary>` only; enum-based value types are used solely to reuse the existing SAC local-memory estimator and are never exposed in the wrapper API.
+- `MS_KEY_BITS` selects the 32/64-bit entry width, while derived `sort_bits` is the runtime radix pass count passed as kernel argument 14. Four threads therefore derive `(col_bits, sort_bits) = (30, 32)` for 32-bit keys and `(32, 35)` for 64-bit keys.
+- `WD_SCAN_SUM_SIZE` and `WD_SCAN_MAX_SIZE` stay derived inside the kernel from `MS_THREADS` and `MS_ELEMENTS_PER_THREAD`. Defining them in the builder would collide with the kernel's own definitions, so the wrapper validates using the same `WorkDistributionConfig` helper formulas instead.
+- Local-memory validation is `common arrays + max(work phase, SAC phase, output phase)` with padding slots included through the existing `local_memory_slots` helper. This mirrors the kernel's local union without duplicating the device formulas.
+- Buffer validation relies on explicit counts in `MergeSimpleBuffers`: `block_offsets` needs `block_count + 1` bounds, and `shared_row_count`, `row_slots`, `chunk_size`, `chunk_pointer_capacity` and `block_count + restart_offset` must describe the bound buffers exactly. `MS_INDEX_TYPE` remains `uint`, so 32-bit chunk indices are retained and no 64-bit atomic extension is required.
+- Semiring genericity is exercised with `PLUS_INT`, a custom `INT` min `OpBinary`, and `PLUS_FLOAT`; custom ops use unique names because `CLProgramBuilder` caches operations by name.
