@@ -37,6 +37,12 @@
 #ifndef CHUNK_VALUE_TYPE
 #define CHUNK_VALUE_TYPE int
 #endif
+#ifndef CHUNK_DIRECT_VALUE_TYPE
+#define CHUNK_DIRECT_VALUE_TYPE CHUNK_VALUE_TYPE
+#endif
+#ifndef CHUNK_MULTIPLIER_TYPE
+#define CHUNK_MULTIPLIER_TYPE CHUNK_VALUE_TYPE
+#endif
 #ifndef CHUNK_INDEX_BITS
 #define CHUNK_INDEX_BITS 32
 #endif
@@ -300,12 +306,12 @@ static inline __global const ulong* spla_direct_const_values_offset_field(__glob
     return (__global const ulong*)(header + CHUNK_DIRECT_VALUES_OFFSET);
 }
 
-static inline __global CHUNK_VALUE_TYPE* spla_direct_multiplier_field(__global uchar* header) {
-    return (__global CHUNK_VALUE_TYPE*)(header + CHUNK_DIRECT_MULTIPLIER_OFFSET);
+static inline __global CHUNK_MULTIPLIER_TYPE* spla_direct_multiplier_field(__global uchar* header) {
+    return (__global CHUNK_MULTIPLIER_TYPE*)(header + CHUNK_DIRECT_MULTIPLIER_OFFSET);
 }
 
-static inline __global const CHUNK_VALUE_TYPE* spla_direct_const_multiplier_field(__global const uchar* header) {
-    return (__global const CHUNK_VALUE_TYPE*)(header + CHUNK_DIRECT_MULTIPLIER_OFFSET);
+static inline __global const CHUNK_MULTIPLIER_TYPE* spla_direct_const_multiplier_field(__global const uchar* header) {
+    return (__global const CHUNK_MULTIPLIER_TYPE*)(header + CHUNK_DIRECT_MULTIPLIER_OFFSET);
 }
 
 static inline __global uchar* spla_direct_chunk_place(__global uchar* chunks,
@@ -314,8 +320,8 @@ static inline __global uchar* spla_direct_chunk_place(__global uchar* chunks,
                                                       const ChunkIndex firstrow,
                                                       const ulong    indices_offset,
                                                       const ulong    values_offset,
-                                                      const CHUNK_VALUE_TYPE multiplier,
-                                                      const ChunkSortType sort_key) {
+                                                       const CHUNK_MULTIPLIER_TYPE multiplier,
+                                                       const ChunkSortType       sort_key) {
     __global uchar* header = spla_chunk_place(chunks,
                                               offset,
                                               num,
@@ -337,7 +343,7 @@ static inline ulong spla_direct_values_offset(__global const uchar* header) {
     return *spla_direct_const_values_offset_field(header);
 }
 
-static inline CHUNK_VALUE_TYPE spla_direct_multiplier(__global const uchar* header) {
+static inline CHUNK_MULTIPLIER_TYPE spla_direct_multiplier(__global const uchar* header) {
     return *spla_direct_const_multiplier_field(header);
 }
 
@@ -351,14 +357,14 @@ static inline __global const ChunkIndex* spla_direct_const_indices(__global cons
     return (__global const ChunkIndex*)((__global const uchar*)indices_base + spla_direct_indices_offset(header));
 }
 
-static inline __global CHUNK_VALUE_TYPE* spla_direct_values(__global uchar* header,
-                                                            __global CHUNK_VALUE_TYPE* values_base) {
-    return (__global CHUNK_VALUE_TYPE*)((__global uchar*)values_base + spla_direct_values_offset(header));
+static inline __global CHUNK_DIRECT_VALUE_TYPE* spla_direct_values(__global uchar* header,
+                                                                    __global CHUNK_DIRECT_VALUE_TYPE* values_base) {
+    return (__global CHUNK_DIRECT_VALUE_TYPE*)((__global uchar*)values_base + spla_direct_values_offset(header));
 }
 
-static inline __global const CHUNK_VALUE_TYPE* spla_direct_const_values(__global const uchar* header,
-                                                                       __global const CHUNK_VALUE_TYPE* values_base) {
-    return (__global const CHUNK_VALUE_TYPE*)((__global const uchar*)values_base + spla_direct_values_offset(header));
+static inline __global const CHUNK_DIRECT_VALUE_TYPE* spla_direct_const_values(__global const uchar* header,
+                                                                               __global const CHUNK_DIRECT_VALUE_TYPE* values_base) {
+    return (__global const CHUNK_DIRECT_VALUE_TYPE*)((__global const uchar*)values_base + spla_direct_values_offset(header));
 }
 
 static inline bool spla_chunk_alloc(const uint          count,

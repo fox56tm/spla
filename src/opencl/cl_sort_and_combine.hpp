@@ -24,6 +24,24 @@ namespace spla {
             Float = 2
         };
 
+        static inline Status sort_and_combine_value_type(const ref_ptr<Type>&     type,
+                                                         SortAndCombineValueType& result) {
+            if (type.get() == nullptr) {
+                return Status::InvalidArgument;
+            }
+            const std::string cpp_type(type->get_cpp());
+            if (cpp_type == "int") {
+                result = SortAndCombineValueType::Int;
+            } else if (cpp_type == "uint") {
+                result = SortAndCombineValueType::UInt;
+            } else if (cpp_type == "float") {
+                result = SortAndCombineValueType::Float;
+            } else {
+                return Status::InvalidArgument;
+            }
+            return Status::Ok;
+        }
+
         struct SortAndCombineConfig {
             uint                    key_bits            = 32;
             uint                    threads             = 4;

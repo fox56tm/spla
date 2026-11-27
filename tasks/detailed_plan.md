@@ -4,7 +4,7 @@ Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/278-me
 
 Task #278 ports GALATIC's `mergeSharedRowsMaxChunks` MAX_CHUNKS merge path to spla as a fused OpenCL kernel plus a private generic host wrapper and unit tests. The port reuses and generalizes the existing OpenCL chunk, work-distribution, radix-sort and block-scan device modules. No public C/C++ or Python API is changed. Host-side pool growth, pointer-array growth and the 128-restart implementation limit remain outside this task; the kernel preserves GALATIC's failure-bit, restart-state and restart-progress contract so those paths can be wired later.
 
-### S1: fused MergeMaxChunks OpenCL kernel and direct kernel tests
+### S1: fused MergeMaxChunks OpenCL kernel and direct kernel tests `[done #278]`
 
 **Code:** add `src/opencl/kernels/mxm_merge_max_chunks.cl` and regenerate `src/opencl/generated/auto_mxm_merge_max_chunks.hpp` with `generate.py`. Add a reusable `src/opencl/kernels/block_radix_sort.cl` with macro-generated scratch types and stable 4-bit LSD radix-sort functions for key+payload arrays, and switch `src/opencl/kernels/sort_and_combine_device.cl` to it without changing SAC behavior. Generalize `src/opencl/kernels/chunk.cl` direct value and multiplier helpers with default-preserving `CHUNK_DIRECT_VALUE_TYPE` and `CHUNK_MULTIPLIER_TYPE` macros so the new kernel can use separate right and left types. Include `common_func.cl`, `block_radix_sort.cl`, `block_scan.cl`, `chunk.cl`, `work_distribution.cl` and `sort_and_combine_device.cl`; do not duplicate radix sort, scan, work distribution, chunk layout or SAC combine logic. Implement `spla_mxm_merge_max_chunks_kernel`. Register only the test target in `tests/CMakeLists.txt`; no host wrapper yet.
 
@@ -25,7 +25,7 @@ Task #278 ports GALATIC's `mergeSharedRowsMaxChunks` MAX_CHUNKS merge path to sp
 - Allocate one output chunk per completed pass with `spla_chunk_alloc(..., next_pointers = 0)`. On success, place a chunk with first row count `CHUNK_STARTING_OFFSET_FLAG | smem.sumOut`, last count 0 and sort key 0, write its pointer into `chunks_pointers`, increment `output_row_count[row]`, write combined values/columns, and set `shared_rows_handled[block + restart_offset] = 1` only when `completed`.
 - Pool failure sets run flag `0x1`, pointer-array overflow sets `0x2` and writes `chunk_pointer_pos` only when the first failing position equals capacity, matching GALATIC. On failure or non-final restart, persist restart state so a later host orchestration can resume the row.
 
-### S2: generic private host wrapper
+### S2: generic private host wrapper `[done #278]`
 
 **Code:** add `src/opencl/cl_mxm_merge_max_chunks.hpp` and register it in the OpenCL source list in `CMakeLists.txt`. Define `MergeMaxChunksConfig`, `MergeMaxChunksLimits`, `current_merge_max_chunks_limits()`, `MergeMaxChunksBuffers`, `merge_max_chunks_local_memory_bytes()`, config/validation helpers, `setup_merge_max_chunks_builder()` and `merge_max_chunks()`. Inject `MMC_LEFT_TYPE`, `MMC_RIGHT_TYPE`, `MMC_VALUE_TYPE`, `MMC_ADD` and `MMC_MUL` through `CLProgramBuilder`, and inject all numeric macro parameters through `add_define`. Derive `MMC_ELEMENTS_PER_THREAD`, `MMC_PATH_BITS`, `MMC_PATH_ENCODING_BITS`, `MMC_LENGTH_SAMPLES_PER_THREAD`, `WD_SCAN_SUM_SIZE` and `WD_SCAN_MAX_SIZE` from the config.
 
@@ -41,7 +41,7 @@ Task #278 ports GALATIC's `mergeSharedRowsMaxChunks` MAX_CHUNKS merge path to sp
 - Give custom test ops unique names because `CLProgramBuilder` caches operations by name.
 - The wrapper launches `block_count * threads` work items with local size `threads`.
 
-### S3: failure, restart and completion coverage
+### S3: failure, restart and completion coverage `[done #278]`
 
 **Code:** adjust only the kernel or wrapper if the added tests expose missing GALATIC-equivalent behavior. Keep all fixes inside the modules introduced by S1-S2.
 
@@ -76,6 +76,26 @@ Task #278 ports GALATIC's `mergeSharedRowsMaxChunks` MAX_CHUNKS merge path to sp
 ### Type and pointer representation
 
 GALATIC stores native pointers in restart arrays and uses `Either<RIGHT*, OUT*>` for tagged value pointers plus `LEFT_T multiplier`. OpenCL cannot portably persist those native pointers, so this task represents all input/output addresses as 64-bit byte offsets with separate kind flags. Direct chunks keep right values and left multiplier outside the output chunk; ordinary chunks use output values and ignore the multiplier. This preserves the semiring distinction required by the user's "Full left/right/output (Recommended)" guidance.
+
+### Generic wrapper contract
+
+`src/opencl/cl_mxm_merge_max_chunks.hpp` is the private host-side source of truth: `MergeMaxChunksConfig` carries all launch parameters, `MergeMaxChunksBuffers` carries every buffer plus its explicit element count, and `merge_max_chunks_local_memory_bytes()` sizes the fused kernel's local common state plus scratch union from the same config. `MMC_ELEMENTS_PER_THREAD`, `MMC_PATH_BITS`, `MMC_PATH_ENCODING_BITS`, `MMC_LENGTH_SAMPLES_PER_THREAD`, `MMC_PATH_SCAN_SIZE`, `MMC_ADDITIVE_IDENTITY`, `MMC_LEFT_TYPE`, `MMC_RIGHT_TYPE`, `MMC_VALUE_TYPE`, `MMC_ADD` and `MMC_MUL` are injected through `CLProgramBuilder`; no public API is exposed.
+
+Wrapper validation checks all op argument/result types, type sizes, config bounds, payload/path width bounds and synthetic device limits before launch. `max_chunks * path_bits == 64` is rejected because the kernel encodes path fields with 32- or 64-bit shifts; `path_bits = max(bit_width(max_chunks - 1), bit_width(path_options))` keeps every field value representable. `CLProgramBuilder` caches by name, defines and op names, so custom test ops use distinct names even when their source changes.
+
+### S2 implementation findings
+
+Wrapper-level tests exercise `INT`/`INT`/`INT`, `INT`/`INT`/`FLOAT`, `FLOAT`/`FLOAT`/`FLOAT`, `UINT`/`UINT`/`UINT`, a non-commutative add, and direct-chunk multiplication. A non-commutative CPU reference must reverse elements inside each selected chunk because `wd_assign_striped` assigns within-element ids from the back of each chunk; this matches GALATIC's striped distribution and is observable only for non-associative ops. The C++ type to `SortAndCombineValueType` mapping lives in `cl_sort_and_combine.hpp`; both private merge wrappers reuse it instead of duplicating the switch.
+
+### S3 implementation findings
+
+Completion/handled arrays are indexed by `block + restart_offset`; restart metadata remains indexed by `block`. Test fixtures therefore key their initial completion/handled values by status-slot index, not by block index, when `restart_offset != 0`.
+
+For small rows the head walk marks the case complete before output allocation; a subsequent pool or pointer failure persists `MMC_RESTART_WRONG_CASE`. Forced combined failure uses three equal rows, pool room for two output chunks and pointer capacity one: one block completes, a second fails pointers, and a third fails the pool, so `run_flag` accumulates `0x1 | 0x2` without relying on launch-order assumptions beyond atomic allocation order. `chunk_pointer_pos` is written only when the failing pointer position equals capacity; when it is already past capacity the caller value is preserved.
+
+Restart states below `MMC_RESTART_FIRST_ITERATION` re-walk the input head chain; states at or above it load byte offsets, kind flags, element counts and multipliers from the restart arrays. `MMC_RESTART_ITERATION_FINISH` forces the final-write path. For the small direct-chunk restart fixture all five states complete in one pass and preserve their initial restart code. Zero-valued results are still emitted.
+
+Whole-repo review found GALATIC mismatches that are now fixed in the S1 kernel. The default `MMC_PATH_SCAN_SIZE` is rounded up with `MMC_POW2_SMEAR_*`/`MMC_POW2_CEIL` because `SPLA_DEFINE_BLOCK_SCAN` requires a power-of-two scan array while CUB's `BlockScan` accepts arbitrary counts; the derived-size probe expects `32` for 8 threads and 3 samples per thread. Only lane 0 writes `common.num_chunks`; a second writer could reset the shared count after sorting. The shared `spla_mmc_load_samples()` helper samples through `common.indexing[wip]` for both the initial and restart loops, so sorted slots read their own source chunk metadata; the probe test uses reversed indexing and checks exact sample ids. All workers contributing a remaining chunk count call `spla_mmc_local_atomic_add()` once, matching GALATIC's per-chunk lane-0 accumulation; limiting the update to the single work item with `lid == 0` prematurely marked completion after one chunk. The sort-key radix pass is skipped on restart states at or above `MMC_RESTART_FIRST_ITERATION` because `restart` metadata already carries the chunk order; sorting there read uninitialized `sort_keys`. A test also covers a preset run flag to confirm the kernel returns before touching output or handled state.
 
 ### Scope boundaries
 

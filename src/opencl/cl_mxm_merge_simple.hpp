@@ -101,18 +101,9 @@ namespace spla {
 
         static inline Status merge_simple_sort_config(const MergeSimpleConfig& config,
                                                       SortAndCombineConfig&    result) {
-            if (config.value_type.get() == nullptr) {
-                return Status::InvalidArgument;
-            }
-            const std::string cpp_type(config.value_type->get_cpp());
-            if (cpp_type == "int") {
-                result.value_type = SortAndCombineValueType::Int;
-            } else if (cpp_type == "uint") {
-                result.value_type = SortAndCombineValueType::UInt;
-            } else if (cpp_type == "float") {
-                result.value_type = SortAndCombineValueType::Float;
-            } else {
-                return Status::InvalidArgument;
+            const Status status = sort_and_combine_value_type(config.value_type, result.value_type);
+            if (status != Status::Ok) {
+                return status;
             }
             result.threads             = config.threads;
             result.elements_per_thread = merge_simple_elements_per_thread(config);

@@ -16,7 +16,7 @@ __kernel void spla_sac_sort_kernel(__global const SacKey*         g_keys_in,
         values[i]       = g_values_in[slot];
     }
 
-    spla_sac_block_radix_sort(&scratch, keys, values, sort_bits, thread_id);
+    spla_sac_radix_sort((volatile __local SacRadixSortScratch*)&scratch, keys, values, sort_bits, thread_id);
 
     for (uint i = 0; i < SAC_ELEMENTS_PER_THREAD; ++i) {
         const uint slot    = thread_id * SAC_ELEMENTS_PER_THREAD + i;
