@@ -1384,7 +1384,7 @@ typedef struct {
     int work_sum[LM_SIZE(MGG_THREADS * MGG_LENGTH_SAMPLES_PER_THREAD + 1u)];
     int scan_sum[LM_SIZE(WD_SCAN_SUM_SIZE)];
     int work_offsets[LM_SIZE(MGG_TILE)];
-    int scan_max[LM_SIZE(MGG_TILE)];
+    int scan_max[LM_SIZE(WD_SCAN_MAX_SIZE)];
 } MggWorkScratch;
 
 typedef struct {

@@ -99,18 +99,19 @@ namespace {
     };
 
     struct RunOverrides {
-        bool              has_chunk_alloc  = false;
-        uint              chunk_alloc      = 0u;
-        bool              exhaust_pool     = false;
-        uint              pointer_alloc    = 0u;
-        bool              has_pointer_cap  = false;
-        uint              pointer_capacity = 0u;
-        uint              run_flag         = 0u;
-        uint              handled          = 0u;
-        uint              row_count        = 0u;
-        uint              restart          = 0u;
-        uint              restart_offset   = 0u;
-        uint              pointer_pos      = 0u;
+        uint              input_elements_per_thread = kInputElements;
+        bool              has_chunk_alloc           = false;
+        uint              chunk_alloc               = 0u;
+        bool              exhaust_pool              = false;
+        uint              pointer_alloc             = 0u;
+        bool              has_pointer_cap           = false;
+        uint              pointer_capacity          = 0u;
+        uint              run_flag                  = 0u;
+        uint              handled                   = 0u;
+        uint              row_count                 = 0u;
+        uint              restart                   = 0u;
+        uint              restart_offset            = 0u;
+        uint              pointer_pos               = 0u;
         std::vector<uint> handled_flags;
         std::vector<uint> row_counts;
         std::vector<uint> restarts;
@@ -558,8 +559,11 @@ namespace {
         buffers.restart_sample_offsets_count             = sample_count;
         buffers.restart_path_count                       = restart_count;
 
+        auto config                      = make_config(semiring);
+        config.input_elements_per_thread = overrides.input_elements_per_thread;
+
         RunResult result;
-        result.status           = spla::cl_mxm::merge_generalized(queue, make_config(semiring), buffers);
+        result.status           = spla::cl_mxm::merge_generalized(queue, config, buffers);
         result.flag             = read_buffer<uint>(queue, buffers.run_flag, 1u)[0];
         result.chunk_alloc      = read_buffer<uint>(queue, buffers.chunk_alloc, 1u)[0];
         result.pointer_alloc    = read_buffer<uint>(queue, buffers.chunk_pointer_alloc, 1u)[0];
@@ -769,6 +773,28 @@ namespace {
         row.chunks.push_back(ordinary(true, 0u, 0u, {}, {}));
         row.chunks.push_back(ordinary(false, 1u, 0u, {4u, 1u, 7u}, {1.0, 2.0, 3.0}));
         expect_output(row, run_kernel(row, 4u), 4u);
+    }
+
+    TEST(OpenClMxmMergeGeneralizedKernel, ScanMaxUsesWorkDistributionExtent) {
+        ASSERT_TRUE(ensure_opencl());
+        const auto semiring              = make_semiring(SemiringKind::IntIntInt);
+        auto       config                = make_config(semiring);
+        config.input_elements_per_thread = 3u;
+        EXPECT_EQ(spla::cl_mxm::mgg_elements_per_thread(config), 6u);
+        EXPECT_EQ(kThreads * 2u * config.input_elements_per_thread, 48u);
+        EXPECT_EQ(spla::cl_mxm::mgg_wd_scan_max_size(config), 64u);
+
+        const std::string kernel_source(source_mxm_merge_generalized);
+        EXPECT_NE(kernel_source.find("int scan_max[LM_SIZE(WD_SCAN_MAX_SIZE)];"), std::string::npos);
+        EXPECT_EQ(kernel_source.find("int scan_max[LM_SIZE(MGG_TILE)];"), std::string::npos);
+
+        SourceRow row;
+        row.id = 17u;
+        row.chunks.push_back(ordinary(true, 0u, 4u, {3u, 4u, 5u, 6u}, {1.0, 2.0, 3.0, 4.0}));
+
+        RunOverrides overrides;
+        overrides.input_elements_per_thread = 3u;
+        expect_output(row, run_kernel(row, 37u, semiring, overrides), 37u);
     }
 
     TEST(OpenClMxmMergeGeneralizedWrapper, DerivesConfigAndLocalMemory) {
