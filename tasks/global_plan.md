@@ -19,6 +19,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T10 | #274 | OpenCL mxm: align updateMinValue and updateMaxValue with GALATIC semantics | [done #274] |
 | T11 | #275 | OpenCL mxm: port MergeSimple | [done #275] |
 | T12 | #278 | OpenCL mxm: port MergeMaxChunks | [done #278] |
+| T13 | #280 | OpenCL mxm: port MergeGeneralized | [in progress] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -32,6 +33,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T10 follows T9; it aligns the helper module with fixed 32-lane GALATIC warp semantics, signed `num`, and block-local accumulator address-space semantics before compute wiring.
 - T11 follows T3, T4, T7 and T10; it ports the two-chunk SIMPLE merge path as a fused OpenCL kernel plus a private generic host wrapper and tests.
 - T12 follows T3, T4, T7, T10 and T11; it ports the MAX_CHUNKS merge path as a fused OpenCL kernel plus a private generic host wrapper and tests, reusing the same chunk, work-distribution, radix-sort, block-scan and generated-kernel infrastructure.
+- T13 follows T3, T4, T7, T10, T11 and T12; it ports the GENERALIZED merge path as a fused OpenCL kernel plus a private generic host wrapper and tests, reusing the same chunk, work-distribution, radix-sort, block-scan, sort/combine and generated-kernel infrastructure without reducing GALATIC's sampling, resampling or restart behavior.
 
 ## Conflicts / overlapping changes
 - T2 touches `CMakeLists.txt` and `tests/CMakeLists.txt`, which T1 also touched; both changes are additive.
@@ -45,6 +47,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T10 extends the helper module and its test binary from T9; it does not modify the modules changed by T1-T8.
 - T11 adds a new kernel, generated source, host wrapper and test binary; it adds one wrapper entry to `CMakeLists.txt` and one test target to `tests/CMakeLists.txt`, both additive to T1-T10.
 - T12 adds a new kernel, generated source, host wrapper and test binary, plus default-preserving generic type macros in `chunk.cl` and a reusable radix-sort module consumed by `sort_and_combine_device.cl`; it adds one wrapper entry to `CMakeLists.txt` and one test target to `tests/CMakeLists.txt`, both additive to T1-T11.
+- T13 adds a new kernel, generated source, host wrapper and test binary; it adds one wrapper entry to `CMakeLists.txt` and one test target to `tests/CMakeLists.txt`, both additive to T1-T12. It reuses the modules introduced by T12 without modifying their default behavior.
 
 ## Shared infrastructure
 - T3 reuses the generated-kernel workflow, `CLProgramBuilder`, `CLAccelerator` limits, `LM_ADDR`/`LM_SIZE`, and `spla::Status` already used by T1 and T2; per-task reuse is recorded in `tasks/detailed_plan.md`.
@@ -57,12 +60,13 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T10 reuses the helper module, generated source, host wrapper and test binary from T9, plus GALATIC's helper definitions and CUB observations as the semantic reference. It adds explicit address-space variants without duplicating the reduction algorithm. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T11 reuses `sort_and_combine_device.cl` for in-block radix sort and stateful combine, `work_distribution.cl` for two-input work distribution, `chunk.cl` for chunk layout/allocation, `CLProgramBuilder` for generic `Type` + `OpBinary` injection, generated-kernel workflow, `CLAccelerator` limits, `spla::Status`, and the OpenCL test pattern of `test_opencl_sort_and_combine.cpp`. CUB `BlockRadixSort` and `BlockScan` were inspected in `cub/`; the SPLA analogs are reused rather than replaced with naive scans or sorts. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T12 reuses a generalized radix-sort module from `block_radix_sort.cl` for both sample/chunk sorting and the existing SAC sort, `block_scan.cl` with a custom max-per-chunk op, `work_distribution.cl`, `chunk.cl`, `CLProgramBuilder`, generated-kernel workflow, `CLAccelerator` limits, `spla::Status`, and the OpenCL test pattern of `test_opencl_mxm_merge_simple.cpp`. CUB `BlockRadixSort`, `BlockScan`, `PathMergerOp`, warp ballot/shfl and shared `atomicMin` were inspected in `cub/` and `GALATIC/`; the port uses portable local-memory scans/ballots and preserves the restart contract instead of naive sorts/scans. Per-task reuse is recorded in `tasks/detailed_plan.md`.
+- T13 reuses `block_radix_sort.cl`, `block_scan.cl`, `work_distribution.cl`, `chunk.cl`, `sort_and_combine_device.cl`, `CLProgramBuilder`, generated-kernel workflow, `CLAccelerator` limits, `spla::Status`, and the OpenCL test pattern of `test_opencl_mxm_merge_max_chunks.cpp`. CUB `BlockRadixSort`, `BlockScan`, `WorkDistribution::assignWorkAllThreads` and warp ballot were inspected in `cub/` and `GALATIC/`; the port reuses the SPLA analogs and adds only a portable block-wide AND reduction. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 
 ## Reuse
 - Run the `reusing` checklist when authoring each task.
 
 ## Execution order
-- T1-T11 done → T12 → single final PR `mxm-opencl` → `main`.
+- T1-T12 done → T13 → single final PR `mxm-opencl` → `main`.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.
