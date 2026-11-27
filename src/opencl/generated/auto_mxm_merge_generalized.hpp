@@ -49,9 +49,15 @@ static const char source_mxm_merge_generalized[] = R"(
 #define WARP_SIZE 32u
 #endif
 
+#ifndef MGG_ELEMENTS_PER_THREAD
 #define MGG_ELEMENTS_PER_THREAD (2u * MGG_INPUT_ELEMENTS_PER_THREAD)
+#endif
+#ifndef MGG_TILE
 #define MGG_TILE (MGG_THREADS * MGG_ELEMENTS_PER_THREAD)
+#endif
+#ifndef MGG_LENGTH_SAMPLES_PER_THREAD
 #define MGG_LENGTH_SAMPLES_PER_THREAD ((MGG_MAX_CHUNKS + MGG_THREADS - 1u) / MGG_THREADS)
+#endif
 
 #define MGG_RESTART_OFF 0u
 #define MGG_RESTART_WRONG_CASE 1u
@@ -68,8 +74,12 @@ static const char source_mxm_merge_generalized[] = R"(
 #define WD_THREADS MGG_THREADS
 #define WD_ELEMENTS_PER_THREAD_IN MGG_LENGTH_SAMPLES_PER_THREAD
 #define WD_MAX_ELEMENTS_PER_THREAD_OUT MGG_ELEMENTS_PER_THREAD
+#ifndef WD_SCAN_SUM_SIZE
 #define WD_SCAN_SUM_SIZE (MGG_THREADS * MGG_LENGTH_SAMPLES_PER_THREAD)
+#endif
+#ifndef WD_SCAN_MAX_SIZE
 #define WD_SCAN_MAX_SIZE MGG_TILE
+#endif
 #define WD_BLOCKIN 0u
 #define WD_BLOCKOUT 0u
 
