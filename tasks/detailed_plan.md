@@ -10,7 +10,7 @@ Task #275 ports GALATIC's `mergeSharedRowsSimple` SIMPLE merge path to spla as a
 
 **Tests:** add `tests/test_opencl_mxm_merge_simple.cpp` using the generated source directly through `CLProgramBuilder`, following `tests/test_opencl_sort_and_combine.cpp`. Cover a two-chunk row with duplicate columns, both original and swapped chunk sort-key order, all front/back marker combinations, a zero-count row, a row boundary at the thread-tile boundary, padding slots, 32-bit and 64-bit keys, and a custom add op. Compare values, columns, row counts, consumed flags, run flags and `shared_rows_handled` against a CPU reference. Finish with `SPLA_GTEST_MAIN_WITH_FINALIZE`.
 
-**Docs:** update `tasks/detailed_plan.md` with the S1 commit hash and design notes, mirror the detailed plan to issue #275, and keep the hub global-plan mirror current. No public API docs are required; generated source and private kernel are the device-side source of truth.
+**Docs:** S1 is implemented in commit `39018802`. The detailed plan, design notes and issue #275 were kept current. No public API docs are required; generated source and private kernel are the device-side source of truth.
 
 **Spec:**
 - Kernel arguments in order: `block_offsets`, `shared_rows`, `output_row_list_heads`, `output_row_count`, `chunks`, `chunk_alloc`, `chunk_size`, `chunks_pointers`, `chunk_pointer_alloc`, `chunk_pointer_capacity`, `run_flag`, `shared_rows_handled`, `restart_offset`, `chunk_pointer_pos`, `sort_bits`.
@@ -78,3 +78,11 @@ GALATIC's `SortAndCombine.cuh:154` uses `CUBCombIndexValueSort::Sort` backed by 
 ### Port scope
 
 The kernel is fused per workgroup and keeps GALATIC's local-memory phase reuse, striped work assignment, packed key scheme, state-bit contract and failure/restart bits. Host-side pool growth, pointer-array growth, the 128-restart implementation limit versus the documented three-restart limit, MAX_CHUNKS and ITERATIVE paths are not part of this task. Unused GALATIC template arguments and parameters (`NNZ_PER_THREAD`, `RETAIN_ELEMENTS_PER_THREAD`, `MERGE_MAX_CHUNKS`, `MERGE_MAX_PATH_OPTIONS`, `VALUE_TYPE`, `T`, `U`, `Label`, `chunk_pre_alloc`, `restart_completion`) are omitted because they do not affect device behavior.
+
+### Implementation findings from S1
+
+- Chunk metadata must be remapped through `access[i]` together with the input counts: count slots, chunk offsets, value offsets and index offsets all use the same flattened slot order. Losing the remapped count write silently disables work distribution; remapping only a subset of the metadata produces shifted values.
+- Source chunk metadata lives outside the phase union because `wd_*` work buffers overwrite the load-phase layout in the shared-memory union.
+- Direct kernel tests must size `output_row_list_heads` by the maximum row id, not by the number of shared rows, otherwise sparse row ids read out of bounds.
+- Output chunk pointer order is not deterministic; tests locate output chunks by the stored row id.
+- Short 32-bit keys only have `32 - bit_width(threads - 1)` column bits, so unit-test row ids must fit that field. The long 64-bit test uses `MS_COL_BITS = 32` and `sort_bits = 35` for four threads.
