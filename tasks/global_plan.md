@@ -17,7 +17,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T8 | #272 | OpenCL mxm: port addPotentiallySharedRow | [done #272] |
 | T9 | #273 | OpenCL mxm: port updateMinValue and updateMaxValue | [done #273] |
 | T10 | #274 | OpenCL mxm: align updateMinValue and updateMaxValue with GALATIC semantics | [done #274] |
-| T11 | #275 | OpenCL mxm: port MergeSimple | [ ] |
+| T11 | #275 | OpenCL mxm: port MergeSimple | [done #275] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.

@@ -62,7 +62,8 @@ namespace {
     enum class AddMode {
         Sum,
         SumFloat,
-        Min
+        Min,
+        Concat
     };
 
     struct ChunkSpec {
@@ -93,9 +94,13 @@ namespace {
         std::vector<RowSpec> rows;
         std::vector<uint>    handled;
         MergeConfig          config;
-        AddMode              add_mode         = AddMode::Sum;
-        uint                 pointer_capacity = 0u;
-        uint                 pool_extra       = 4096u;
+        AddMode              add_mode            = AddMode::Sum;
+        uint                 restart_offset      = 0u;
+        uint                 initial_run_flag    = 0u;
+        uint                 pointer_alloc_value = 0u;
+        uint                 pointer_pos_value   = 0u;
+        uint                 pointer_capacity    = 0u;
+        uint                 pool_extra          = 4096u;
     };
 
     struct RunResult {
@@ -138,6 +143,13 @@ namespace {
                                              "(int a, int b) { return a < b ? a : b; }",
                                              [](int a, int b) { return std::min(a, b); }),
                     "2147483647"};
+        }
+        if (mode == AddMode::Concat) {
+            return {spla::INT,
+                    spla::OpBinary::make_int("merge_simple_concat_int",
+                                             "(int a, int b) { return 10 * a + b; }",
+                                             [](int a, int b) { return 10 * a + b; }),
+                    "0"};
         }
         return {spla::INT, spla::PLUS_INT, "0"};
     }
@@ -248,7 +260,13 @@ namespace {
                        (static_cast<std::uint64_t>(b.column) - min_column);
             });
             const auto add = [mode = test.add_mode](float a, float b) {
-                return mode == AddMode::Min ? std::min(a, b) : a + b;
+                if (mode == AddMode::Min) {
+                    return std::min(a, b);
+                }
+                if (mode == AddMode::Concat) {
+                    return 10.0f * a + b;
+                }
+                return a + b;
             };
 
             ExpectedRow expected;
@@ -269,7 +287,8 @@ namespace {
     std::vector<std::size_t> processed_indices(const RunCase& test) {
         std::vector<std::size_t> indices;
         for (std::size_t block = 0u; block + 1u < test.block_offsets.size(); ++block) {
-            const uint handled = block < test.handled.size() ? test.handled[block] : 0u;
+            const std::size_t slot    = test.restart_offset + block;
+            const uint        handled = slot < test.handled.size() ? test.handled[slot] : 0u;
             for (uint i = test.block_offsets[block] + handled; i < test.block_offsets[block + 1u]; ++i) {
                 indices.push_back(i);
             }
@@ -328,10 +347,10 @@ namespace {
         auto g_pool          = cl::Buffer(context, CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR, pool.size(), pool.data());
         auto g_chunk_alloc   = make_initial_buffer<uint>(queue, std::vector<uint>{source_end});
         auto g_pointers      = make_buffer<std::uint64_t>(queue, pointer_capacity);
-        auto g_pointer_alloc = make_initial_buffer<uint>(queue, std::vector<uint>{0u});
-        auto g_flag          = make_initial_buffer<uint>(queue, std::vector<uint>{0u});
-        auto g_handled       = make_initial_buffer<uint>(queue, test.handled, blocks);
-        auto g_pointer_pos   = make_initial_buffer<uint>(queue, std::vector<uint>{0u});
+        auto g_pointer_alloc = make_initial_buffer<uint>(queue, std::vector<uint>{test.pointer_alloc_value});
+        auto g_flag          = make_initial_buffer<uint>(queue, std::vector<uint>{test.initial_run_flag});
+        auto g_handled       = make_initial_buffer<uint>(queue, test.handled, blocks + test.restart_offset);
+        auto g_pointer_pos   = make_initial_buffer<uint>(queue, std::vector<uint>{test.pointer_pos_value});
 
         auto g_row_counts = make_initial_buffer<uint>(queue, {}, row_slots);
 
@@ -362,6 +381,7 @@ namespace {
         buffers.row_slots              = row_slots;
         buffers.chunk_size             = pool_bytes;
         buffers.chunk_pointer_capacity = pointer_capacity;
+        buffers.restart_offset         = test.restart_offset;
 
         EXPECT_EQ(spla::cl_mxm::merge_simple(queue, config, buffers), spla::Status::Ok);
 
@@ -369,7 +389,7 @@ namespace {
         result.flag          = read_buffer<uint>(queue, g_flag, 1u)[0];
         result.pointer_alloc = read_buffer<uint>(queue, g_pointer_alloc, 1u)[0];
         result.pointer_pos   = read_buffer<uint>(queue, g_pointer_pos, 1u)[0];
-        result.handled       = read_buffer<uint>(queue, g_handled, blocks);
+        result.handled       = read_buffer<uint>(queue, g_handled, blocks + test.restart_offset);
         result.row_counts    = read_buffer<uint>(queue, g_row_counts, row_slots);
         result.pointers      = read_buffer<std::uint64_t>(queue, g_pointers, pointer_capacity);
         result.pool          = read_buffer<unsigned char>(queue, g_pool, pool_bytes);
@@ -710,6 +730,158 @@ TEST(mxm_merge_simple, supports_float_plus_semiring) {
 
     const RunResult result = run_case(test);
     expect_output(result, test);
+}
+
+TEST(mxm_merge_simple, reports_combined_failure_bits) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    RunCase test;
+    test.block_offsets    = {0u, 1u};
+    test.handled          = {0u};
+    test.initial_run_flag = kChunkFailPointers;
+    test.pool_extra       = 8u;
+    test.rows             = {
+            {0u,
+                         make_chunk({10u, 20u}, {1.0f, 2.0f}, 2u, 1u, true),
+                         make_chunk({20u, 30u}, {3.0f, 4.0f}, 1u, 2u, false)},
+    };
+
+    const RunResult result = run_case(test);
+    EXPECT_EQ(result.flag, kChunkFailPool | kChunkFailPointers);
+    EXPECT_EQ(result.handled, std::vector<uint>({0u}));
+}
+
+TEST(mxm_merge_simple, reports_pointer_failure_past_capacity) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    RunCase test;
+    test.block_offsets       = {0u, 3u};
+    test.handled             = {0u};
+    test.pointer_capacity    = 1u;
+    test.pointer_alloc_value = 5u;
+    test.pointer_pos_value   = 0xdeadbeefu;
+    test.rows                = {
+            {1u,
+                            make_chunk({10u}, {1.0f}, 1u, 1u, true),
+                            make_chunk({11u}, {2.0f}, 1u, 2u, false)},
+            {2u,
+                            make_chunk({20u}, {3.0f}, 1u, 3u, true),
+                            make_chunk({21u}, {4.0f}, 1u, 4u, false)},
+            {3u,
+                            make_chunk({30u}, {5.0f}, 1u, 5u, true),
+                            make_chunk({31u}, {6.0f}, 1u, 6u, false)},
+    };
+
+    const RunResult result = run_case(test);
+    EXPECT_EQ(result.flag & kChunkFailPointers, kChunkFailPointers);
+    EXPECT_EQ(result.pointer_alloc, 8u);
+    EXPECT_EQ(result.pointer_pos, 0xdeadbeefu);
+    EXPECT_EQ(result.handled, std::vector<uint>({0u}));
+}
+
+TEST(mxm_merge_simple, skips_handled_rows_with_restart_offset) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    RunCase test;
+    test.block_offsets  = {0u, 3u};
+    test.handled        = {99u, 99u, 1u};
+    test.restart_offset = 2u;
+    test.rows           = {
+            {0u,
+                       make_chunk({1u}, {1.0f}, 1u, 1u, true),
+                       make_chunk({2u}, {2.0f}, 1u, 2u, false)},
+            {1u,
+                       make_chunk({3u, 4u}, {3.0f, 4.0f}, 1u, 3u, true),
+                       make_chunk({4u, 5u}, {5.0f, 6.0f}, 1u, 4u, false)},
+            {2u,
+                       make_chunk({7u}, {7.0f}, 1u, 5u, false),
+                       make_chunk({8u}, {8.0f}, 1u, 6u, true)},
+    };
+
+    const RunResult result = run_case(test);
+    expect_output(result, test);
+    EXPECT_EQ(result.handled, (std::vector<uint>{99u, 99u, 3u}));
+}
+
+TEST(mxm_merge_simple, handles_short_column_boundary) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    RunCase test;
+    test.block_offsets = {0u, 1u};
+    test.handled       = {0u};
+    test.rows          = {
+            {0u,
+                      make_chunk({0x3ffffffeu}, {7.0f}, 1u, 1u, true),
+                      make_chunk({0x3fffffffu}, {8.0f}, 1u, 2u, false)},
+    };
+
+    const RunResult result = run_case(test);
+    expect_output(result, test);
+}
+
+TEST(mxm_merge_simple, handles_long_column_boundary) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    RunCase test;
+    test.block_offsets   = {0u, 1u};
+    test.handled         = {0u};
+    test.config.key_bits = 64u;
+    test.rows            = {
+            {1u,
+                        make_chunk({0xfffffffeu}, {7.0f}, 1u, 1u, true),
+                        make_chunk({0xffffffffu}, {8.0f}, 1u, 2u, false)},
+    };
+
+    const RunResult result = run_case(test);
+    expect_output(result, test);
+}
+
+TEST(mxm_merge_simple, uses_non_commutative_add_in_scan_order) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    RunCase test;
+    test.block_offsets = {0u, 1u};
+    test.handled       = {0u};
+    test.add_mode      = AddMode::Concat;
+    test.rows          = {
+            {0u,
+                      make_chunk({10u, 20u}, {1.0f, 2.0f}, 1u, 1u, true),
+                      make_chunk({20u, 30u}, {3.0f, 4.0f}, 1u, 2u, false)},
+    };
+
+    const RunResult result = run_case(test);
+    expect_output(result, test);
+}
+
+TEST(mxm_merge_simple, preserves_additive_identity_results) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    RunCase test;
+    test.block_offsets = {0u, 1u};
+    test.handled       = {0u};
+    test.rows          = {
+            {0u,
+                      make_chunk({10u, 20u}, {0.0f, 0.0f}, 2u, 1u, true),
+                      make_chunk({20u, 30u}, {0.0f, 0.0f}, 1u, 2u, false)},
+    };
+
+    const RunResult result = run_case(test);
+    expect_output(result, test);
+    EXPECT_EQ(result.row_counts[0u], 3u);
 }
 
 SPLA_GTEST_MAIN_WITH_FINALIZE

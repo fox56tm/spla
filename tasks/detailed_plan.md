@@ -95,3 +95,12 @@ The kernel is fused per workgroup and keeps GALATIC's local-memory phase reuse, 
 - Local-memory validation is `common arrays + max(work phase, SAC phase, output phase)` with padding slots included through the existing `local_memory_slots` helper. This mirrors the kernel's local union without duplicating the device formulas.
 - Buffer validation relies on explicit counts in `MergeSimpleBuffers`: `block_offsets` needs `block_count + 1` bounds, and `shared_row_count`, `row_slots`, `chunk_size`, `chunk_pointer_capacity` and `block_count + restart_offset` must describe the bound buffers exactly. `MS_INDEX_TYPE` remains `uint`, so 32-bit chunk indices are retained and no 64-bit atomic extension is required.
 - Semiring genericity is exercised with `PLUS_INT`, a custom `INT` min `OpBinary`, and `PLUS_FLOAT`; custom ops use unique names because `CLProgramBuilder` caches operations by name.
+
+### Implementation findings from S3
+
+- Combined failure bits are produced by preserving a pre-existing failure bit in `run_flag` and OR-ing the pool or pointer failure into it; the kernel never clears `run_flag`, matching GALATIC's restart flag contract.
+- `chunk_pointer_pos` is written only when the allocation cursor is at or below capacity. Starting the cursor past capacity leaves the caller's sentinel value intact, verifying the GALATIC boundary condition.
+- A nonzero `restart_offset` indexes a prefix of `shared_rows_handled`; the kernel starts at `block_offsets[block] + shared_rows_handled[block + restart_offset]` and increments that same slot on success.
+- Short-key column boundaries were checked at `2^30 - 2` and `2^30 - 1`; long-key boundaries at `2^32 - 2` and `2^32 - 1` with a nonzero row id verify that row bits do not collide with the 32-bit reduced column field.
+- A non-commutative `10 * a + b` add op verifies that equal-key entries are combined in stable scan order.
+- Additive-identity results are not filtered: zero-valued result entries are written to output chunks and counted in `output_row_count`.
