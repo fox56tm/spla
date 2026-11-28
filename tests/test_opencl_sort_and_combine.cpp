@@ -649,4 +649,25 @@ TEST(sort_and_combine, combine_config_validation) {
               spla::Status::InvalidArgument);
 }
 
+TEST(sort_and_combine, sort_large_tiles_preserve_radix_exchange) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const std::vector<SortAndCombineConfig> configs{
+            make_sort_config(32, 128u, 4u, 10u),
+            make_sort_config(32, 32u, 8u, 10u)};
+
+    for (const auto& config : configs) {
+        const auto                 slots = sac_tile_slots(config);
+        std::vector<std::uint32_t> keys(slots);
+        std::vector<std::int32_t>  values(slots);
+        std::iota(keys.begin(), keys.end(), 0u);
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            values[i] = static_cast<std::int32_t>(i + 1u);
+        }
+        expect_sort_result(config, keys, values, run_sort_case<std::uint32_t, std::int32_t>(config, keys, values));
+    }
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE

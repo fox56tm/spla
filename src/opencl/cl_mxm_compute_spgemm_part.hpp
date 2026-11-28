@@ -222,11 +222,12 @@ namespace spla {
                                                          const ComputeSpgemmPartLimits& limits,
                                                          uint                           rows,
                                                          uint                           cols) {
-            const auto nnz_slots         = local_memory_slots(csp_nnz_per_block(config), limits.mem_banks);
-            const auto temp_slots        = local_memory_slots(static_cast<std::size_t>(config.threads) *
-                                                                      config.retain_elements_per_thread,
+            const auto nnz_slots = local_memory_slots(csp_nnz_per_block(config), limits.mem_banks);
+
+            const auto stage_slots       = local_memory_slots(static_cast<std::size_t>(config.threads) *
+                                                                      csp_combine_elements_per_thread(config),
                                                               limits.mem_banks);
-            const auto current_row_slots = std::max(temp_slots,
+            const auto current_row_slots = std::max(stage_slots,
                                                     local_memory_slots(static_cast<std::size_t>(config.threads) + 1u,
                                                                        limits.mem_banks));
             const auto mode              = compute_spgemm_part_sort_type_mode(config, rows, cols,
@@ -244,10 +245,10 @@ namespace spla {
             bytes += nnz_slots * (2u * index_bytes + csp_type_bytes(config.left_type) +
                                   2u * sizeof(std::uint32_t));
             bytes += nnz_slots * reference_bytes;
-            bytes += temp_slots * (2u * index_bytes + csp_type_bytes(config.value_type) +
-                                   2u * sizeof(std::uint32_t));
+            bytes += stage_slots * (encoded_row_bytes + index_bytes + csp_type_bytes(config.value_type) +
+                                    2u * sizeof(std::uint32_t));
             bytes += current_row_slots * encoded_row_bytes;
-            bytes += temp_slots * (index_bytes + csp_type_bytes(config.value_type) + sizeof(std::uint32_t));
+            bytes += stage_slots * (index_bytes + csp_type_bytes(config.value_type) + sizeof(std::uint32_t));
             return csp_align_up(bytes, sizeof(std::uint64_t));
         }
 
@@ -276,7 +277,7 @@ namespace spla {
                                                            limits.mem_banks) +
                                3u * nnz_slots + work_slots + scan_slots) *
                               sizeof(std::uint32_t);
-            return csp_align_up(std::max(scratch, work), sizeof(std::uint64_t));
+            return csp_align_up(scratch + work, sizeof(std::uint64_t));
         }
 
         static inline std::size_t compute_spgemm_part_local_memory_bytes(const ComputeSpgemmPartConfig& config,

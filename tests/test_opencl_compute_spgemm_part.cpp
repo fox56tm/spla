@@ -1145,27 +1145,30 @@ TEST(OpenCLMxmComputeSpgemmPart, SixtyFourBitIndices) {
     const std::vector<uint64_t> indices_b = {0ull, 1ull, 2ull, 1ull, 0ull, 2ull};
     const std::vector<int>      values_b  = {10, 20, 30, 40, 50, 60};
 
-    const RunResult result = run_kernel<int, uint64_t>(offsets_a, indices_a, values_a,
-                                                       offsets_b, indices_b, values_b,
-                                                       0u, 2u, 3u, 0u, 0u, config);
-    ASSERT_EQ(result.completion[0], kDone);
-    ASSERT_EQ(result.pointer_alloc, 2u);
+    for (uint mode : {0u, 1u}) {
+        config.sort_type_mode  = mode;
+        const RunResult result = run_kernel<int, uint64_t>(offsets_a, indices_a, values_a,
+                                                           offsets_b, indices_b, values_b,
+                                                           0u, 2u, 3u, 0u, 0u, config);
+        ASSERT_EQ(result.completion[0], kDone) << "mode " << mode;
+        ASSERT_EQ(result.pointer_alloc, 2u) << "mode " << mode;
 
-    uint64_t direct_pointer = 0u;
-    for (uint64_t pointer : result.pointers) {
-        if (pointer != 0u && read_at<uint>(result.pool, static_cast<std::size_t>(pointer) + 12u) == 0xFFFFFFFFu) {
-            direct_pointer = pointer;
-            break;
+        uint64_t direct_pointer = 0u;
+        for (uint64_t pointer : result.pointers) {
+            if (pointer != 0u && read_at<uint>(result.pool, static_cast<std::size_t>(pointer) + 12u) == 0xFFFFFFFFu) {
+                direct_pointer = pointer;
+                break;
+            }
         }
+        ASSERT_NE(direct_pointer, 0u) << "mode " << mode;
+        EXPECT_EQ(read_at<uint64_t>(result.pool, static_cast<std::size_t>(direct_pointer)), 0u) << "mode " << mode;
+        EXPECT_EQ(read_at<uint>(result.pool, static_cast<std::size_t>(direct_pointer) + 8u), 3u) << "mode " << mode;
+        EXPECT_EQ(read_at<uint64_t>(result.pool, static_cast<std::size_t>(direct_pointer) + 32u), 0u) << "mode " << mode;
+        EXPECT_EQ(read_at<uint64_t>(result.pool, static_cast<std::size_t>(direct_pointer) + 40u), 0u) << "mode " << mode;
+        EXPECT_EQ(read_at<int>(result.pool, static_cast<std::size_t>(direct_pointer) + 48u), 1) << "mode " << mode;
+        EXPECT_EQ(result.row_counts[0], 1u) << "mode " << mode;
+        EXPECT_EQ(result.row_counts[1], 1u) << "mode " << mode;
     }
-    ASSERT_NE(direct_pointer, 0u);
-    EXPECT_EQ(read_at<uint64_t>(result.pool, static_cast<std::size_t>(direct_pointer)), 0u);
-    EXPECT_EQ(read_at<uint>(result.pool, static_cast<std::size_t>(direct_pointer) + 8u), 3u);
-    EXPECT_EQ(read_at<uint64_t>(result.pool, static_cast<std::size_t>(direct_pointer) + 32u), 0u);
-    EXPECT_EQ(read_at<uint64_t>(result.pool, static_cast<std::size_t>(direct_pointer) + 40u), 0u);
-    EXPECT_EQ(read_at<int>(result.pool, static_cast<std::size_t>(direct_pointer) + 48u), 1);
-    EXPECT_EQ(result.row_counts[0], 1u);
-    EXPECT_EQ(result.row_counts[1], 1u);
 }
 
 TEST(OpenCLMxmComputeSpgemmPart, DirectChunkMixedValueWidth) {
@@ -1235,6 +1238,98 @@ TEST(OpenCLMxmComputeSpgemmPart, SixtyFourBitValues) {
     ASSERT_EQ(chunk.entries.size(), 1u);
     EXPECT_EQ(chunk.entries[0].first, 0u);
     EXPECT_EQ(chunk.entries[0].second, 4294967297ull * 3ull);
+}
+
+TEST(OpenCLMxmComputeSpgemmPart, LargeCombineBatchBeyondRetainWindow) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    ASSERT_GE(accelerator->get_max_wgs(), kThreads);
+
+    auto       config       = make_config<int>();
+    const uint output_count = config.threads * config.nnz_per_thread;
+    ASSERT_GT(output_count, config.threads * config.retain_elements_per_thread);
+
+    std::vector<uint> offsets_a = {0u, output_count};
+    std::vector<uint> indices_a(output_count);
+    std::vector<int>  values_a(output_count, 1);
+    std::vector<uint> offsets_b(output_count + 1u);
+    std::vector<uint> indices_b(output_count);
+    std::vector<int>  values_b(output_count, 1);
+    for (uint i = 0u; i < output_count; ++i) {
+        indices_a[i] = i;
+        offsets_b[i] = i;
+        indices_b[i] = i;
+    }
+    offsets_b[output_count] = output_count;
+
+    auto& queue   = accelerator->get_queue_default();
+    auto  buffers = make_buffers(queue, config, offsets_a, indices_a, values_a,
+                                 offsets_b, indices_b, values_b, 0u, 1u, 0u, 0u, 0u, 8192u);
+    ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, buffers), spla::Status::Ok);
+
+    const RunResult result = read_result(queue, config, buffers, 8192u, kPointerCapacity, kOutputRows);
+    ASSERT_EQ(result.completion[0], kDone);
+    ASSERT_EQ(result.pointer_alloc, 1u);
+    const ChunkInfo chunk = find_chunk(result, 0u, false);
+    ASSERT_EQ(chunk.num, output_count);
+    EXPECT_EQ(result.row_counts[0], output_count);
+
+    std::map<std::pair<uint, uint>, int> expected;
+    for (uint i = 0u; i < output_count; ++i) {
+        expected[{0u, i}] = 1;
+    }
+    EXPECT_EQ(decode_entries(result, chunk), expected);
+}
+
+TEST(OpenCLMxmComputeSpgemmPart, EncodedRowsWithDirectSplit) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    ASSERT_GE(accelerator->get_max_wgs(), kThreads);
+
+    auto config                       = make_config<int>();
+    config.sort_type_mode             = 1;
+    config.threads                    = kThreads;
+    config.nnz_per_thread             = 1u;
+    config.input_elements_per_thread  = 1u;
+    config.retain_elements_per_thread = 1u;
+
+    constexpr uint rows         = 200001u;
+    constexpr uint first_direct = 100000u;
+    constexpr uint last_direct  = 110000u;
+    constexpr uint last_row     = 200000u;
+
+    std::vector<uint> offsets_a(rows + 1u, 0u);
+    std::fill(offsets_a.begin() + first_direct + 1u, offsets_a.begin() + last_direct + 1u, 1u);
+    std::fill(offsets_a.begin() + last_direct + 1u, offsets_a.begin() + last_row + 1u, 2u);
+    offsets_a[last_row + 1u]          = 3u;
+    const std::vector<uint> indices_a = {0u, 1u, 2u};
+    const std::vector<int>  values_a  = {1, 1, 1};
+    const std::vector<uint> offsets_b = {0u, 2u, 4u, 5u};
+    const std::vector<uint> indices_b = {0u, 1u, 2u, 3u, 4u};
+    const std::vector<int>  values_b  = {1, 1, 1, 1, 1};
+
+    auto& queue   = accelerator->get_queue_default();
+    auto  buffers = make_buffers(queue, config, offsets_a, indices_a, values_a,
+                                 offsets_b, indices_b, values_b, first_direct, last_row, 2u, 0u, 0u,
+                                 8192u, kPointerCapacity, rows);
+    ASSERT_EQ(spla::cl_mxm::validate_compute_spgemm_part_config(
+                      config, spla::cl_mxm::current_compute_spgemm_part_limits(), rows, 3u),
+              spla::Status::Ok);
+    ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, buffers), spla::Status::Ok);
+
+    const RunResult result = read_result(queue, config, buffers, 8192u, kPointerCapacity, rows);
+    ASSERT_EQ(result.completion[0], kDone);
+    EXPECT_EQ(result.pointer_alloc, 3u);
+    EXPECT_NE(find_pointer(result, first_direct, true), 0u);
+    EXPECT_NE(find_pointer(result, last_direct, true), 0u);
+
+    const ChunkInfo chunk = find_chunk(result, last_row, false);
+    ASSERT_EQ(chunk.num, 1u);
+    EXPECT_EQ(result.row_counts[last_row], 1u);
+    const std::map<std::pair<uint, uint>, int> expected = {{{last_row, 4u}, 1}};
+    EXPECT_EQ(decode_entries(result, chunk), expected);
 }
 
 TEST(OpenCLMxmComputeSpgemmPart, WrapperConfigAndValidation) {

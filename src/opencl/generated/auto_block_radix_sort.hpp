@@ -82,6 +82,7 @@ static const char source_block_radix_sort[] = R"(
             for (uint i = 0u; i < items; ++i) {                                                                      \
                 ranks[i] = global_prefix[digits[i]] + same_prefix[digits[i]] + prefixes[i];                         \
             }                                                                                                       \
+            barrier(CLK_LOCAL_MEM_FENCE);                                                                          \
                                                                                                                     \
             for (uint i = 0u; i < items; ++i) {                                                                      \
                 const uint slot               = exchange_addr(ranks[i]);                                            \
