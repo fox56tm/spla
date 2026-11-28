@@ -4,6 +4,7 @@
 #include <core/top.hpp>
 #include <core/ttype.hpp>
 #include <opencl/cl_accelerator.hpp>
+#include <opencl/cl_mxm_chunk.hpp>
 #include <opencl/cl_program_builder.hpp>
 #include <opencl/cl_work_distribution.hpp>
 #include <opencl/generated/auto_mxm_chunks_to_csr.hpp>
@@ -113,6 +114,12 @@ namespace spla {
                 buffers.row_slots >= std::numeric_limits<uint>::max()) {
                 return Status::InvalidArgument;
             }
+            ChunkConfig chunk_config;
+            chunk_config.value_type = config.value_type;
+            chunk_config.index_bits = config.index_bits;
+            if (buffers.chunk_size < make_chunk_layout(chunk_config).header_bytes) {
+                return Status::InvalidArgument;
+            }
             const auto value_bytes        = static_cast<std::size_t>(config.value_type->get_size());
             const auto direct_value_bytes = static_cast<std::size_t>(config.direct_value_type->get_size());
             const auto index_bytes        = static_cast<std::size_t>(config.index_bits / 8u);
@@ -154,11 +161,11 @@ namespace spla {
 
         static inline Status chunks_to_csr(cl::CommandQueue&         queue,
                                            const ChunksToCsrConfig&  config,
-                                           const ChunksToCsrBuffers& buffers) {
+                                           const ChunksToCsrBuffers& buffers,
+                                           const ChunksToCsrLimits&  limits = current_chunks_to_csr_limits()) {
             if (get_acc_cl() == nullptr) {
                 return Status::NoAcceleration;
             }
-            const auto limits = current_chunks_to_csr_limits();
             const auto status = validate_chunks_to_csr_config(config, limits);
             if (status != Status::Ok) {
                 return status;
@@ -185,7 +192,17 @@ namespace spla {
             kernel.setArg(5, buffers.value_out);
             kernel.setArg(6, buffers.index_out);
             kernel.setArg(7, buffers.result_offsets);
-            queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(global), cl::NDRange(local));
+#ifdef CL_HPP_ENABLE_EXCEPTIONS
+            try {
+                queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(global), cl::NDRange(local));
+            } catch (const cl::Error&) {
+                return Status::Error;
+            }
+#else
+            if (queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(global), cl::NDRange(local)) != CL_SUCCESS) {
+                return Status::Error;
+            }
+#endif
             return Status::Ok;
         }
 

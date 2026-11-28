@@ -344,6 +344,10 @@ namespace {
         return config;
     }
 
+    spla::cl_mxm::ChunksToCsrLimits make_limits(const CaseSpec& spec) {
+        return spla::cl_mxm::ChunksToCsrLimits{spec.global_items / spec.local_size, spec.local_size};
+    }
+
     template<typename V, typename I>
     spla::cl_mxm::ChunksToCsrBuffers make_buffers(cl::CommandQueue&     queue,
                                                   const CaseSpec&       spec,
@@ -378,8 +382,9 @@ namespace {
         std::vector<I> initial_indices(kOutputSlots, static_cast<I>(kIndexSentinel));
 
         const auto config  = make_config(spec);
+        const auto limits  = make_limits(spec);
         auto       buffers = make_buffers(queue, spec, prepared, values, initial_indices);
-        EXPECT_EQ(spla::cl_mxm::chunks_to_csr(queue, config, buffers), spla::Status::Ok);
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr(queue, config, buffers, limits), spla::Status::Ok);
 
         values                              = read_buffer<V>(queue, buffers.value_out, kOutputSlots);
         const std::vector<uint64_t> indices = read_indices(queue, buffers.index_out, spec.index_kind);
@@ -498,6 +503,23 @@ namespace {
         expect_case(spec);
     }
 
+    TEST(OpenClMxmChunksToCsrKernel, StartingOffsetSkipsConsumedTrims) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets = {0u, 10u, 20u, 60u};
+        spec.pointer_alloc  = 1u;
+
+        ChunkSpec chunk      = ordinary(1u, {91u, 92u, 93u}, {1.0, 2.0, 3.0});
+        chunk.has_starting   = true;
+        chunk.starting       = 4u;
+        chunk.first_consumed = true;
+        chunk.first_count    = 1u;
+        chunk.last_consumed  = true;
+        chunk.last_count     = 1u;
+        spec.chunks.push_back(chunk);
+        expect_case(spec);
+    }
+
     TEST(OpenClMxmChunksToCsrKernel, ConsumedFirstCount) {
         ASSERT_TRUE(ensure_opencl());
         CaseSpec spec;
@@ -558,6 +580,18 @@ namespace {
         expect_case(spec);
     }
 
+    TEST(OpenClMxmChunksToCsrKernel, DirectChunkWideIndices) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets = {0u, 20u, 60u};
+        spec.pointer_alloc  = 1u;
+        spec.index_kind     = IndexKind::I64;
+        spec.chunks.push_back(direct(1u,
+                                     {0x100000011ull, 0x100000012ull, 0x100000013ull},
+                                     {7.0, 8.0, 9.0}));
+        expect_case(spec);
+    }
+
     TEST(OpenClMxmChunksToCsrKernel, NonIntValueType) {
         ASSERT_TRUE(ensure_opencl());
         CaseSpec spec;
@@ -587,6 +621,8 @@ namespace {
         for (uint i = 0u; i < 9u; ++i) {
             spec.chunks.push_back(ordinary(i + 1u, {100ull + i}, {static_cast<double>(i + 1u)}));
         }
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr_global_work_items(make_config(spec), make_limits(spec)),
+                  spec.global_items);
         expect_case(spec);
     }
 
@@ -598,6 +634,88 @@ namespace {
         spec.value_kind        = ValueKind::Int;
         spec.direct_value_kind = ValueKind::Float;
         spec.chunks.push_back(direct(1u, {71u, 72u, 73u}, {4.0, 5.0, 6.0}));
+        expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, InterleavedRows) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets = {0u, 10u, 20u, 30u, 40u, 60u};
+        spec.pointer_alloc  = 4u;
+        spec.chunks.push_back(ordinary(1u, {11u}, {1.0}));
+        spec.chunks.push_back(ordinary(3u, {13u}, {3.0}));
+        spec.chunks.push_back(ordinary(2u, {12u}, {2.0}));
+        spec.chunks.push_back(ordinary(4u, {14u}, {4.0}));
+        expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, ConsumedFirstCountCrossesRow) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets  = {0u, 10u, 20u, 30u, 60u};
+        spec.pointer_alloc   = 1u;
+        ChunkSpec chunk      = ordinary(1u, {21u, 22u, 23u, 24u}, {1.0, 2.0, 3.0, 4.0});
+        chunk.first_consumed = true;
+        chunk.first_count    = 2u;
+        spec.chunks.push_back(chunk);
+        expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, DirectChunkWithConsumedFirstCount) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets  = {0u, 10u, 20u, 60u};
+        spec.pointer_alloc   = 1u;
+        ChunkSpec chunk      = direct(1u, {41u, 42u, 43u}, {4.0, 5.0, 6.0});
+        chunk.first_consumed = true;
+        chunk.first_count    = 1u;
+        spec.chunks.push_back(chunk);
+        expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, OverlappingFirstLastTrims) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets  = {0u, 10u, 60u};
+        spec.pointer_alloc   = 1u;
+        ChunkSpec chunk      = ordinary(1u, {51u, 52u, 53u, 54u}, {1.0, 2.0, 3.0, 4.0});
+        chunk.first_consumed = true;
+        chunk.first_count    = 2u;
+        chunk.last_consumed  = true;
+        chunk.last_count     = 2u;
+        spec.chunks.push_back(chunk);
+        expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, LargeResultOffsetsSentinel) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets = {0u, 10u, static_cast<uint>(kOutputSlots - 1u)};
+        spec.pointer_alloc  = 1u;
+        spec.chunks.push_back(ordinary(2u, {61u}, {1.0}));
+        expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, UnsignedValueOutput) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets    = {0u, 10u, 60u};
+        spec.pointer_alloc     = 1u;
+        spec.value_kind        = ValueKind::UInt;
+        spec.direct_value_kind = ValueKind::UInt;
+        spec.chunks.push_back(ordinary(1u, {71u, 72u, 73u}, {1.0, 2.0, 3.0}));
+        expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, ExtraPointerAllocWithEmptyChunks) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets = {0u, 10u, 60u};
+        spec.pointer_alloc  = 4u;
+        spec.chunks.push_back(ordinary(1u, {81u, 82u}, {1.0, 2.0}));
+        for (uint i = 0u; i < 3u; ++i) {
+            spec.chunks.push_back(ordinary(1u, {}, {}));
+        }
         expect_case(spec);
     }
 
@@ -675,6 +793,7 @@ namespace {
         expect_invalid([](auto& buffers) { buffers.result_offsets = cl::Buffer(); });
 
         expect_invalid([&](auto& buffers) { buffers.chunks = make_buffer<unsigned char>(queue, 63u); });
+        expect_invalid([](auto& buffers) { buffers.chunk_size = 31u; });
         expect_invalid([](auto& buffers) { buffers.chunk_pointer_capacity = 3u; });
         expect_invalid([&](auto& buffers) { buffers.chunk_pointer_alloc = make_buffer<unsigned char>(queue, 1u); });
         expect_invalid([](auto& buffers) { buffers.direct_indices_count = 5u; });
@@ -682,6 +801,41 @@ namespace {
         expect_invalid([](auto& buffers) { buffers.output_count = 5u; });
         expect_invalid([&](auto& buffers) { buffers.result_offsets = make_buffer<uint>(queue, 3u); });
         expect_invalid([&](auto& buffers) { buffers.row_slots = 4u; });
+    }
+
+    TEST(OpenClMxmChunksToCsrWrapper, EntryPointStatuses) {
+        ASSERT_TRUE(ensure_opencl());
+        auto&      queue  = spla::get_acc_cl()->get_queue_default();
+        const auto config = make_validation_config();
+        const auto valid  = make_validation_buffers(queue, config);
+        const auto limits = spla::cl_mxm::ChunksToCsrLimits{4u, 256u};
+
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr(queue, config, valid, spla::cl_mxm::ChunksToCsrLimits{}),
+                  spla::Status::NoAcceleration);
+
+        auto bad_config       = config;
+        bad_config.index_bits = 16u;
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr(queue, bad_config, valid, limits),
+                  spla::Status::InvalidArgument);
+
+        auto bad_buffers      = valid;
+        bad_buffers.value_out = cl::Buffer();
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr(queue, config, bad_buffers, limits),
+                  spla::Status::InvalidArgument);
+    }
+
+    TEST(OpenClMxmChunksToCsrWrapper, PropagatesEnqueueFailure) {
+        ASSERT_TRUE(ensure_opencl());
+        auto&            queue  = spla::get_acc_cl()->get_queue_default();
+        const auto       config = make_validation_config();
+        const auto       valid  = make_validation_buffers(queue, config);
+        cl::CommandQueue invalid_queue;
+
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr(invalid_queue,
+                                              config,
+                                              valid,
+                                              spla::cl_mxm::ChunksToCsrLimits{4u, 256u}),
+                  spla::Status::Error);
     }
 
     TEST(OpenClMxmChunksToCsrWrapper, OccupancyDerivedGrid) {
