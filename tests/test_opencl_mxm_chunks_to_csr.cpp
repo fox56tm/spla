@@ -1,0 +1,605 @@
+/**********************************************************************************/
+/* This file is part of spla project                                              */
+/* https://github.com/SparseLinearAlgebra/spla                                    */
+/**********************************************************************************/
+/* MIT License                                                                    */
+/*                                                                                */
+/* Copyright (c) 2023 SparseLinearAlgebra                                         */
+/*                                                                                */
+/* Permission is hereby granted, free of charge, to any person obtaining a copy   */
+/* of this software and associated documentation files (the "Software"), to deal  */
+/* in the Software without restriction, including without limitation the rights   */
+/* to use, copy, modify, merge, publish, distribute, sublicense, and/or sell      */
+/* copies of the Software, and to permit persons to whom the Software is          */
+/* furnished to do so, subject to the following conditions:                       */
+/*                                                                                */
+/* The above copyright notice and this permission notice shall be included in all */
+/* copies or substantial portions of the Software.                                */
+/*                                                                                */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR     */
+/* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,       */
+/* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE    */
+/* AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER         */
+/* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,  */
+/* OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE  */
+/* SOFTWARE.                                                                      */
+/**********************************************************************************/
+
+#include "test_common.hpp"
+
+#include <spla.hpp>
+
+#include <core/ttype.hpp>
+#include <opencl/cl_program_builder.hpp>
+#include <opencl/generated/auto_mxm_chunks_to_csr.hpp>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using uint = spla::uint;
+
+namespace {
+
+    constexpr std::size_t kPoolBytes     = 1024u;
+    constexpr std::size_t kOutputSlots   = 64u;
+    constexpr uint        kConsumedFlag  = 0x80000000u;
+    constexpr uint        kStartingFlag  = 0x40000000u;
+    constexpr uint        kOffsetMask    = 0x3FFFFFFFu;
+    constexpr uint        kDirectLast    = 0xFFFFFFFFu;
+    constexpr uint64_t    kIndexSentinel = 0xFEEEFEEEu;
+
+    struct OversizedType {
+        unsigned char bytes[16];
+    };
+
+    enum class ValueKind {
+        Int,
+        UInt,
+        Float
+    };
+
+    enum class IndexKind {
+        I32,
+        I64
+    };
+
+    struct ChunkSpec {
+        uint                  firstrow       = 0u;
+        uint                  num            = 0u;
+        uint                  first_count    = 0u;
+        uint                  last_count     = 0u;
+        uint                  sort_key       = 0u;
+        bool                  has_starting   = false;
+        uint                  starting       = 0u;
+        bool                  first_consumed = false;
+        bool                  last_consumed  = false;
+        bool                  direct         = false;
+        uint                  direct_idx_off = 0u;
+        uint                  direct_val_off = 0u;
+        std::vector<uint64_t> indices;
+        std::vector<double>   values;
+    };
+
+    struct CaseSpec {
+        std::vector<ChunkSpec> chunks;
+        std::vector<uint>      result_offsets;
+        uint                   pointer_alloc     = 0u;
+        uint                   global_items      = 4u;
+        uint                   local_size        = 4u;
+        ValueKind              value_kind        = ValueKind::Int;
+        ValueKind              direct_value_kind = ValueKind::Int;
+        IndexKind              index_kind        = IndexKind::I32;
+    };
+
+    struct PreparedCase {
+        std::vector<unsigned char> pool;
+        std::vector<uint64_t>      pointers;
+        std::vector<unsigned char> direct_indices;
+        std::vector<unsigned char> direct_values;
+        std::vector<double>        expected_values;
+        std::vector<uint64_t>      expected_indices;
+    };
+
+    struct CaseResult {
+        std::vector<double>   values;
+        std::vector<uint64_t> indices;
+        std::vector<double>   expected_values;
+        std::vector<uint64_t> expected_indices;
+    };
+
+    bool ensure_opencl() {
+        auto* library = spla::Library::get();
+        if (library->get_accelerator() != nullptr) {
+            return true;
+        }
+        return library->set_accelerator(spla::AcceleratorType::OpenCL) == spla::Status::Ok &&
+               library->get_accelerator() != nullptr;
+    }
+
+    std::size_t align16(std::size_t value) {
+        return (value + 15u) & ~std::size_t(15u);
+    }
+
+    uint value_bytes(ValueKind kind) {
+        (void) kind;
+        return 4u;
+    }
+
+    uint index_bytes(IndexKind kind) {
+        return kind == IndexKind::I64 ? 8u : 4u;
+    }
+
+    spla::ref_ptr<spla::Type> spla_type_for(ValueKind kind) {
+        switch (kind) {
+            case ValueKind::Int:
+                return spla::INT;
+            case ValueKind::UInt:
+                return spla::UINT;
+            case ValueKind::Float:
+                return spla::FLOAT;
+        }
+        return spla::INT;
+    }
+
+    double value_sentinel(ValueKind kind) {
+        switch (kind) {
+            case ValueKind::Int:
+                return -777.0;
+            case ValueKind::UInt:
+                return 4000000000.0;
+            case ValueKind::Float:
+                return -777.0;
+        }
+        return -777.0;
+    }
+
+    template<typename T>
+    void write_bytes(std::vector<unsigned char>& bytes, std::size_t offset, const T& value) {
+        std::memcpy(bytes.data() + offset, &value, sizeof(T));
+    }
+
+    void write_value(std::vector<unsigned char>& bytes, std::size_t offset, ValueKind kind, double value) {
+        switch (kind) {
+            case ValueKind::Int:
+                write_bytes<std::int32_t>(bytes, offset, static_cast<std::int32_t>(value));
+                break;
+            case ValueKind::UInt:
+                write_bytes<std::uint32_t>(bytes, offset, static_cast<std::uint32_t>(value));
+                break;
+            case ValueKind::Float:
+                write_bytes<float>(bytes, offset, static_cast<float>(value));
+                break;
+        }
+    }
+
+    void write_index(std::vector<unsigned char>& bytes, std::size_t offset, IndexKind kind, uint64_t value) {
+        if (kind == IndexKind::I64) {
+            write_bytes<std::uint64_t>(bytes, offset, value);
+        } else {
+            write_bytes<std::uint32_t>(bytes, offset, static_cast<std::uint32_t>(value));
+        }
+    }
+
+    template<typename T>
+    cl::Buffer make_buffer(cl::CommandQueue& queue, std::size_t count) {
+        return cl::Buffer(queue.getInfo<CL_QUEUE_CONTEXT>(), CL_MEM_READ_WRITE, count * sizeof(T));
+    }
+
+    template<typename T>
+    cl::Buffer make_initial_buffer(cl::CommandQueue& queue, const std::vector<T>& values, std::size_t slots = 0u) {
+        const std::size_t count = std::max<std::size_t>(values.size(), slots);
+        std::vector<T>    data(count, T{});
+        if (!values.empty()) {
+            std::copy(values.begin(), values.end(), data.begin());
+        }
+        return cl::Buffer(queue.getInfo<CL_QUEUE_CONTEXT>(),
+                          CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
+                          count * sizeof(T),
+                          data.data());
+    }
+
+    cl::Buffer make_byte_buffer(cl::CommandQueue& queue, const std::vector<unsigned char>& bytes) {
+        std::vector<unsigned char> data = bytes;
+        if (data.empty()) {
+            data.push_back(0u);
+        }
+        return cl::Buffer(queue.getInfo<CL_QUEUE_CONTEXT>(),
+                          CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
+                          data.size(),
+                          data.data());
+    }
+
+    template<typename T>
+    std::vector<T> read_buffer(cl::CommandQueue& queue, cl::Buffer& buffer, std::size_t count) {
+        std::vector<T> result(count, T{});
+        queue.enqueueReadBuffer(buffer, CL_TRUE, 0u, count * sizeof(T), result.data());
+        return result;
+    }
+
+    std::vector<uint64_t> read_indices(cl::CommandQueue& queue, cl::Buffer& buffer, IndexKind kind) {
+        if (kind == IndexKind::I64) {
+            return read_buffer<std::uint64_t>(queue, buffer, kOutputSlots);
+        }
+        const auto narrow = read_buffer<std::uint32_t>(queue, buffer, kOutputSlots);
+        return std::vector<uint64_t>(narrow.begin(), narrow.end());
+    }
+
+    std::size_t chunk_bytes(const ChunkSpec& chunk, const CaseSpec& spec) {
+        if (chunk.direct) {
+            return align16(64u);
+        }
+        return align16(32u + std::size_t(chunk.num) *
+                                     (value_bytes(spec.value_kind) + index_bytes(spec.index_kind)));
+    }
+
+    void write_chunk(std::vector<unsigned char>& pool,
+                     std::size_t                 offset,
+                     const ChunkSpec&            chunk,
+                     const CaseSpec&             spec) {
+        uint first_count = chunk.first_count;
+        if (chunk.has_starting) {
+            first_count = (chunk.starting & kOffsetMask) | kStartingFlag;
+        }
+        if (chunk.first_consumed) {
+            first_count |= kConsumedFlag;
+        }
+        uint last_count = chunk.last_count;
+        if (chunk.last_consumed) {
+            last_count |= kConsumedFlag;
+        }
+        if (chunk.direct) {
+            last_count = kDirectLast;
+        }
+
+        write_index(pool, offset, spec.index_kind, chunk.firstrow);
+        write_bytes<std::uint32_t>(pool, offset + index_bytes(spec.index_kind), chunk.num);
+        write_bytes<std::uint32_t>(pool,
+                                   offset + index_bytes(spec.index_kind) + 4u,
+                                   last_count);
+        write_bytes<std::uint32_t>(pool,
+                                   offset + index_bytes(spec.index_kind) + 8u,
+                                   first_count);
+        write_bytes<std::uint32_t>(pool,
+                                   offset + index_bytes(spec.index_kind) + 12u,
+                                   chunk.sort_key);
+
+        if (chunk.direct) {
+            write_bytes<std::uint64_t>(pool, offset + 32u, static_cast<std::uint64_t>(chunk.direct_idx_off));
+            write_bytes<std::uint64_t>(pool, offset + 40u, static_cast<std::uint64_t>(chunk.direct_val_off));
+            write_value(pool, offset + 48u, spec.direct_value_kind, 1.0);
+            return;
+        }
+
+        const std::size_t value_offset = offset + 24u;
+        const std::size_t index_offset = value_offset + std::size_t(chunk.num) * value_bytes(spec.value_kind);
+        for (uint i = 0u; i < chunk.num; ++i) {
+            write_value(pool, value_offset + std::size_t(i) * value_bytes(spec.value_kind),
+                        spec.value_kind, chunk.values[i]);
+            write_index(pool, index_offset + std::size_t(i) * index_bytes(spec.index_kind),
+                        spec.index_kind, chunk.indices[i]);
+        }
+    }
+
+    PreparedCase prepare(const CaseSpec& spec) {
+        PreparedCase prepared;
+        prepared.pool.assign(kPoolBytes, 0u);
+        prepared.expected_values.assign(kOutputSlots, value_sentinel(spec.value_kind));
+        prepared.expected_indices.assign(kOutputSlots, kIndexSentinel);
+
+        std::size_t cursor = 16u;
+        for (const ChunkSpec& source : spec.chunks) {
+            ChunkSpec chunk = source;
+            if (chunk.direct) {
+                chunk.direct_idx_off = static_cast<uint>(prepared.direct_indices.size());
+                chunk.direct_val_off = static_cast<uint>(prepared.direct_values.size());
+                for (const uint64_t index : chunk.indices) {
+                    const std::size_t position = prepared.direct_indices.size();
+                    prepared.direct_indices.resize(position + index_bytes(spec.index_kind));
+                    write_index(prepared.direct_indices, position, spec.index_kind, index);
+                }
+                for (const double value : chunk.values) {
+                    const std::size_t position = prepared.direct_values.size();
+                    prepared.direct_values.resize(position + value_bytes(spec.direct_value_kind));
+                    write_value(prepared.direct_values, position, spec.direct_value_kind, value);
+                }
+            }
+
+            const std::size_t offset = cursor;
+            cursor += chunk_bytes(chunk, spec);
+            prepared.pointers.push_back(static_cast<std::uint64_t>(offset));
+            write_chunk(prepared.pool, offset, chunk, spec);
+
+            uint       chunksize = chunk.num;
+            uint       skip      = 0u;
+            uint64_t   firstrow  = chunk.firstrow;
+            const uint starting  = chunk.has_starting ? (chunk.starting & kOffsetMask) : 0u;
+            if (starting == 0u) {
+                if (chunk.first_consumed) {
+                    skip = chunk.first_count & ~(kConsumedFlag | kStartingFlag);
+                    chunksize -= skip;
+                    ++firstrow;
+                }
+                if (chunk.last_consumed && !chunk.direct) {
+                    chunksize -= chunk.last_count & ~kConsumedFlag;
+                }
+            }
+            const uint writeoffset = starting + spec.result_offsets[static_cast<std::size_t>(firstrow)];
+            for (uint i = 0u; i < chunksize; ++i) {
+                prepared.expected_values[writeoffset + i]  = chunk.values[skip + i];
+                prepared.expected_indices[writeoffset + i] = chunk.indices[skip + i];
+            }
+        }
+        return prepared;
+    }
+
+    struct KernelBuffers {
+        cl::Buffer chunks;
+        cl::Buffer chunks_pointers;
+        cl::Buffer chunk_pointer_alloc;
+        cl::Buffer direct_indices_base;
+        cl::Buffer direct_values_base;
+        cl::Buffer value_out;
+        cl::Buffer index_out;
+        cl::Buffer result_offsets;
+        uint       chunk_size             = 0u;
+        uint       chunk_pointer_capacity = 0u;
+        uint       row_slots              = 0u;
+        uint       output_count           = 0u;
+        uint       direct_indices_count   = 0u;
+        uint       direct_values_count    = 0u;
+    };
+
+    const char* value_cpp(ValueKind kind) {
+        switch (kind) {
+            case ValueKind::Int:
+                return "int";
+            case ValueKind::UInt:
+                return "uint";
+            case ValueKind::Float:
+                return "float";
+        }
+        return "int";
+    }
+
+    template<typename V, typename I>
+    KernelBuffers make_buffers(cl::CommandQueue&     queue,
+                               const CaseSpec&       spec,
+                               const PreparedCase&   prepared,
+                               const std::vector<V>& values,
+                               const std::vector<I>& initial_indices) {
+        KernelBuffers buffers;
+        buffers.chunks              = make_initial_buffer<unsigned char>(queue, prepared.pool);
+        buffers.direct_indices_base = make_byte_buffer(queue, prepared.direct_indices);
+        buffers.direct_values_base  = make_byte_buffer(queue, prepared.direct_values);
+        buffers.chunks_pointers     = make_initial_buffer<std::uint64_t>(
+                queue, prepared.pointers, std::max<std::size_t>(prepared.pointers.size(), 1u));
+        buffers.chunk_pointer_alloc = make_initial_buffer<uint>(queue, std::vector<uint>{spec.pointer_alloc});
+        buffers.value_out           = make_initial_buffer<V>(queue, values);
+        buffers.index_out           = make_initial_buffer<I>(queue, initial_indices);
+        buffers.result_offsets      = make_initial_buffer<uint>(queue, spec.result_offsets);
+
+        buffers.chunk_size             = static_cast<uint>(prepared.pool.size());
+        buffers.chunk_pointer_capacity = static_cast<uint>(std::max<std::size_t>(prepared.pointers.size(), 1u));
+        buffers.row_slots              = static_cast<uint>(spec.result_offsets.size() - 1u);
+        buffers.output_count           = static_cast<uint>(kOutputSlots);
+        buffers.direct_indices_count   = static_cast<uint>(prepared.direct_indices.size() / index_bytes(spec.index_kind));
+        buffers.direct_values_count    = static_cast<uint>(prepared.direct_values.size() / value_bytes(spec.direct_value_kind));
+        return buffers;
+    }
+
+    template<typename V, typename I>
+    CaseResult run_typed(const CaseSpec& spec, const PreparedCase& prepared) {
+        auto*          accelerator = spla::get_acc_cl();
+        auto&          queue       = accelerator->get_queue_default();
+        std::vector<V> values(kOutputSlots, static_cast<V>(value_sentinel(spec.value_kind)));
+        std::vector<I> initial_indices(kOutputSlots, static_cast<I>(kIndexSentinel));
+
+        auto buffers = make_buffers(queue, spec, prepared, values, initial_indices);
+
+        spla::CLProgramBuilder builder;
+        builder.set_name("mxm_chunks_to_csr")
+                .add_define("CTC_VALUE_TYPE", value_cpp(spec.value_kind))
+                .add_define("CTC_DIRECT_VALUE_TYPE", value_cpp(spec.direct_value_kind))
+                .add_define("CTC_INDEX_BITS", static_cast<int>(spec.index_kind == IndexKind::I64 ? 64u : 32u))
+                .set_source(source_mxm_chunks_to_csr);
+        builder.acquire();
+        auto kernel = builder.make_kernel("spla_mxm_chunks_to_csr_kernel");
+        kernel.setArg(0, buffers.chunks);
+        kernel.setArg(1, buffers.chunks_pointers);
+        kernel.setArg(2, buffers.chunk_pointer_alloc);
+        kernel.setArg(3, buffers.direct_indices_base);
+        kernel.setArg(4, buffers.direct_values_base);
+        kernel.setArg(5, buffers.value_out);
+        kernel.setArg(6, buffers.index_out);
+        kernel.setArg(7, buffers.result_offsets);
+        queue.enqueueNDRangeKernel(kernel,
+                                   cl::NullRange,
+                                   cl::NDRange(spec.global_items),
+                                   cl::NDRange(spec.local_size));
+
+        values                              = read_buffer<V>(queue, buffers.value_out, kOutputSlots);
+        const std::vector<uint64_t> indices = read_indices(queue, buffers.index_out, spec.index_kind);
+
+        CaseResult result;
+        result.values.assign(values.begin(), values.end());
+        result.indices          = indices;
+        result.expected_values  = prepared.expected_values;
+        result.expected_indices = prepared.expected_indices;
+        return result;
+    }
+
+    CaseResult run_case(const CaseSpec& spec, const PreparedCase& prepared) {
+        if (spec.index_kind == IndexKind::I64) {
+            if (spec.value_kind == ValueKind::Float) {
+                return run_typed<float, std::uint64_t>(spec, prepared);
+            }
+            if (spec.value_kind == ValueKind::UInt) {
+                return run_typed<std::uint32_t, std::uint64_t>(spec, prepared);
+            }
+            return run_typed<std::int32_t, std::uint64_t>(spec, prepared);
+        }
+
+        if (spec.value_kind == ValueKind::Float) {
+            return run_typed<float, std::uint32_t>(spec, prepared);
+        }
+        if (spec.value_kind == ValueKind::UInt) {
+            return run_typed<std::uint32_t, std::uint32_t>(spec, prepared);
+        }
+        return run_typed<std::int32_t, std::uint32_t>(spec, prepared);
+    }
+
+    void expect_case(const CaseSpec& spec) {
+        const PreparedCase prepared = prepare(spec);
+        const CaseResult   result   = run_case(spec, prepared);
+
+        ASSERT_EQ(result.values.size(), kOutputSlots);
+        ASSERT_EQ(result.indices.size(), kOutputSlots);
+        ASSERT_EQ(result.expected_values.size(), kOutputSlots);
+        ASSERT_EQ(result.expected_indices.size(), kOutputSlots);
+        for (std::size_t i = 0u; i < kOutputSlots; ++i) {
+            EXPECT_DOUBLE_EQ(result.values[i], result.expected_values[i]) << "value slot " << i;
+            EXPECT_EQ(result.indices[i], result.expected_indices[i]) << "index slot " << i;
+        }
+    }
+
+    ChunkSpec ordinary(uint firstrow, const std::vector<uint64_t>& indices, const std::vector<double>& values) {
+        ChunkSpec chunk;
+        chunk.firstrow = firstrow;
+        chunk.num      = static_cast<uint>(indices.size());
+        chunk.indices  = indices;
+        chunk.values   = values;
+        return chunk;
+    }
+
+    ChunkSpec direct(uint firstrow, const std::vector<uint64_t>& indices, const std::vector<double>& values) {
+        ChunkSpec chunk   = ordinary(firstrow, indices, values);
+        chunk.direct      = true;
+        chunk.first_count = chunk.num;
+        return chunk;
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, PlainChunk) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets = {0u, 10u, 20u, 60u};
+        spec.pointer_alloc  = 1u;
+        spec.chunks.push_back(ordinary(1u, {11u, 12u, 13u}, {1.0, 2.0, 3.0}));
+        expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, SeveralChunksWithStartingOffset) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets = {0u, 10u, 60u};
+        spec.pointer_alloc  = 2u;
+
+        ChunkSpec first     = ordinary(1u, {101u, 102u}, {1.0, 2.0});
+        first.has_starting  = true;
+        first.starting      = 2u;
+        ChunkSpec second    = ordinary(1u, {103u, 104u}, {3.0, 4.0});
+        second.has_starting = true;
+        second.starting     = 6u;
+        spec.chunks.push_back(first);
+        spec.chunks.push_back(second);
+        expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, ConsumedFirstCount) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets = {0u, 10u, 30u, 60u};
+        spec.pointer_alloc  = 1u;
+
+        ChunkSpec chunk      = ordinary(1u, {21u, 22u, 23u, 24u, 25u}, {1.0, 2.0, 3.0, 4.0, 5.0});
+        chunk.first_consumed = true;
+        chunk.first_count    = 2u;
+        spec.chunks.push_back(chunk);
+        expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, ConsumedLastCount) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets = {0u, 10u, 60u};
+        spec.pointer_alloc  = 1u;
+
+        ChunkSpec chunk     = ordinary(1u, {31u, 32u, 33u, 34u, 35u}, {1.0, 2.0, 3.0, 4.0, 5.0});
+        chunk.last_consumed = true;
+        chunk.last_count    = 2u;
+        spec.chunks.push_back(chunk);
+        expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, DirectChunk) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets = {0u, 10u, 60u};
+        spec.pointer_alloc  = 1u;
+        spec.chunks.push_back(direct(1u, {41u, 42u, 43u}, {4.0, 5.0, 6.0}));
+        expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, ZeroLengthEffectiveChunk) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets = {0u, 10u, 60u};
+        spec.pointer_alloc  = 1u;
+
+        ChunkSpec chunk      = ordinary(1u, {51u, 52u, 53u, 54u}, {1.0, 2.0, 3.0, 4.0});
+        chunk.first_consumed = true;
+        chunk.first_count    = 4u;
+        spec.chunks.push_back(chunk);
+        expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, WideIndices) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets = {0u, 20u, 60u};
+        spec.pointer_alloc  = 1u;
+        spec.index_kind     = IndexKind::I64;
+        spec.chunks.push_back(ordinary(1u,
+                                       {0x100000005ull, 0x100000006ull, 0x100000007ull},
+                                       {7.0, 8.0, 9.0}));
+        expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, NonIntValueType) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets    = {0u, 20u, 60u};
+        spec.pointer_alloc     = 1u;
+        spec.value_kind        = ValueKind::Float;
+        spec.direct_value_kind = ValueKind::Float;
+        spec.chunks.push_back(ordinary(1u, {61u, 62u, 63u}, {1.5, -2.25, 3.75}));
+        expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, ZeroPointerAlloc) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets = {0u, 60u};
+        spec.pointer_alloc  = 0u;
+        expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, GridStrideBeyondWorkgroupCount) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets = {0u, 20u, 21u, 22u, 23u, 24u, 25u, 26u, 27u, 28u, 60u};
+        spec.pointer_alloc  = 9u;
+        spec.global_items   = 4u;
+        spec.local_size     = 2u;
+        for (uint i = 0u; i < 9u; ++i) {
+            spec.chunks.push_back(ordinary(i + 1u, {100ull + i}, {static_cast<double>(i + 1u)}));
+        }
+        expect_case(spec);
+    }
+
+}// namespace
+
+SPLA_GTEST_MAIN_WITH_FINALIZE
