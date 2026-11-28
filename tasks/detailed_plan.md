@@ -96,3 +96,10 @@ S1 and S2 are staged code increments of the same final kernel, not a decision to
 ### Scope boundaries
 
 Host-side pool growth, pointer-array growth and the three-recovery limit remain outside this task; they belong to the later `Multiply.cuh` host port. Merge-case routing, identity removal and final CSR assembly remain owned by the earlier merge and ChunksToCSR tasks.
+
+### S1 implementation findings
+
+- `spla_sac_combine_entries` distributes the globally sorted results across work-items. `allocData` therefore has to be accumulated into shared `CspCommon.alloc_data`; deriving it from one work-item's `entries[]` emits only that work-item's slice.
+- `SAC_SAME_ROW(a,b) == false` clears the whole upper 16 bits of the previous state, so `state >> CSP_SAC_ROW_COUNT_SHIFT` is already the count of the current row. Only row-end results may contribute to `output_row_count` and chunk first/last count fields; non-row-end slots must be stored as zero before emission.
+- The direct test uses `CSP_MERGE_MAX_PATH_OPTIONS=1`. Larger merge-path options raise the radix-sort and combine local-memory footprint; with the GALATIC default of 8 the program fails to build on the Intel UHD Graphics device used locally. S3 wrapper validation must derive the option from device local-memory limits instead of hard-coding the GALATIC default.
+- The single-block plus-times fixture emits seven results: row 0 has `(0,0)=160`, `(0,1)=60`, `(0,2)=100`; row 1 has `(1,1)=240`, `(1,2)=280`; row 2 has `(2,1)=510`, `(2,2)=620`. These values are the semiring sums over CSR input entries and include identity results, which are intentionally not filtered by compute.
