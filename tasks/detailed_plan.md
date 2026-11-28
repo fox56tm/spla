@@ -17,15 +17,15 @@ Task #287 fixes four divergences between `src/opencl/kernels/mxm_compute_spgemm_
 - Staged and split chunks publish row values and row chunk counts only when `row < rows`.
 - Direct chunks use the same guard because they publish into the same row-count arrays.
 - Buffer validation is unchanged: `offsets_a` still requires `rows + 1` entries, and callers may pass a larger buffer.
-- The extra A row is ignored by work collection when `row == rows` because its lower bound clamps to `offsets_a[rows]`.
+- Entries from A rows at or beyond `rows` are encoded with the out-of-range row value `rows`; both direct allocation and combine work skip them before any row publication.
 
-**Finding:** `RowsBeyondDeclaredRowsAreIgnored` exercises an A block whose `end_row` is one past the declared `rows`; both the ordinary and direct publication paths leave `output_row_count[2]`, `output_row_chunk_count[2]` and `output_row_list_heads[2]` at zero. The focused binary passes 25/25 tests.
+**Finding:** `RowsBeyondDeclaredRowsAreIgnored` exercises an A block whose `end_row` is one past the declared `rows`; both the ordinary and direct publication paths leave `output_row_count[2]`, `output_row_chunk_count[2]` and `output_row_list_heads[2]` at zero. Review found that clamping only the row bound left the extra entries encoded as row 0, so they leaked into valid rows; the row store now assigns the sentinel row `rows` to those entries and the direct loop skips them before allocating. The test now also asserts pointer counts, chunk counts and decoded values. The focused binary passes 27/27 tests.
 
 ### S2: per-iteration dynamic packed-key bits [done]
 
 **Code:** add `key_col_bits` and `key_row_bits` to `CspCommon`; add a helper that computes `key_width - clz(range)` for the selected 32-bit or 64-bit key type; derive `col_bits = bit_width(max_col - min_col)` and `row_bits = bit_width(max_row - min_row + 1)` inside the work loop after min/max reduction. Change `csp_make_key` to take the dynamic column-bit count and change key decoding to use the same count with a runtime mask. Generalize `spla_sac_sort_and_combine_entries` in `src/opencl/kernels/sort_and_combine_device.cl` with a `..._with_col_bits` variant that passes the runtime same-row shift into the shared combine implementation; the existing wrappers keep passing `SAC_COL_BITS` so merge kernels retain their compile-time macro semantics. Remove the compute kernel's fixed `CSP_ROW_BITS + CSP_COL_BITS` call. Regenerate `src/opencl/generated/auto_mxm_compute_spgemm_part.hpp`, `src/opencl/generated/auto_sort_and_combine.hpp` and `src/opencl/generated/auto_sort_and_combine_device.hpp`.
 
-**Tests:** add `DynamicKeyBitsPreserveWideColumnRange`, where matrix-wide `CSP_COL_BITS` is too narrow for the encountered `colRange`, and assert exact combined entries and row counts. Keep all existing equivalence, split, restart and 64-bit tests.
+**Tests:** add `DynamicKeyBitsPreserveWideColumnRange`, where the encountered `colRange` needs fewer bits than the matrix-wide estimate and a wrong runtime shift would collapse distinct columns, and assert exact combined entries and row counts. Keep all existing equivalence, split, restart and 64-bit tests.
 
 **Docs:** record the GALATIC formulas (`colBits = 32 - __clz(colRange)`, `rowBits = 32 - __clz(rowRange)`, `sortbits = colBits + rowBits`) and the CUB dynamic lambda correspondence in this plan; mirror the plan to issue #287.
 
@@ -37,7 +37,7 @@ Task #287 fixes four divergences between `src/opencl/kernels/mxm_compute_spgemm_
 - Host validation remains conservative and still rejects matrix-wide bit sums that exceed the chosen key width: GALATIC only prints on overflow, while spla must not generate undefined shifts. This is a safety constraint, not a simplification.
 - `CSP_ROW_BITS` / `CSP_COL_BITS` remain compile-time host estimates for sort-config sizing and other kernels; they no longer define compute-key encoding.
 
-**Finding:** the existing `spla_mxm_update_*_value_local` calls reduce through `scratch.minmax.values`, which aliases `SacScratch`; retained-tail iterations then read stale combine state (`0x90009`) as `max_col` / `max_row`, producing incorrect dynamic key widths and row-count headers. The compute kernel now updates `min_col`/`max_col`/`min_row`/`max_row` with direct local atomics (`spla_mxm_atomic_*_local` for 64-bit indices, `atomic_*` for 32-bit) before deriving key bits. The focused binary passes 26/26 tests.
+**Finding:** the existing `spla_mxm_update_*_value_local` calls reduce through `scratch.minmax.values`, which aliases `SacScratch`; retained-tail iterations then read stale combine state (`0x90009`) as `max_col` / `max_row`, producing incorrect dynamic key widths and row-count headers. The compute kernel now updates `min_col`/`max_col`/`min_row`/`max_row` with direct local atomics (`spla_mxm_atomic_*_local` for 64-bit indices, `atomic_*` for 32-bit) before deriving key bits. Review also found that the same-row flag carried redundant state and that host local-memory accounting counted the removed `minmax` union plus the old scalar size; the helper now takes only an explicit bit count and host sizing uses `23u` scalars with `max(sac, compact)`. The focused binaries pass 27/27 compute, 13/13 sort/combine and 17/17 merge tests.
 
 ### S3: status mask ordering and pointer mask removal [done]
 
@@ -64,4 +64,4 @@ Task #287 fixes four divergences between `src/opencl/kernels/mxm_compute_spgemm_
 
 ## Verification
 
-Each subtask is committed separately with `(287-S<n>): ...`; the final commit includes `Closes #287` as a standalone line. Focused debug build and `test_opencl_compute_spgemm_part` after each subtask; full Release quality gate with clang-format v21 dry-run, build, all tests (0 failures, 0 skipped), `doxygen Doxyfile` and `SPLA_DOCS=true pdoc -o pydocs python/pyspla` before integration.
+Each subtask is committed separately with `(287-S<n>): ...`; the final commit includes `Closes #287` as a standalone line. Review fixes are committed separately as `(287-R<n>): ...`. Focused debug build and `test_opencl_compute_spgemm_part` after each subtask; full Release quality gate with clang-format v21 dry-run, build, all tests (0 failures, 0 skipped), `doxygen Doxyfile` and `SPLA_DOCS=true pdoc -o pydocs python/pyspla` before integration.
