@@ -85,6 +85,7 @@
 
 #if CSP_INDEX_BITS == 64
 typedef ulong CspIndex;
+#define UPDATE_VALUE_TYPE_64 1
 #else
 typedef uint CspIndex;
 #endif
@@ -559,8 +560,10 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
             const uint     column   = (uint) common.a_col_ids[LM_ADDR(position)];
             const uint     b_begin  = offsets_b[column];
             const uint     b_num    = offsets_b[column + 1u] - b_begin;
-            const ulong    indices_offset = (ulong) (indices_b + b_begin - direct_indices_base);
-            const ulong    values_offset  = (ulong) (values_b + b_begin - direct_values_base);
+            const ulong    indices_offset = (ulong) ((__global const uchar*) (indices_b + b_begin) -
+                                                   (__global const uchar*) direct_indices_base);
+            const ulong    values_offset  = (ulong) ((__global const uchar*) (values_b + b_begin) -
+                                                   (__global const uchar*) direct_values_base);
             const AROW_ENCODED_ROW_TYPE encoded = spla_arow_get_encoded_row(common.arow_row_ids,
                                                                             common.arow_references,
                                                                             position);

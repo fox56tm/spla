@@ -21,7 +21,8 @@ namespace spla {
         enum class SortAndCombineValueType : uint {
             Int   = 0,
             UInt  = 1,
-            Float = 2
+            Float = 2,
+            ULong = 3
         };
 
         static inline Status sort_and_combine_value_type(const ref_ptr<Type>&     type,
@@ -36,6 +37,8 @@ namespace spla {
                 result = SortAndCombineValueType::UInt;
             } else if (cpp_type == "float") {
                 result = SortAndCombineValueType::Float;
+            } else if (cpp_type == "ulong") {
+                result = SortAndCombineValueType::ULong;
             } else {
                 return Status::InvalidArgument;
             }
@@ -87,6 +90,8 @@ namespace spla {
                     return sizeof(std::uint32_t);
                 case SortAndCombineValueType::Float:
                     return sizeof(float);
+                case SortAndCombineValueType::ULong:
+                    return sizeof(std::uint64_t);
                 default:
                     return 0;
             }
@@ -135,6 +140,11 @@ namespace spla {
                     return get_ttype<std::uint32_t>().as<Type>();
                 case SortAndCombineValueType::Float:
                     return get_ttype<float>().as<Type>();
+                case SortAndCombineValueType::ULong: {
+                    static const auto type = TType<std::uint64_t>::make_type(
+                            "ULONG", "ulong", "ulong", "64-bit unsigned integer", 100);
+                    return type.as<Type>();
+                }
                 default:
                     return ref_ptr<Type>();
             }
@@ -160,7 +170,7 @@ namespace spla {
                 return Status::NoAcceleration;
             }
             const auto tile = sac_tile_slots(config);
-            if ((config.key_bits != 32 && config.key_bits != 64) || config.value_type > SortAndCombineValueType::Float ||
+            if ((config.key_bits != 32 && config.key_bits != 64) || config.value_type > SortAndCombineValueType::ULong ||
                 !sac_is_power_of_two(config.threads) || !sac_is_power_of_two(config.elements_per_thread) ||
                 config.threads > accelerator->get_max_wgs() || tile == 0 || tile > 65535u ||
                 config.sort_bits > config.key_bits || tile > static_cast<std::size_t>(std::numeric_limits<int>::max())) {

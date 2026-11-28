@@ -75,7 +75,7 @@ The kernel is staged in two code subtasks: S1 establishes the compilable core da
 
 **Verification:** Debug focused build and test passed with 0 failures and 0 skipped: `python ./build.py --build-dir=build-debug --build-type=Debug --nt=4 --tests=YES --examples=NO --target=test_opencl_compute_spgemm_part` followed by `./build-debug/tests/test_opencl_compute_spgemm_part` (7 tests). Full Release gate passed: repo-wide clang-format v21 dry-run, `python ./build.py --build-dir=build --build-type=Release --nt=4 --tests=YES`, `python ./run_tests.py --build-dir=build` (0 failures, 0 skipped), `doxygen Doxyfile` and `SPLA_DOCS=true pdoc -o pydocs python/pyspla`.
 
-### S4: final coverage, review and task completion [pending]
+### S4: final coverage, review and task completion [done]
 
 **Code:** adjust only the kernel or wrapper if the added tests expose missing GALATIC-equivalent behavior. Keep all fixes inside the modules introduced by S1-S3.
 
@@ -87,6 +87,16 @@ The kernel is staged in two code subtasks: S1 establishes the compilable core da
 - Final equivalence is against GALATIC's `computeSpgemmPart` semantics for the same CSR inputs and tunables, not against a merged result: compute does not remove identity values and does not merge overlapping row chunks.
 - Every GALATIC control-flow path named in steps 2-4 and 8 of `Algorithm Semantics.md` that belongs to this kernel must be exercised: ordinary emission, direct chunk, multi-chunk split, retained tail, consumed-work restart, row-based restart, chunk-pool OOM and pointer OOM.
 - No commit is created with a subtask step incomplete, and no test is weakened to hide a mismatch with GALATIC.
+
+**Findings:**
+- `ComputeSpgemmPartBuffers` derives the B column count from `offsets_b.size() - 1`; fixtures must pad 32-bit `offsets_b` so every referenced column bit fits, even when the index buffer is 64-bit.
+- Direct chunk index and value pointers are byte offsets into explicit direct base buffers. The 64-bit index configuration keeps those offsets byte-based while widening chunk headers and A indices to 64 bits.
+- Intel UHD Graphics rejects 64-bit `atomic_min`/`atomic_max`; the guarded `UPDATE_VALUE_TYPE_64` compare-and-swap helpers in `mxm_helper_functions.cl` provide the GALATIC min/max semantics and are injected only for `CSP_INDEX_BITS == 64`.
+- The retained-tail test uses several A rows over the same B column so sort/combine collapses duplicate keys in the first combine iteration and retains the final output row into the next one. A single output row cannot exercise the tail split because its row count equals the staged entry count.
+- OOM completion carries the failing group's consumed-work descriptor, so the failing group depends on which work-group reaches the shared limit first. The test asserts exactly one non-zero completion of `16` and the sorted run-flag multiset `{1,1,2}` instead of pinning group order.
+- 64-bit index coverage targets direct chunks, where A indices and chunk headers are 64-bit, isolating index-width behavior from the offset-based ordinary staging fixture.
+
+**Verification:** Debug focused build passed with 0 failures and 0 skipped across 16 selected tests in `test_opencl_compute_spgemm_part`; full Release gate passed with repo-wide clang-format v21 dry-run, `python ./build.py --build-dir=build --build-type=Release --tests=YES`, `python ./run_tests.py --build-dir=build` (no `FAILED`), `doxygen Doxyfile` and `SPLA_DOCS=true pdoc -o pydocs python/pyspla`.
 
 ## Design Notes (discovered during planning)
 

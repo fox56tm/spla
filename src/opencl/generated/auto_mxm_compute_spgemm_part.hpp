@@ -67,6 +67,7 @@ static const char source_mxm_compute_spgemm_part[] = R"(
 
 #if CSP_INDEX_BITS == 64
 typedef ulong CspIndex;
+#define UPDATE_VALUE_TYPE_64 1
 #else
 typedef uint CspIndex;
 #endif
@@ -1485,6 +1486,75 @@ static inline bool spla_direct_chunk_alloc(__global uint*  chunk_alloc,
     #define UPDATE_VALUE_COUNT 8u
 #endif
 
+#ifdef cl_khr_int64_base_atomics
+    #pragma OPENCL EXTENSION cl_khr_int64_base_atomics : enable
+#endif
+#ifdef cl_khr_int64_extended_atomics
+    #pragma OPENCL EXTENSION cl_khr_int64_extended_atomics : enable
+#endif
+
+#ifdef UPDATE_VALUE_TYPE_64
+static inline void spla_mxm_atomic_min(__global UPDATE_VALUE_TYPE* sv, const UPDATE_VALUE_TYPE value) {
+    union {
+        UPDATE_VALUE_TYPE value;
+        ulong             bits;
+    } expected, desired;
+    expected.bits = *(__global const ulong*) sv;
+    while (expected.value > value) {
+        desired.value = value;
+        if (atom_cmpxchg((volatile __global ulong*) sv, expected.bits, desired.bits) == expected.bits) {
+            break;
+        }
+        expected.bits = *(__global const ulong*) sv;
+    }
+}
+
+static inline void spla_mxm_atomic_max(__global UPDATE_VALUE_TYPE* sv, const UPDATE_VALUE_TYPE value) {
+    union {
+        UPDATE_VALUE_TYPE value;
+        ulong             bits;
+    } expected, desired;
+    expected.bits = *(__global const ulong*) sv;
+    while (expected.value < value) {
+        desired.value = value;
+        if (atom_cmpxchg((volatile __global ulong*) sv, expected.bits, desired.bits) == expected.bits) {
+            break;
+        }
+        expected.bits = *(__global const ulong*) sv;
+    }
+}
+
+static inline void spla_mxm_atomic_min_local(__local UPDATE_VALUE_TYPE* sv, const UPDATE_VALUE_TYPE value) {
+    union {
+        UPDATE_VALUE_TYPE value;
+        ulong             bits;
+    } expected, desired;
+    expected.bits = *(__local const ulong*) sv;
+    while (expected.value > value) {
+        desired.value = value;
+        if (atom_cmpxchg((volatile __local ulong*) sv, expected.bits, desired.bits) == expected.bits) {
+            break;
+        }
+        expected.bits = *(__local const ulong*) sv;
+    }
+}
+
+static inline void spla_mxm_atomic_max_local(__local UPDATE_VALUE_TYPE* sv, const UPDATE_VALUE_TYPE value) {
+    union {
+        UPDATE_VALUE_TYPE value;
+        ulong             bits;
+    } expected, desired;
+    expected.bits = *(__local const ulong*) sv;
+    while (expected.value < value) {
+        desired.value = value;
+        if (atom_cmpxchg((volatile __local ulong*) sv, expected.bits, desired.bits) == expected.bits) {
+            break;
+        }
+        expected.bits = *(__local const ulong*) sv;
+    }
+}
+#endif
+
 #define MXM_WARP_SIZE 32u
 
 static inline UPDATE_VALUE_TYPE spla_mxm_warp_reduce_min(const UPDATE_VALUE_TYPE             value,
@@ -1537,7 +1607,11 @@ static inline void spla_mxm_update_min_value_global(__global UPDATE_VALUE_TYPE* 
     const UPDATE_VALUE_TYPE reduced = spla_mxm_warp_reduce_min(value, scratch);
     const uint              lane_id = (uint) get_local_id(0) % MXM_WARP_SIZE;
     if (lane_id == 0u) {
+#ifdef UPDATE_VALUE_TYPE_64
+        spla_mxm_atomic_min(sv, reduced);
+#else
         atomic_min(sv, reduced);
+#endif
     }
 }
 
@@ -1547,7 +1621,11 @@ static inline void spla_mxm_update_max_value_global(__global UPDATE_VALUE_TYPE* 
     const UPDATE_VALUE_TYPE reduced = spla_mxm_warp_reduce_max(value, scratch);
     const uint              lane_id = (uint) get_local_id(0) % MXM_WARP_SIZE;
     if (lane_id == 0u) {
+#ifdef UPDATE_VALUE_TYPE_64
+        spla_mxm_atomic_max(sv, reduced);
+#else
         atomic_max(sv, reduced);
+#endif
     }
 }
 
@@ -1557,7 +1635,11 @@ static inline void spla_mxm_update_min_value_local(__local UPDATE_VALUE_TYPE*   
     const UPDATE_VALUE_TYPE reduced = spla_mxm_warp_reduce_min(value, scratch);
     const uint              lane_id = (uint) get_local_id(0) % MXM_WARP_SIZE;
     if (lane_id == 0u) {
+#ifdef UPDATE_VALUE_TYPE_64
+        spla_mxm_atomic_min_local(sv, reduced);
+#else
         atomic_min(sv, reduced);
+#endif
     }
 }
 
@@ -1567,7 +1649,11 @@ static inline void spla_mxm_update_max_value_local(__local UPDATE_VALUE_TYPE*   
     const UPDATE_VALUE_TYPE reduced = spla_mxm_warp_reduce_max(value, scratch);
     const uint              lane_id = (uint) get_local_id(0) % MXM_WARP_SIZE;
     if (lane_id == 0u) {
+#ifdef UPDATE_VALUE_TYPE_64
+        spla_mxm_atomic_max_local(sv, reduced);
+#else
         atomic_max(sv, reduced);
+#endif
     }
 }
 
@@ -2075,8 +2161,10 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
             const uint     column   = (uint) common.a_col_ids[LM_ADDR(position)];
             const uint     b_begin  = offsets_b[column];
             const uint     b_num    = offsets_b[column + 1u] - b_begin;
-            const ulong    indices_offset = (ulong) (indices_b + b_begin - direct_indices_base);
-            const ulong    values_offset  = (ulong) (values_b + b_begin - direct_values_base);
+            const ulong    indices_offset = (ulong) ((__global const uchar*) (indices_b + b_begin) -
+                                                   (__global const uchar*) direct_indices_base);
+            const ulong    values_offset  = (ulong) ((__global const uchar*) (values_b + b_begin) -
+                                                   (__global const uchar*) direct_values_base);
             const AROW_ENCODED_ROW_TYPE encoded = spla_arow_get_encoded_row(common.arow_row_ids,
                                                                             common.arow_references,
                                                                             position);

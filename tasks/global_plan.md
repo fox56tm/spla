@@ -22,7 +22,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T13 | #280 | OpenCL mxm: port MergeGeneralized | [done #280] |
 | T14 | #281 | OpenCL mxm: fix MergeGeneralized scan_max local-memory sizing | [done #281] |
 | T15 | #283 | OpenCL mxm: port ChunksToCSR.cuh | [done #283] |
-| T16 | #284 | OpenCL mxm: port acSpGEMM_SpGEMM.cuh computeSpgemmPart | [pending #284] |
+| T16 | #284 | OpenCL mxm: port acSpGEMM_SpGEMM.cuh computeSpgemmPart | [done #284] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.

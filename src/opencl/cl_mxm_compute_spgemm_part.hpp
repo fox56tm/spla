@@ -370,11 +370,11 @@ namespace spla {
             if (!has_bytes(buffers.values_a, static_cast<std::size_t>(buffers.nnz_count) *
                                                      csp_type_bytes(config.left_type)) ||
                 !has_bytes(buffers.indices_a, static_cast<std::size_t>(buffers.nnz_count) * index_bytes) ||
-                !has_bytes(buffers.offsets_a, (static_cast<std::size_t>(buffers.rows) + 1u) * index_bytes) ||
+                !has_bytes(buffers.offsets_a, (static_cast<std::size_t>(buffers.rows) + 1u) * sizeof(uint)) ||
                 !has_bytes(buffers.values_b, static_cast<std::size_t>(buffers.nnz_b_count) *
                                                      csp_type_bytes(config.right_type)) ||
                 !has_bytes(buffers.indices_b, static_cast<std::size_t>(buffers.nnz_b_count) * index_bytes) ||
-                !has_bytes(buffers.offsets_b, (static_cast<std::size_t>(buffers.cols) + 1u) * index_bytes) ||
+                !has_bytes(buffers.offsets_b, (static_cast<std::size_t>(buffers.cols) + 1u) * sizeof(uint)) ||
                 !has_bytes(buffers.starting_ids, (static_cast<std::size_t>(block_count) + 2u) * scalar) ||
                 !has_bytes(buffers.nnz, per_group) || !has_bytes(buffers.chunks, buffers.chunk_size) ||
                 !has_bytes(buffers.chunk_alloc, scalar) || !has_bytes(buffers.chunk_worst_case, scalar) ||
