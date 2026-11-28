@@ -391,8 +391,8 @@ namespace {
         buffers.completion_status        = make_input(queue, completion);
         buffers.chunk_counter            = make_input(queue, chunk_counter);
         buffers.chunk_pointer_position   = make_input(queue, pointer_position);
-        buffers.direct_indices_base      = buffers.indices_b;
-        buffers.direct_values_base       = buffers.values_b;
+        buffers.direct_indices_base      = make_input(queue, indices_b);
+        buffers.direct_values_base       = make_input(queue, values_b);
         buffers.nnz_count                = static_cast<uint>(indices_a.size());
         buffers.nnz_b_count              = static_cast<uint>(indices_b.size());
         buffers.rows                     = static_cast<uint>(offsets_a.size() - 1u);
@@ -697,9 +697,10 @@ TEST(OpenCLMxmComputeSpgemmPart, MultipleBlocks) {
     ASSERT_NE(accelerator, nullptr);
     auto& queue = accelerator->get_queue_default();
 
-    auto config           = make_config<int>();
-    config.threads        = accelerator->get_wave_size();
-    config.nnz_per_thread = 2u;
+    auto config                       = make_config<int>();
+    config.threads                    = accelerator->get_wave_size();
+    config.nnz_per_thread             = 2u;
+    config.retain_elements_per_thread = 2u;
     ASSERT_EQ(config.threads & (config.threads - 1u), 0u);
     ASSERT_LE(config.threads, accelerator->get_max_wgs());
 
@@ -728,16 +729,30 @@ TEST(OpenCLMxmComputeSpgemmPart, MultipleBlocks) {
     ASSERT_EQ(spla::cl_mxm::validate_compute_spgemm_part_buffers(config, buffers), spla::Status::Ok);
     ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, buffers), spla::Status::Ok);
 
-    const auto completion    = read<uint>(queue, buffers.completion_status, block_count);
-    const auto run_flags     = read<uint>(queue, buffers.run_flags, block_count);
-    const auto chunk_alloc   = read<uint>(queue, buffers.chunk_alloc, 1u);
-    const auto pointer_alloc = read<uint>(queue, buffers.chunk_pointer_alloc, 1u);
+    const RunResult result = read_result(queue, config, buffers, 65536u, 2048u, 16u);
     for (uint block = 0u; block < block_count; ++block) {
-        EXPECT_EQ(completion[block], kDone);
-        EXPECT_EQ(run_flags[block], 0u);
+        EXPECT_EQ(result.completion[block], kDone);
+        EXPECT_EQ(result.run_flags[block], 0u);
     }
-    EXPECT_GT(chunk_alloc[0], 0u);
-    EXPECT_GT(pointer_alloc[0], 0u);
+    EXPECT_GT(result.chunk_alloc, 0u);
+    EXPECT_GT(result.pointer_alloc, 0u);
+
+    std::map<std::pair<uint, uint>, int> expected;
+    for (std::size_t i = 0u; i < indices_a.size(); ++i) {
+        const uint row = row_for_offset(offsets_a, static_cast<uint>(i));
+        expected[{row, indices_a[i]}] += values_b[indices_a[i]];
+    }
+    std::map<std::pair<uint, uint>, int> actual;
+    for (uint64_t pointer : result.pointers) {
+        if (pointer == 0u) {
+            continue;
+        }
+        const auto entries = decode_entries_by_header(result, decode_chunk(result.pool, pointer));
+        for (const auto& entry : entries) {
+            actual[entry.first] += entry.second;
+        }
+    }
+    EXPECT_EQ(actual, expected);
 }
 
 TEST(OpenCLMxmComputeSpgemmPart, AdditiveIdentityResultEmitted) {
@@ -1185,6 +1200,8 @@ TEST(OpenCLMxmComputeSpgemmPart, WrapperConfigAndValidation) {
     ASSERT_TRUE(ensure_opencl());
 
     auto config = make_config<int>();
+    EXPECT_EQ(config.pointer_mask, 0u);
+    EXPECT_EQ(config.status_mask, 0u);
     EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_block_count(config, 6u), 1u);
     EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_block_count(config, 600u), 3u);
     EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_sort_type_mode(config, 16u, 16u, 256u), 0u);

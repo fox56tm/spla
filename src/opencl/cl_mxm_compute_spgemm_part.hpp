@@ -30,8 +30,8 @@ namespace spla {
             uint              blocks_per_mp              = 1u;
             int               sort_type_mode             = -1;
             uint              index_bits                 = 32u;
-            uint              pointer_mask               = 0xFFFFFFFFu;
-            uint              status_mask                = 0xFFFFFFFFu;
+            uint              pointer_mask               = 0u;
+            uint              status_mask                = 0u;
             ref_ptr<Type>     left_type;
             ref_ptr<Type>     right_type;
             ref_ptr<Type>     value_type;
@@ -226,8 +226,9 @@ namespace spla {
             const auto temp_slots        = local_memory_slots(static_cast<std::size_t>(config.threads) *
                                                                       config.retain_elements_per_thread,
                                                               limits.mem_banks);
-            const auto current_row_slots = local_memory_slots(static_cast<std::size_t>(config.threads) + 1u,
-                                                              limits.mem_banks);
+            const auto current_row_slots = std::max(temp_slots,
+                                                    local_memory_slots(static_cast<std::size_t>(config.threads) + 1u,
+                                                                       limits.mem_banks));
             const auto mode              = compute_spgemm_part_sort_type_mode(config, rows, cols,
                                                                               csp_nnz_per_block(config));
             const auto index_bytes       = csp_index_bytes(config);
@@ -237,7 +238,7 @@ namespace spla {
                                                                             : sizeof(std::uint32_t))
                                                    : index_bytes;
             const auto encoded_row_bytes = mode == 1u ? sizeof(std::uint32_t) : index_bytes;
-            const auto scalar_bytes      = 20u * sizeof(std::uint32_t) + sizeof(std::uint64_t) +
+            const auto scalar_bytes      = 16u * sizeof(std::uint32_t) + sizeof(std::uint64_t) +
                                       4u * index_bytes;
             std::size_t bytes = csp_align_up(scalar_bytes, sizeof(std::uint64_t));
             bytes += nnz_slots * (2u * index_bytes + csp_type_bytes(config.left_type) +
@@ -273,7 +274,7 @@ namespace spla {
             const auto scratch       = std::max(sac, std::max(minmax, compact));
             const auto work          = (local_memory_slots(static_cast<std::size_t>(csp_nnz_per_block(config)) + 1u,
                                                            limits.mem_banks) +
-                               3u * nnz_slots + work_slots + 2u * scan_slots) *
+                               3u * nnz_slots + work_slots + scan_slots) *
                               sizeof(std::uint32_t);
             return csp_align_up(std::max(scratch, work), sizeof(std::uint64_t));
         }
