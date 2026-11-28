@@ -514,6 +514,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
             if (direct != 0u && common.runflag == 0u) {
                 uint chunk_offset = 0u;
                 if (!spla_direct_chunk_alloc(chunk_alloc, capacity, &chunk_offset, 1)) {
+                    atomic_or(run_flags + group, CHUNK_FAIL_POOL);
                     local_direct_failed = 1u;
                 }
                 direct_offsets[i] = chunk_offset;
