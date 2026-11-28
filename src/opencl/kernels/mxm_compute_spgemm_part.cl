@@ -479,9 +479,9 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                                                    __global uint*                 chunk_pointer_position,
                                                    __global const CspIndex*       direct_indices_base,
                                                    __global const CSP_DIRECT_VALUE_TYPE* direct_values_base,
-                                                   const uint                     cut_off,
-                                                   const uint                     pointer_mask,
-                                                   const uint                     status_mask) {
+                                                    const uint                     cut_off,
+                                                    const uint                     status_mask) {
+
     const uint lid   = (uint) get_local_id(0);
     const uint group = (uint) get_group_id(0);
 
@@ -489,7 +489,6 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
     __local CspScratch scratch;
     __local CspWorkScratch work_scratch;
 
-    (void) pointer_mask;
     (void) chunk_worst_case;
     (void) direct_indices_base;
     (void) direct_values_base;
@@ -498,6 +497,11 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
     if (lid < 2u) {
         common.block_start_end[lid] = starting_ids[group + lid];
     }
+    if (lid == 0u) {
+        atomic_or(run_flags + group, status_mask);
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
     if (lid == 0u) {
         common.chunk_pointer_position = 0u;
         common.chunk_counter          = chunk_counter[group];
@@ -524,10 +528,6 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         common.key_col_bits           = 0u;
         common.key_row_bits           = 0u;
     }
-    if (lid == 1u) {
-        atomic_or(run_flags + group, status_mask);
-    }
-
     spla_arow_clear(common.arow_row_ids, common.arow_references, lid);
 
     barrier(CLK_LOCAL_MEM_FENCE);

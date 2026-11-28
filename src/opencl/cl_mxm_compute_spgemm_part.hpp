@@ -30,7 +30,6 @@ namespace spla {
             uint              blocks_per_mp              = 1u;
             int               sort_type_mode             = -1;
             uint              index_bits                 = 32u;
-            uint              pointer_mask               = 0u;
             uint              status_mask                = 0u;
             ref_ptr<Type>     left_type;
             ref_ptr<Type>     right_type;
@@ -502,8 +501,7 @@ namespace spla {
             kernel.setArg(27, buffers.direct_indices_base);
             kernel.setArg(28, buffers.direct_values_base);
             kernel.setArg(29, csp_cut_off(config, buffers.cut_off));
-            kernel.setArg(30, config.pointer_mask);
-            kernel.setArg(31, config.status_mask);
+            kernel.setArg(30, config.status_mask);
 
             queue.enqueueNDRangeKernel(kernel,
                                        cl::NullRange,

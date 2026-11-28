@@ -83,7 +83,6 @@ namespace {
         spla::cl_mxm::ComputeSpgemmPartConfig config;
         config.threads                = kThreads;
         config.merge_max_path_options = 1u;
-        config.pointer_mask           = 0u;
         config.status_mask            = 0u;
         if constexpr (std::is_same<T, float>::value) {
             config.left_type         = spla::FLOAT;
@@ -1656,11 +1655,40 @@ TEST(OpenCLMxmComputeSpgemmPart, DynamicKeyBitsPreserveWideColumnRange) {
     EXPECT_EQ(actual, expected);
 }
 
+TEST(OpenCLMxmComputeSpgemmPart, StatusMaskStopsBeforeAnyWork) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    ASSERT_GE(accelerator->get_max_wgs(), kThreads);
+
+    auto config        = make_config<int>();
+    config.status_mask = 1u;
+
+    const std::vector<uint> offsets_a = {0u, 1u};
+    const std::vector<uint> indices_a = {0u};
+    const std::vector<int>  values_a  = {1};
+    const std::vector<uint> offsets_b = {0u, 1u};
+    const std::vector<uint> indices_b = {0u};
+    const std::vector<int>  values_b  = {7};
+
+    const RunResult result = run_kernel(offsets_a, indices_a, values_a,
+                                        offsets_b, indices_b, values_b,
+                                        0u, 1u, 1000u, 0u, 0u, config);
+
+    ASSERT_EQ(result.completion[0], kDone);
+    EXPECT_EQ(result.run_flags[0], 1u);
+    EXPECT_EQ(result.chunk_alloc, 0u);
+    EXPECT_EQ(result.pointer_alloc, 0u);
+    EXPECT_EQ(result.pointers, (std::vector<uint64_t>(kPointerCapacity, 0u)));
+    EXPECT_EQ(result.row_counts, (std::vector<uint>(kOutputRows, 0u)));
+    EXPECT_EQ(result.row_chunk_counts, (std::vector<uint>(kOutputRows, 0u)));
+    EXPECT_EQ(result.row_heads, (std::vector<uint64_t>(kOutputRows, 0u)));
+}
+
 TEST(OpenCLMxmComputeSpgemmPart, WrapperConfigAndValidation) {
     ASSERT_TRUE(ensure_opencl());
 
     auto config = make_config<int>();
-    EXPECT_EQ(config.pointer_mask, 0u);
     EXPECT_EQ(config.status_mask, 0u);
     EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_block_count(config, 6u), 1u);
     EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_block_count(config, 600u), 3u);

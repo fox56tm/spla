@@ -39,7 +39,7 @@ Task #287 fixes four divergences between `src/opencl/kernels/mxm_compute_spgemm_
 
 **Finding:** the existing `spla_mxm_update_*_value_local` calls reduce through `scratch.minmax.values`, which aliases `SacScratch`; retained-tail iterations then read stale combine state (`0x90009`) as `max_col` / `max_row`, producing incorrect dynamic key widths and row-count headers. The compute kernel now updates `min_col`/`max_col`/`min_row`/`max_row` with direct local atomics (`spla_mxm_atomic_*_local` for 64-bit indices, `atomic_*` for 32-bit) before deriving key bits. The focused binary passes 26/26 tests.
 
-### S3: status mask ordering and pointer mask removal [pending]
+### S3: status mask ordering and pointer mask removal [done]
 
 **Code:** in `src/opencl/kernels/mxm_compute_spgemm_part.cl`, apply `atomic_or(run_flags + group, status_mask)` before work-group 0 reads `run_flags[group]` / `completion_status[group]`, with a barrier separating the OR from initialization. Remove `pointer_mask` from `ComputeSpgemmPartConfig`, the `kernel.setArg(30, ...)` call and the kernel parameter list; regenerate `src/opencl/generated/auto_mxm_compute_spgemm_part.hpp`.
 
@@ -52,6 +52,8 @@ Task #287 fixes four divergences between `src/opencl/kernels/mxm_compute_spgemm_
 - A nonzero `status_mask` makes the group take the existing early-exit path and write `completion_status[group] = 0xFFFFFFFFu`.
 - `pointer_mask` has no remaining declaration, setArg or kernel argument; no compatibility shim is added because the wrapper is private.
 - The generated header is committed with the kernel source.
+
+**Finding:** group 0 previously read `run_flags[group]` and `completion_status[group]` before group 1 ORed `status_mask` into that slot, so the mask could be missed. Work item 0 now applies the OR, a local barrier separates it from initialization, and every group observes its own masked slot. `pointer_mask` had no use in the wrapper or kernel, so it is removed outright per user guidance: no config field, `setArg`, kernel parameter, or compatibility shim remains. The focused binary passes 27/27 tests.
 
 ### Design notes
 
