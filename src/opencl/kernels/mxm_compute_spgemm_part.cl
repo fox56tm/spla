@@ -822,18 +822,6 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                     return;
                 }
 
-                if (lid == 0u) {
-                    const uint row = (uint) spla_arow_decode_row(common.arow_row_ids,
-                                                                 common.staged_row_ids[LM_ADDR(emit_start)]);
-                    const uint expected = max(expected_row_overlap[row], expected_row_overlap_inv[row]);
-                    if (CSP_INPUT_ELEMENTS_PER_THREAD * CSP_THREADS * CSP_MERGE_MAX_PATH_OPTIONS >= expected) {
-                        atomic_or(output_row_chunk_count + row, CSP_MAX_CHUNKS_CASE);
-                    } else {
-                        atomic_or(output_row_chunk_count + row, CSP_GENERALIZED_CASE);
-                    }
-                }
-                barrier(CLK_LOCAL_MEM_FENCE);
-
                 emit_start = common.emit_end;
             }
 

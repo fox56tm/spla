@@ -19,7 +19,7 @@ Task #286 fixes three divergences between `src/opencl/kernels/mxm_compute_spgemm
 
 **Finding:** `spla_direct_chunk_alloc` advances the shared allocation counter even when the pool check fails, matching GALATIC; the new regression asserts `chunk_alloc == 160` for two rejected direct chunks and verifies that no pointer is published.
 
-### S2: remove ordinary case bits [pending]
+### S2: remove ordinary case bits [done]
 
 **Code:** delete the ordinary-emission block that reads `expected_row_overlap[row]` / `expected_row_overlap_inv[row]` and writes `CSP_MAX_CHUNKS_CASE` or `CSP_GENERALIZED_CASE` into `output_row_chunk_count`. Leave the kernel arguments and buffer validation unchanged because GALATIC keeps the same unused estimate parameters.
 
@@ -31,6 +31,8 @@ Task #286 fixes three divergences between `src/opencl/kernels/mxm_compute_spgemm
 - Ordinary and split chunks increment `output_row_chunk_count` only in `csp_emit_chunk_range`.
 - Direct chunks retain the existing `CSP_MAX_CHUNKS_CASE` / `CSP_GENERALIZED_CASE` classification from `b_num`.
 - No buffer is removed; the estimate buffers stay inert for source-parity and ABI stability inside this private wrapper.
+
+**Finding:** the ordinary-chunk regression uses a three-row chunk and asserts exact row chunk counts `{0}=1`, `{1}=0`, `{2}=1`; only the first and last rows of a chunk are published as potentially shared, which matches GALATIC and the kernel's header publication.
 
 ### S3: GALATIC split predicate, allocation accounting and restart descriptor [pending]
 

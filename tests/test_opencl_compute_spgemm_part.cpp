@@ -594,6 +594,42 @@ TEST(OpenCLMxmComputeSpgemmPart, DirectChunkPoolOomSetsRunFlag) {
     EXPECT_EQ(result.row_chunk_counts, (std::vector<uint>(kOutputRows, 0u)));
 }
 
+TEST(OpenCLMxmComputeSpgemmPart, OrdinaryCaseBitsIgnoreExpectedOverlap) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    ASSERT_GE(accelerator->get_max_wgs(), kThreads);
+
+    const std::vector<uint> offsets_a = {0u, 3u, 4u, 6u};
+    const std::vector<uint> indices_a = {0u, 1u, 2u, 3u, 1u, 3u};
+    const std::vector<int>  values_a  = {1, 2, 3, 4, 5, 6};
+    const std::vector<uint> offsets_b = {0u, 2u, 4u, 5u, 7u};
+    const std::vector<uint> indices_b = {0u, 2u, 1u, 2u, 0u, 1u, 2u};
+    const std::vector<int>  values_b  = {10, 20, 30, 40, 50, 60, 70};
+
+    auto&             queue   = accelerator->get_queue_default();
+    auto              config  = make_config<int>();
+    auto              buffers = make_buffers(queue, config, offsets_a, indices_a, values_a, offsets_b, indices_b, values_b,
+                                             0u, 2u, 1000u, 0u, 0u);
+    std::vector<uint> expected_overlap(kOutputRows, 1u);
+    std::vector<uint> expected_overlap_inv(kOutputRows, 0x7FFFFFFFu);
+    expected_overlap[1]              = 0x7FFFFFFFu;
+    expected_overlap_inv[1]          = 0u;
+    buffers.expected_row_overlap     = make_input(queue, expected_overlap);
+    buffers.expected_row_overlap_inv = make_input(queue, expected_overlap_inv);
+    ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, buffers), spla::Status::Ok);
+
+    const RunResult result = read_result(queue, config, buffers, kPoolBytes, kPointerCapacity, kOutputRows);
+    ASSERT_EQ(result.completion[0], kDone);
+    ASSERT_EQ(result.run_flags[0], 0u);
+    ASSERT_EQ(result.pointer_alloc, 1u);
+
+    std::vector<uint> expected_chunk_counts(kOutputRows, 0u);
+    expected_chunk_counts[0] = 1u;
+    expected_chunk_counts[2] = 1u;
+    EXPECT_EQ(result.row_chunk_counts, expected_chunk_counts);
+}
+
 TEST(OpenCLMxmComputeSpgemmPart, SplitAroundDirectChunk) {
     ASSERT_TRUE(ensure_opencl());
     auto* accelerator = spla::get_acc_cl();
