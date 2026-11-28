@@ -994,13 +994,16 @@ static inline SacEntry spla_sac_make_entry(uint state, SacKey index, SAC_VALUE_T
     return entry;
 }
 
-static inline int spla_sac_same_row(SacKey a, SacKey b, const uint col_bits) {
-    return (a >> col_bits) == (b >> col_bits) ? 1 : 0;
+static inline int spla_sac_same_row(SacKey a, SacKey b, const uint col_bits, const uint dynamic_col_bits) {
+    return dynamic_col_bits != 0u ? ((a >> col_bits) == (b >> col_bits) ? 1 : 0)
+                                  : (SAC_SAME_ROW(a, b) ? 1 : 0);
 }
 
-static inline SacEntry spla_sac_combine_op(SacEntry a, SacEntry b, const uint col_bits) {
+static inline SacEntry spla_sac_combine_op(SacEntry a, SacEntry b, const uint col_bits, const uint dynamic_col_bits) {
     const uint new_state =
-            (spla_sac_same_row(a.index, b.index, col_bits) ? (a.state & 0xfffefffeu) : (a.state & 0xfffeu)) + b.state;
+            (spla_sac_same_row(a.index, b.index, col_bits, dynamic_col_bits) ? (a.state & 0xfffefffeu)
+                                                                             : (a.state & 0xfffeu)) +
+            b.state;
     const SAC_VALUE_TYPE addend = SAC_SAME_ELEMENT(a.index, b.index) ? a.value : (SAC_VALUE_TYPE)(SAC_ADDITIVE_IDENTITY);
     return spla_sac_make_entry(new_state, b.index, SAC_ADD_VALUES(addend, b.value));
 }
@@ -1008,10 +1011,10 @@ static inline SacEntry spla_sac_combine_op(SacEntry a, SacEntry b, const uint co
 static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
                                      SacKey                       keys[SAC_ELEMENTS_PER_THREAD],
                                      SAC_VALUE_TYPE               values[SAC_ELEMENTS_PER_THREAD],
-                                       SacEntry                     entries[SAC_ELEMENTS_PER_THREAD],
-                                       const uint                   col_bits,
-                                       const uint                   thread_id) {
-
+                                      SacEntry                     entries[SAC_ELEMENTS_PER_THREAD],
+                                      const uint                   col_bits,
+                                      const uint                   dynamic_col_bits,
+                                      const uint                   thread_id) {
 
     scratch->first[SAC_THREADS] = (SacKey)~0;
     scratch->first[thread_id]   = keys[0];
@@ -1023,7 +1026,7 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
     for (uint i = 0; i < SAC_ELEMENTS_PER_THREAD; ++i) {
         const SacKey current = keys[i];
         const SacKey next    = i + 1u < SAC_ELEMENTS_PER_THREAD ? keys[i + 1u] : next_thread_key;
-        entries[i].state     = (spla_sac_same_row(current, next, col_bits) ? 0u : 0x10000u) |
+        entries[i].state     = (spla_sac_same_row(current, next, col_bits, dynamic_col_bits) ? 0u : 0x10000u) |
                                (SAC_SAME_ELEMENT(current, next) ? 0u : 0x20003u);
         entries[i].index     = current;
         entries[i].value     = values[i];
@@ -1031,7 +1034,7 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
 
     SacEntry aggregate = entries[0];
     for (uint i = 1; i < SAC_ELEMENTS_PER_THREAD; ++i) {
-        aggregate = spla_sac_combine_op(aggregate, entries[i], col_bits);
+        aggregate = spla_sac_combine_op(aggregate, entries[i], col_bits, dynamic_col_bits);
     }
     scratch->scan.states[0][thread_id] = aggregate.state;
     scratch->scan.indices[0][thread_id] = aggregate.index;
@@ -1050,7 +1053,7 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
                                                    : value;
         barrier(CLK_LOCAL_MEM_FENCE);
         const SacEntry updated =
-                thread_id >= offset ? spla_sac_combine_op(left, value, col_bits) : value;
+                thread_id >= offset ? spla_sac_combine_op(left, value, col_bits, dynamic_col_bits) : value;
         scratch->scan.states[target][thread_id]  = updated.state;
         scratch->scan.indices[target][thread_id] = updated.index;
         scratch->scan.values[target][thread_id]  = updated.value;
@@ -1075,10 +1078,10 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
                                                                 scratch->scan.indices[source][thread_id - 1u],
                                                                 scratch->scan.values[source][thread_id - 1u]);
     SacEntry running = thread_id == 0u ? entries[0]
-                                       : spla_sac_combine_op(seed, entries[0], col_bits);
+                                       : spla_sac_combine_op(seed, entries[0], col_bits, dynamic_col_bits);
     entries[0] = running;
     for (uint i = 1; i < SAC_ELEMENTS_PER_THREAD; ++i) {
-        running    = spla_sac_combine_op(running, entries[i], col_bits);
+        running    = spla_sac_combine_op(running, entries[i], col_bits, dynamic_col_bits);
         entries[i] = running;
     }
 
@@ -1092,7 +1095,7 @@ static uint spla_sac_sort_and_combine_entries(volatile __local SacScratch* scrat
                                                const uint                   sort_bits,
                                                const uint                   thread_id) {
     spla_sac_radix_sort((volatile __local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
-    return spla_sac_combine_entries(scratch, keys, values, entries, SAC_COL_BITS, thread_id);
+    return spla_sac_combine_entries(scratch, keys, values, entries, 0u, 0u, thread_id);
 }
 
 static uint spla_sac_sort_and_combine_entries_with_col_bits(volatile __local SacScratch* scratch,
@@ -1103,8 +1106,9 @@ static uint spla_sac_sort_and_combine_entries_with_col_bits(volatile __local Sac
                                                             const uint col_bits,
                                                             const uint thread_id) {
     spla_sac_radix_sort((volatile __local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
-    return spla_sac_combine_entries(scratch, keys, values, entries, col_bits, thread_id);
+    return spla_sac_combine_entries(scratch, keys, values, entries, col_bits, 1u, thread_id);
 }
+
 
 #endif
 
@@ -2167,21 +2171,29 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
     const uint first_row       = common.block_start_end[0];
     const uint end_row         = common.block_start_end[1];
 
-    for (uint row = first_row + lid; row <= end_row; row += CSP_THREADS) {
-        const uint encoded_row = row < rows ? row : rows;
-        const uint row_end     = row < rows ? min(rows, row + 1u) : row + 1u;
-        const int  ain         = (int) (offsets_a[row] - group_nnz_start);
-        const int  bin         = (int) (offsets_a[row_end] - group_nnz_start);
-        const int  begin       = max(0, ain);
-        const int  end         = min(worknnz, bin);
+    for (uint i = 0u; i < CSP_NNZ_PER_THREAD; ++i) {
+        const uint position = lid + i * CSP_THREADS;
+        if (position < (uint) worknnz) {
+            common.direct_flags[LM_ADDR(position)] = 0u;
+        }
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    for (uint row = first_row + lid; row <= end_row && row < rows; row += CSP_THREADS) {
+        const uint row_end = min(rows, row + 1u);
+        const int  ain     = (int) (offsets_a[row] - group_nnz_start);
+        const int  bin     = (int) (offsets_a[row_end] - group_nnz_start);
+        const int  begin   = max(0, ain);
+        const int  end     = min(worknnz, bin);
         if (begin < end) {
-            spla_arow_store_reference(common.arow_row_ids, (uint) begin, encoded_row);
+            spla_arow_store_reference(common.arow_row_ids, (uint) begin, row);
             for (int offset = begin; offset < end; ++offset) {
-                spla_arow_store_row(common.arow_row_ids, common.arow_references, (uint) offset, (uint) begin,
-                                    encoded_row);
+                spla_arow_store_row(common.arow_row_ids, common.arow_references, (uint) offset, (uint) begin, row);
+                common.direct_flags[LM_ADDR((uint) offset)] = 1u;
             }
         }
     }
+    barrier(CLK_LOCAL_MEM_FENCE);
 
     const CspIndex restart_row = (common.runflag & 0x80000000u) != 0u
                                          ? spla_arow_restart_row_decode(common.runflag & ~0x80000000u, (CspIndex) first_row)
@@ -2196,19 +2208,20 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         direct_slots[i]     = 0u;
         if (position < (uint) worknnz) {
             const uint global_position = group_nnz_start + position;
-            const CspIndex column      = (CspIndex) indices_a[global_position];
-            const uint b_begin         = offsets_b[(uint) column];
-            const uint b_end           = offsets_b[(uint) column + 1u];
-            uint       b_length        = b_end - b_begin;
-            const AROW_ENCODED_ROW_TYPE encoded =
-                    spla_arow_get_encoded_row(common.arow_row_ids, common.arow_references, position);
-            if ((uint) spla_arow_decode_row(common.arow_row_ids, encoded) >= rows) {
+            const uint row_valid       = common.direct_flags[LM_ADDR(position)];
+            if (row_valid == 0u) {
                 common.a_col_ids[LM_ADDR(position)]    = (CspIndex) -1;
                 common.a_values[LM_ADDR(position)]     = values_a[global_position];
                 common.a_work[LM_ADDR(position)]       = 0u;
                 common.direct_flags[LM_ADDR(position)] = 0u;
                 continue;
             }
+            const CspIndex column = (CspIndex) indices_a[global_position];
+            const uint b_begin    = offsets_b[(uint) column];
+            const uint b_end      = offsets_b[(uint) column + 1u];
+            uint       b_length   = b_end - b_begin;
+            const AROW_ENCODED_ROW_TYPE encoded =
+                    spla_arow_get_encoded_row(common.arow_row_ids, common.arow_references, position);
             if (restart_row != (CspIndex) -1 && (CspIndex) encoded < restart_row) {
                 atomic_add(&common.consumedwork, b_length);
                 b_length = 0u;

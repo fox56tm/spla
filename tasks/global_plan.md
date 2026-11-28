@@ -24,7 +24,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T15 | #283 | OpenCL mxm: port ChunksToCSR.cuh | [done #283] |
 | T16 | #284 | OpenCL mxm: port acSpGEMM_SpGEMM.cuh computeSpgemmPart | [done #284] |
 | T17 | #286 | OpenCL mxm: fix computeSpgemmPart OOM, case bits and restart descriptors | [done #286] |
-| T18 | #287 | OpenCL mxm: fix computeSpgemmPart row bounds, key bits and restart masks | [pending #287] |
+| T18 | #287 | OpenCL mxm: fix computeSpgemmPart row bounds, key bits and restart masks | [done #287] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -86,7 +86,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - Run the `reusing` checklist when authoring each task.
 
 ## Execution order
-- T1-T17 done; T18 in progress → single final PR `mxm-opencl` → `main`.
+- T1-T18 done → single final PR `mxm-opencl` → `main`.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.

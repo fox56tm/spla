@@ -544,21 +544,29 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
     const uint first_row       = common.block_start_end[0];
     const uint end_row         = common.block_start_end[1];
 
-    for (uint row = first_row + lid; row <= end_row; row += CSP_THREADS) {
-        const uint encoded_row = row < rows ? row : rows;
-        const uint row_end     = row < rows ? min(rows, row + 1u) : row + 1u;
-        const int  ain         = (int) (offsets_a[row] - group_nnz_start);
-        const int  bin         = (int) (offsets_a[row_end] - group_nnz_start);
-        const int  begin       = max(0, ain);
-        const int  end         = min(worknnz, bin);
+    for (uint i = 0u; i < CSP_NNZ_PER_THREAD; ++i) {
+        const uint position = lid + i * CSP_THREADS;
+        if (position < (uint) worknnz) {
+            common.direct_flags[LM_ADDR(position)] = 0u;
+        }
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    for (uint row = first_row + lid; row <= end_row && row < rows; row += CSP_THREADS) {
+        const uint row_end = min(rows, row + 1u);
+        const int  ain     = (int) (offsets_a[row] - group_nnz_start);
+        const int  bin     = (int) (offsets_a[row_end] - group_nnz_start);
+        const int  begin   = max(0, ain);
+        const int  end     = min(worknnz, bin);
         if (begin < end) {
-            spla_arow_store_reference(common.arow_row_ids, (uint) begin, encoded_row);
+            spla_arow_store_reference(common.arow_row_ids, (uint) begin, row);
             for (int offset = begin; offset < end; ++offset) {
-                spla_arow_store_row(common.arow_row_ids, common.arow_references, (uint) offset, (uint) begin,
-                                    encoded_row);
+                spla_arow_store_row(common.arow_row_ids, common.arow_references, (uint) offset, (uint) begin, row);
+                common.direct_flags[LM_ADDR((uint) offset)] = 1u;
             }
         }
     }
+    barrier(CLK_LOCAL_MEM_FENCE);
 
     const CspIndex restart_row = (common.runflag & 0x80000000u) != 0u
                                          ? spla_arow_restart_row_decode(common.runflag & ~0x80000000u, (CspIndex) first_row)
@@ -573,19 +581,20 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         direct_slots[i]     = 0u;
         if (position < (uint) worknnz) {
             const uint global_position = group_nnz_start + position;
-            const CspIndex column      = (CspIndex) indices_a[global_position];
-            const uint b_begin         = offsets_b[(uint) column];
-            const uint b_end           = offsets_b[(uint) column + 1u];
-            uint       b_length        = b_end - b_begin;
-            const AROW_ENCODED_ROW_TYPE encoded =
-                    spla_arow_get_encoded_row(common.arow_row_ids, common.arow_references, position);
-            if ((uint) spla_arow_decode_row(common.arow_row_ids, encoded) >= rows) {
+            const uint row_valid       = common.direct_flags[LM_ADDR(position)];
+            if (row_valid == 0u) {
                 common.a_col_ids[LM_ADDR(position)]    = (CspIndex) -1;
                 common.a_values[LM_ADDR(position)]     = values_a[global_position];
                 common.a_work[LM_ADDR(position)]       = 0u;
                 common.direct_flags[LM_ADDR(position)] = 0u;
                 continue;
             }
+            const CspIndex column = (CspIndex) indices_a[global_position];
+            const uint b_begin    = offsets_b[(uint) column];
+            const uint b_end      = offsets_b[(uint) column + 1u];
+            uint       b_length   = b_end - b_begin;
+            const AROW_ENCODED_ROW_TYPE encoded =
+                    spla_arow_get_encoded_row(common.arow_row_ids, common.arow_references, position);
             if (restart_row != (CspIndex) -1 && (CspIndex) encoded < restart_row) {
                 atomic_add(&common.consumedwork, b_length);
                 b_length = 0u;

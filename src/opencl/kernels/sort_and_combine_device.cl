@@ -77,13 +77,16 @@ static inline SacEntry spla_sac_make_entry(uint state, SacKey index, SAC_VALUE_T
     return entry;
 }
 
-static inline int spla_sac_same_row(SacKey a, SacKey b, const uint col_bits) {
-    return (a >> col_bits) == (b >> col_bits) ? 1 : 0;
+static inline int spla_sac_same_row(SacKey a, SacKey b, const uint col_bits, const uint dynamic_col_bits) {
+    return dynamic_col_bits != 0u ? ((a >> col_bits) == (b >> col_bits) ? 1 : 0)
+                                  : (SAC_SAME_ROW(a, b) ? 1 : 0);
 }
 
-static inline SacEntry spla_sac_combine_op(SacEntry a, SacEntry b, const uint col_bits) {
+static inline SacEntry spla_sac_combine_op(SacEntry a, SacEntry b, const uint col_bits, const uint dynamic_col_bits) {
     const uint new_state =
-            (spla_sac_same_row(a.index, b.index, col_bits) ? (a.state & 0xfffefffeu) : (a.state & 0xfffeu)) + b.state;
+            (spla_sac_same_row(a.index, b.index, col_bits, dynamic_col_bits) ? (a.state & 0xfffefffeu)
+                                                                             : (a.state & 0xfffeu)) +
+            b.state;
     const SAC_VALUE_TYPE addend = SAC_SAME_ELEMENT(a.index, b.index) ? a.value : (SAC_VALUE_TYPE)(SAC_ADDITIVE_IDENTITY);
     return spla_sac_make_entry(new_state, b.index, SAC_ADD_VALUES(addend, b.value));
 }
@@ -91,10 +94,10 @@ static inline SacEntry spla_sac_combine_op(SacEntry a, SacEntry b, const uint co
 static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
                                      SacKey                       keys[SAC_ELEMENTS_PER_THREAD],
                                      SAC_VALUE_TYPE               values[SAC_ELEMENTS_PER_THREAD],
-                                       SacEntry                     entries[SAC_ELEMENTS_PER_THREAD],
-                                       const uint                   col_bits,
-                                       const uint                   thread_id) {
-
+                                      SacEntry                     entries[SAC_ELEMENTS_PER_THREAD],
+                                      const uint                   col_bits,
+                                      const uint                   dynamic_col_bits,
+                                      const uint                   thread_id) {
 
     scratch->first[SAC_THREADS] = (SacKey)~0;
     scratch->first[thread_id]   = keys[0];
@@ -106,7 +109,7 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
     for (uint i = 0; i < SAC_ELEMENTS_PER_THREAD; ++i) {
         const SacKey current = keys[i];
         const SacKey next    = i + 1u < SAC_ELEMENTS_PER_THREAD ? keys[i + 1u] : next_thread_key;
-        entries[i].state     = (spla_sac_same_row(current, next, col_bits) ? 0u : 0x10000u) |
+        entries[i].state     = (spla_sac_same_row(current, next, col_bits, dynamic_col_bits) ? 0u : 0x10000u) |
                                (SAC_SAME_ELEMENT(current, next) ? 0u : 0x20003u);
         entries[i].index     = current;
         entries[i].value     = values[i];
@@ -114,7 +117,7 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
 
     SacEntry aggregate = entries[0];
     for (uint i = 1; i < SAC_ELEMENTS_PER_THREAD; ++i) {
-        aggregate = spla_sac_combine_op(aggregate, entries[i], col_bits);
+        aggregate = spla_sac_combine_op(aggregate, entries[i], col_bits, dynamic_col_bits);
     }
     scratch->scan.states[0][thread_id] = aggregate.state;
     scratch->scan.indices[0][thread_id] = aggregate.index;
@@ -133,7 +136,7 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
                                                    : value;
         barrier(CLK_LOCAL_MEM_FENCE);
         const SacEntry updated =
-                thread_id >= offset ? spla_sac_combine_op(left, value, col_bits) : value;
+                thread_id >= offset ? spla_sac_combine_op(left, value, col_bits, dynamic_col_bits) : value;
         scratch->scan.states[target][thread_id]  = updated.state;
         scratch->scan.indices[target][thread_id] = updated.index;
         scratch->scan.values[target][thread_id]  = updated.value;
@@ -158,10 +161,10 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
                                                                 scratch->scan.indices[source][thread_id - 1u],
                                                                 scratch->scan.values[source][thread_id - 1u]);
     SacEntry running = thread_id == 0u ? entries[0]
-                                       : spla_sac_combine_op(seed, entries[0], col_bits);
+                                       : spla_sac_combine_op(seed, entries[0], col_bits, dynamic_col_bits);
     entries[0] = running;
     for (uint i = 1; i < SAC_ELEMENTS_PER_THREAD; ++i) {
-        running    = spla_sac_combine_op(running, entries[i], col_bits);
+        running    = spla_sac_combine_op(running, entries[i], col_bits, dynamic_col_bits);
         entries[i] = running;
     }
 
@@ -175,7 +178,7 @@ static uint spla_sac_sort_and_combine_entries(volatile __local SacScratch* scrat
                                                const uint                   sort_bits,
                                                const uint                   thread_id) {
     spla_sac_radix_sort((volatile __local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
-    return spla_sac_combine_entries(scratch, keys, values, entries, SAC_COL_BITS, thread_id);
+    return spla_sac_combine_entries(scratch, keys, values, entries, 0u, 0u, thread_id);
 }
 
 static uint spla_sac_sort_and_combine_entries_with_col_bits(volatile __local SacScratch* scratch,
@@ -186,7 +189,8 @@ static uint spla_sac_sort_and_combine_entries_with_col_bits(volatile __local Sac
                                                             const uint col_bits,
                                                             const uint thread_id) {
     spla_sac_radix_sort((volatile __local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
-    return spla_sac_combine_entries(scratch, keys, values, entries, col_bits, thread_id);
+    return spla_sac_combine_entries(scratch, keys, values, entries, col_bits, 1u, thread_id);
 }
+
 
 #endif

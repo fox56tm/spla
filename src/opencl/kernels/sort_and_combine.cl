@@ -43,7 +43,7 @@ __kernel void spla_sac_combine_kernel(__global const SacKey*         g_keys_in,
         values[i]       = g_values_in[slot];
     }
 
-    const uint count = spla_sac_combine_entries(&scratch, keys, values, entries, SAC_COL_BITS, thread_id);
+    const uint count = spla_sac_combine_entries(&scratch, keys, values, entries, 0u, 0u, thread_id);
 
     for (uint i = 0; i < SAC_ELEMENTS_PER_THREAD; ++i) {
         const uint slot    = thread_id * SAC_ELEMENTS_PER_THREAD + i;
