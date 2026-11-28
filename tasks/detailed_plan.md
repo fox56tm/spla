@@ -4,7 +4,7 @@ Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/283-ch
 
 Task #283 ports GALATIC's `copyChunks` / `h_copyChunks` from `GALATIC/include/device/acSpGEMM_ChunksToCSR.cuh` to spla as a fused OpenCL kernel plus a private generic host wrapper and unit tests. The port reuses the chunk layout helpers from `chunk.cl`, the generated-kernel workflow, `CLProgramBuilder`, `CLAccelerator` limits and `spla::Status`. The scope is kernel + wrapper + tests; wiring the gather into the end-to-end mxm pipeline stays outside this task. The wrapper derives a persistent grid from OpenCL device limits, mirroring GALATIC's occupancy-derived launch policy as closely as portable OpenCL allows. No public C/C++ or Python API is changed.
 
-### S1: fused ChunksToCSR OpenCL kernel and direct kernel tests
+### S1: fused ChunksToCSR OpenCL kernel and direct kernel tests [done 84bd675b]
 
 **Code:** add `src/opencl/kernels/mxm_chunks_to_csr.cl` and regenerate `src/opencl/generated/auto_mxm_chunks_to_csr.hpp` with `python ./generate.py`. Include `chunk.cl` and reuse its offset, count, flag and direct-array helpers instead of re-decoding the chunk header. Register only the new test target in `tests/CMakeLists.txt`; no host wrapper yet.
 
