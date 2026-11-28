@@ -34,11 +34,11 @@ Task #286 fixes three divergences between `src/opencl/kernels/mxm_compute_spgemm
 
 **Finding:** the ordinary-chunk regression uses a three-row chunk and asserts exact row chunk counts `{0}=1`, `{1}=0`, `{2}=1`; only the first and last rows of a chunk are published as potentially shared, which matches GALATIC and the kernel's header publication.
 
-### S3: GALATIC split predicate, allocation accounting and restart descriptor [pending]
+### S3: GALATIC split predicate, allocation accounting and restart descriptor [done]
 
-**Code:** replace `csp_next_split_end` with a full per-entry break computation over staged combine entries, encoded direct rows, `minRow`/`maxRow` and GALATIC's `allocData == tempData` tail condition. Generalize `csp_emit_chunk_range` so the allocated/emitted `num` is separate from the staged range length. Track broken-chunk start/end, min/max broken row and break count in `CspCommon`; update the host local-memory estimate for the added fields. Preserve the existing spla block-scan and radix-sort modules and use a 64-bit break mask because `CSP_MERGE_ELEMENTS_PER_THREAD` can be 64 for the default wrapper config.
+**Code:** replaced `csp_next_split_end` with per-entry break collection over staged combine entries, compacted encoded direct rows, `minRow`/`maxRow` and GALATIC's `allocData == tempData` tail condition. Generalized `csp_emit_chunk_range` so the allocated/emitted `num` is separate from the staged range length and the final emitted row count is taken from the staged counts. Added emitted/retained state, break positions, broken-row bounds and retained-row descriptor tracking to `CspCommon`; updated the host local-memory estimate for the added fields. The run flag is written only after successful emission, and the helper's failure path writes the current run flag into `completion_status`, matching GALATIC.
 
-**Tests:** add a split restart test where a direct row lies strictly between ordinary rows and the second chunk exhausts the pool; assert completion `0x80000000 | restartRowEncode(maxBrokenChunkRow + 1)` and the exact emitted first chunk. Extend `SplitAroundDirectChunk` to assert both chunk headers, row counts and row chunk counts. Keep direct and ordinary tests passing. All focused tests must pass with 0 failures and 0 skipped.
+**Tests:** `SplitAroundDirectChunk` asserts both ordinary chunk headers, the direct chunk's `CHUNK_DIRECT_LAST_COUNT`, and exact row chunk counts `{0}=1`, `{1}=0x80000001`, `{2}=1`. `SplitPoolOomUsesMaxBrokenRowRestart` rounds the descriptor into a second invocation and verifies that direct chunks are not re-emitted on restart. `RetainedTailOomPublishesRestartDescriptor` covers retained-tail OOM and the corrected retained-row descriptor. `EncodedRowsRetainedTailOomUsesEncodedRestartDescriptor` covers `AROW_ENCODING=1` restart descriptors. The focused `test_opencl_compute_spgemm_part` binary passes 24/24 tests.
 
 **Docs:** record the full GALATIC predicate, `allocData` decrement, shared-last retention, restart encoding and CUB `BlockScan<int>` correspondence in this plan; mirror plans to #251 and #286. Commit the final subtask with `Closes #286` on its own line.
 
@@ -49,6 +49,13 @@ Task #286 fixes three divergences between `src/opencl/kernels/mxm_compute_spgemm
 - Break: `r != next_r && splitRow <= next_r && (next_r != maxRow || (splitRow != maxRow && tempData == allocData))`.
 - Each split allocates `num`, then decrements `allocData`; final descriptor is `consumedwork` when everything was emitted, otherwise `0x80000000 | restartRowEncode(maxBrokenChunkRow + 1)`.
 - Shared-last retention follows `(allocData > 0 || tempData == num) && minBrokenChunkRow != maxBrokenChunkRow`.
+
+**Findings:**
+- Break positions are collected over contiguous staged positions instead of a 64-bit mask because staged rows are already sorted in local memory and `CSP_COMBINE_ELEMENTS_PER_THREAD <= 32`; the obsolete `csp_merge_elements_per_thread(config) > 64u` validation was removed.
+- For `AROW_ENCODING=1`, `spla_arow_restart_row_encode((uint) max_broken_row + 1u, first_row)` is the GALATIC-equivalent encoded descriptor; the encoded-mode regression verifies the retained-row descriptor path with a real second invocation.
+- Direct chunks are allocated and emitted only when `runflag == 0`, so a restart descriptor does not re-emit them; the split OOM regression asserts this explicitly.
+- Review found that the retained-tail descriptor initially indexed `staged_row_ids[temp_data - 1]` after the retained prefix had been overwritten. It now captures `last_retained = emitted_total + retained - 1u` before compaction; both mode-0 and encoded-mode regressions cover this path.
+- Direct-case threshold divergence from GALATIC (`CSP_INPUT_ELEMENTS_PER_THREAD * THREADS * CSP_MERGE_MAX_PATH_OPTIONS` versus `CSP_MERGE_ELEMENTS_PER_THREAD`) is pre-existing #284 behavior, out of scope here, and should be recorded as a follow-up rather than changed in this fix.
 
 ### Design notes
 

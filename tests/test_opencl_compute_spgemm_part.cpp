@@ -658,6 +658,14 @@ TEST(OpenCLMxmComputeSpgemmPart, SplitAroundDirectChunk) {
     ASSERT_EQ(first.num, 2u);
     ASSERT_EQ(second.num, 2u);
     ASSERT_EQ(direct.num, 3u);
+    EXPECT_EQ(first.firstrow, 0u);
+    EXPECT_EQ(first.first_count, 2u);
+    EXPECT_EQ(first.last_count, 2u);
+    EXPECT_EQ(second.firstrow, 2u);
+    EXPECT_EQ(second.first_count, 2u);
+    EXPECT_EQ(second.last_count, 2u);
+    EXPECT_EQ(direct.firstrow, 1u);
+    EXPECT_EQ(direct.last_count, 0xFFFFFFFFu);
     EXPECT_EQ(read_at<int>(result.pool, static_cast<std::size_t>(find_pointer(result, 1u, true)) + 48u), 2);
 
     const std::map<std::pair<uint, uint>, int> expected = {
@@ -672,6 +680,64 @@ TEST(OpenCLMxmComputeSpgemmPart, SplitAroundDirectChunk) {
     EXPECT_EQ(actual, expected);
     EXPECT_EQ(result.row_counts[0], 2u);
     EXPECT_EQ(result.row_counts[2], 2u);
+
+    std::vector<uint> expected_chunk_counts(kOutputRows, 0u);
+    expected_chunk_counts[0] = 1u;
+    expected_chunk_counts[1] = 0x80000001u;
+    expected_chunk_counts[2] = 1u;
+    EXPECT_EQ(result.row_chunk_counts, expected_chunk_counts);
+}
+
+TEST(OpenCLMxmComputeSpgemmPart, SplitPoolOomUsesMaxBrokenRowRestart) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    ASSERT_GE(accelerator->get_max_wgs(), kThreads);
+
+    const std::vector<uint> offsets_a = {0u, 1u, 2u, 3u};
+    const std::vector<uint> indices_a = {0u, 1u, 2u};
+    const std::vector<int>  values_a  = {1, 2, 3};
+    const std::vector<uint> offsets_b = {0u, 2u, 5u, 7u};
+    const std::vector<uint> indices_b = {0u, 1u, 0u, 1u, 2u, 1u, 2u};
+    const std::vector<int>  values_b  = {10, 20, 30, 40, 50, 60, 70};
+
+    auto&          queue      = accelerator->get_queue_default();
+    auto           config     = make_config<int>();
+    constexpr uint pool_bytes = 160u;
+    auto           buffers    = make_buffers(queue, config, offsets_a, indices_a, values_a, offsets_b, indices_b, values_b,
+                                             0u, 2u, 3u, 0u, 0u, pool_bytes, kPointerCapacity, kOutputRows);
+
+    ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, buffers), spla::Status::Ok);
+
+    const RunResult result = read_result(queue, config, buffers, pool_bytes, kPointerCapacity, kOutputRows);
+    ASSERT_EQ(result.run_flags[0], 1u);
+    ASSERT_EQ(result.completion[0], 0x80000001u);
+    ASSERT_EQ(result.pointer_alloc, 2u);
+    ASSERT_EQ(result.chunk_alloc, 208u);
+
+    const ChunkInfo first = find_chunk(result, 0u, false);
+    ASSERT_EQ(first.num, 2u);
+    const std::map<std::pair<uint, uint>, int> expected = {
+            {{0u, 0u}, 10},
+            {{0u, 1u}, 20},
+    };
+    EXPECT_EQ(decode_entries_by_header(result, first), expected);
+    EXPECT_EQ(result.row_counts[0], 2u);
+    EXPECT_EQ(result.row_counts[2], 0u);
+
+    const RunResult resumed = run_kernel(offsets_a, indices_a, values_a,
+                                         offsets_b, indices_b, values_b,
+                                         0u, 2u, 3u, result.completion[0], 0u);
+    ASSERT_EQ(resumed.completion[0], kDone);
+    ASSERT_EQ(resumed.run_flags[0], 0u);
+    EXPECT_EQ(resumed.pointer_alloc, 1u);
+
+    EXPECT_EQ(find_pointer(resumed, 0u, false), 0u);
+    EXPECT_EQ(find_pointer(resumed, 1u, true), 0u);
+    ASSERT_NE(find_pointer(resumed, 2u, false), 0u);
+    EXPECT_EQ(find_chunk(resumed, 2u, false).num, 2u);
+    EXPECT_EQ(resumed.row_counts[0], 0u);
+    EXPECT_EQ(resumed.row_counts[2], 2u);
 }
 
 TEST(OpenCLMxmComputeSpgemmPart, RestartFromRow) {
@@ -1027,6 +1093,47 @@ TEST(OpenCLMxmComputeSpgemmPart, RetainedTailCrossesCombineIteration) {
     EXPECT_EQ(result.row_counts[0], 4u);
     EXPECT_EQ(result.row_counts[1], 4u);
     EXPECT_EQ(result.row_counts[2], 4u);
+}
+
+TEST(OpenCLMxmComputeSpgemmPart, RetainedTailOomPublishesRestartDescriptor) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    const auto wave_size = accelerator->get_wave_size();
+
+    auto config                       = make_config<int>();
+    config.threads                    = wave_size;
+    config.nnz_per_thread             = 1u;
+    config.input_elements_per_thread  = 1u;
+    config.retain_elements_per_thread = 1u;
+    config.merge_max_path_options     = 1u;
+    ASSERT_LE(config.threads, accelerator->get_max_wgs());
+
+    const std::vector<uint> offsets_a = {0u, 2u, 4u, 6u};
+    const std::vector<uint> indices_a = {0u, 0u, 0u, 0u, 0u, 0u};
+    const std::vector<int>  values_a  = {1, 1, 1, 1, 1, 1};
+    std::vector<uint>       offsets_b(9u, 4u);
+    offsets_b[0]                      = 0u;
+    offsets_b[1]                      = 4u;
+    const std::vector<uint> indices_b = {0u, 1u, 2u, 3u};
+    const std::vector<int>  values_b  = {1, 1, 1, 1};
+
+    auto&          queue      = accelerator->get_queue_default();
+    constexpr uint pool_bytes = 112u;
+    auto           buffers    = make_buffers(queue, config, offsets_a, indices_a, values_a, offsets_b, indices_b,
+                                             values_b, 0u, 2u, 1000u, 0u, 0u, pool_bytes);
+    ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, buffers), spla::Status::Ok);
+
+    const RunResult result = read_result(queue, config, buffers, pool_bytes, kPointerCapacity, kOutputRows);
+    ASSERT_EQ(result.run_flags[0], 1u);
+    ASSERT_EQ(result.completion[0], 0x80000001u);
+    ASSERT_EQ(result.pointer_alloc, 1u);
+    ASSERT_EQ(result.chunk_alloc, 192u);
+
+    const ChunkInfo first = find_chunk(result, 0u, false);
+    ASSERT_EQ(first.num, 4u);
+    EXPECT_EQ(result.row_counts[0], 4u);
+    EXPECT_EQ(result.row_counts[1], 0u);
 }
 
 TEST(OpenCLMxmComputeSpgemmPart, BothOomBitsTogether) {
@@ -1397,6 +1504,75 @@ TEST(OpenCLMxmComputeSpgemmPart, EncodedRowsWithDirectSplit) {
     const std::map<std::pair<uint, uint>, int> expected = {{{last_row, 4u}, 1}};
     EXPECT_EQ(decode_entries(result, chunk), expected);
 }
+
+TEST(OpenCLMxmComputeSpgemmPart, EncodedRowsRetainedTailOomUsesEncodedRestartDescriptor) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    const auto wave_size = accelerator->get_wave_size();
+
+    auto config                       = make_config<int>();
+    config.sort_type_mode             = 1;
+    config.threads                    = wave_size;
+    config.nnz_per_thread             = 1u;
+    config.input_elements_per_thread  = 1u;
+    config.retain_elements_per_thread = 1u;
+    config.merge_max_path_options     = 1u;
+    ASSERT_LE(config.threads, accelerator->get_max_wgs());
+
+    constexpr uint rows         = 3u;
+    constexpr uint first_row    = 0u;
+    constexpr uint retained_row = 1u;
+    constexpr uint last_row     = 2u;
+
+    const std::vector<uint> offsets_a = {0u, 2u, 4u, 6u};
+    const std::vector<uint> indices_a = {0u, 0u, 0u, 0u, 0u, 0u};
+    const std::vector<int>  values_a  = {1, 1, 1, 1, 1, 1};
+    std::vector<uint>       offsets_b(9u, 4u);
+    offsets_b[0]                      = 0u;
+    offsets_b[1]                      = 4u;
+    const std::vector<uint> indices_b = {0u, 1u, 2u, 3u};
+    const std::vector<int>  values_b  = {1, 1, 1, 1};
+
+    auto&          queue      = accelerator->get_queue_default();
+    constexpr uint pool_bytes = 112u;
+    auto           buffers    = make_buffers(queue, config, offsets_a, indices_a, values_a, offsets_b, indices_b,
+                                             values_b, first_row, rows, 1000u, 0u, 0u, pool_bytes, kPointerCapacity,
+                                             kOutputRows);
+    ASSERT_EQ(spla::cl_mxm::validate_compute_spgemm_part_config(
+                      config, spla::cl_mxm::current_compute_spgemm_part_limits(), rows, 4u),
+              spla::Status::Ok);
+    ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, buffers), spla::Status::Ok);
+
+    const RunResult result = read_result(queue, config, buffers, pool_bytes, kPointerCapacity, rows);
+    ASSERT_EQ(result.run_flags[0], 1u);
+    ASSERT_EQ(result.completion[0], 0x80000002u);
+    ASSERT_EQ(result.pointer_alloc, 1u);
+    ASSERT_EQ(result.chunk_alloc, 192u);
+    const ChunkInfo first = find_chunk(result, first_row, false);
+    ASSERT_EQ(first.num, 4u);
+    EXPECT_EQ(result.row_counts[first_row], 4u);
+    EXPECT_EQ(result.row_counts[retained_row], 0u);
+
+    auto resumed_buffers = make_buffers(queue, config, offsets_a, indices_a, values_a, offsets_b, indices_b, values_b,
+                                        first_row, rows, 1000u, result.completion[0], 0u, kPoolBytes, kPointerCapacity,
+                                        kOutputRows);
+
+    ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, resumed_buffers), spla::Status::Ok);
+
+    const RunResult resumed = read_result(queue, config, resumed_buffers, kPoolBytes, kPointerCapacity, rows);
+    ASSERT_EQ(resumed.completion[0], kDone);
+    ASSERT_EQ(resumed.run_flags[0], 0u);
+    ASSERT_EQ(resumed.pointer_alloc, 1u);
+    EXPECT_EQ(find_pointer(resumed, first_row, false), 0u);
+    ASSERT_NE(find_pointer(resumed, retained_row, false), 0u);
+    const ChunkInfo resumed_chunk = find_chunk(resumed, retained_row, false);
+    EXPECT_EQ(resumed_chunk.num, 8u);
+    EXPECT_EQ(resumed.row_counts[first_row], 0u);
+    EXPECT_EQ(resumed.row_counts[retained_row], 4u);
+    EXPECT_EQ(resumed.row_counts[last_row], 4u);
+}
+
 
 TEST(OpenCLMxmComputeSpgemmPart, WrapperConfigAndValidation) {
     ASSERT_TRUE(ensure_opencl());

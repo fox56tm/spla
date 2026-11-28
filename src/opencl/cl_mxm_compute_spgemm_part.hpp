@@ -239,8 +239,9 @@ namespace spla {
                                                                             : sizeof(std::uint32_t))
                                                    : index_bytes;
             const auto encoded_row_bytes = mode == 1u ? sizeof(std::uint32_t) : index_bytes;
-            const auto scalar_bytes      = 16u * sizeof(std::uint32_t) + sizeof(std::uint64_t) +
-                                      4u * index_bytes;
+            const auto scalar_bytes      = 21u * sizeof(std::uint32_t) + 2u * encoded_row_bytes +
+                                      sizeof(std::uint64_t) + 4u * index_bytes;
+
             std::size_t bytes = csp_align_up(scalar_bytes, sizeof(std::uint64_t));
             bytes += nnz_slots * (2u * index_bytes + csp_type_bytes(config.left_type) +
                                   2u * sizeof(std::uint32_t));
@@ -275,8 +276,9 @@ namespace spla {
             const auto scratch       = std::max(sac, std::max(minmax, compact));
             const auto work          = (local_memory_slots(static_cast<std::size_t>(csp_nnz_per_block(config)) + 1u,
                                                            limits.mem_banks) +
-                               3u * nnz_slots + work_slots + scan_slots) *
+                               3u * nnz_slots + 2u * work_slots + scan_slots) *
                               sizeof(std::uint32_t);
+
             return csp_align_up(scratch + work, sizeof(std::uint64_t));
         }
 
@@ -341,8 +343,7 @@ namespace spla {
             if (nnz_slots == 0u || nnz_slots > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
                 return Status::InvalidArgument;
             }
-            if (csp_merge_elements_per_thread(config) == 0u ||
-                csp_cut_off(config, 0u) == 0u) {
+            if (csp_merge_elements_per_thread(config) == 0u || csp_cut_off(config, 0u) == 0u) {
                 return Status::InvalidArgument;
             }
             if (rows != 0u && cols != 0u &&
