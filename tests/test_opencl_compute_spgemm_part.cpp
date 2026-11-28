@@ -1597,11 +1597,23 @@ TEST(OpenCLMxmComputeSpgemmPart, RowsBeyondDeclaredRowsAreIgnored) {
 
         const RunResult result = read_result(queue, config, buffers, kPoolBytes, kPointerCapacity, kOutputRows);
         ASSERT_EQ(result.completion[0], kDone);
+        EXPECT_EQ(result.pointer_alloc, cut_off == 1u ? 4u : 1u);
         EXPECT_EQ(result.row_counts[0], cut_off == 1u ? 0u : 2u);
         EXPECT_EQ(result.row_counts[1], cut_off == 1u ? 0u : 2u);
         EXPECT_EQ(result.row_counts[2], 0u);
+        EXPECT_EQ(result.row_chunk_counts[0] & 0x3FFFFFFFu, cut_off == 1u ? 2u : 1u);
+        EXPECT_EQ(result.row_chunk_counts[1] & 0x3FFFFFFFu, cut_off == 1u ? 2u : 1u);
         EXPECT_EQ(result.row_chunk_counts[2], 0u);
         EXPECT_EQ(result.row_heads[2], 0u);
+
+        if (cut_off == 1u) {
+            continue;
+        }
+        const std::map<std::pair<uint, uint>, int> expected = {{{0u, 0u}, 10},
+                                                               {{0u, 1u}, 40},
+                                                               {{1u, 0u}, 30},
+                                                               {{1u, 1u}, 80}};
+        EXPECT_EQ(decode_entries_by_header(result, decode_chunk(result.pool, result.pointers[0])), expected);
     }
 }
 

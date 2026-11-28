@@ -545,15 +545,17 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
     const uint end_row         = common.block_start_end[1];
 
     for (uint row = first_row + lid; row <= end_row; row += CSP_THREADS) {
-        const uint row_end = min(rows, row + 1u);
-        const int  ain     = (int) (offsets_a[row] - group_nnz_start);
-        const int  bin     = (int) (offsets_a[row_end] - group_nnz_start);
-        const int begin = max(0, ain);
-        const int end   = min(worknnz, bin);
+        const uint encoded_row = row < rows ? row : rows;
+        const uint row_end     = row < rows ? min(rows, row + 1u) : row + 1u;
+        const int  ain         = (int) (offsets_a[row] - group_nnz_start);
+        const int  bin         = (int) (offsets_a[row_end] - group_nnz_start);
+        const int  begin       = max(0, ain);
+        const int  end         = min(worknnz, bin);
         if (begin < end) {
-            spla_arow_store_reference(common.arow_row_ids, (uint) begin, row);
+            spla_arow_store_reference(common.arow_row_ids, (uint) begin, encoded_row);
             for (int offset = begin; offset < end; ++offset) {
-                spla_arow_store_row(common.arow_row_ids, common.arow_references, (uint) offset, (uint) begin, row);
+                spla_arow_store_row(common.arow_row_ids, common.arow_references, (uint) offset, (uint) begin,
+                                    encoded_row);
             }
         }
     }
@@ -577,6 +579,13 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
             uint       b_length        = b_end - b_begin;
             const AROW_ENCODED_ROW_TYPE encoded =
                     spla_arow_get_encoded_row(common.arow_row_ids, common.arow_references, position);
+            if ((uint) spla_arow_decode_row(common.arow_row_ids, encoded) >= rows) {
+                common.a_col_ids[LM_ADDR(position)]    = (CspIndex) -1;
+                common.a_values[LM_ADDR(position)]     = values_a[global_position];
+                common.a_work[LM_ADDR(position)]       = 0u;
+                common.direct_flags[LM_ADDR(position)] = 0u;
+                continue;
+            }
             if (restart_row != (CspIndex) -1 && (CspIndex) encoded < restart_row) {
                 atomic_add(&common.consumedwork, b_length);
                 b_length = 0u;
