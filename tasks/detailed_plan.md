@@ -22,7 +22,7 @@ Task #283 ports GALATIC's `copyChunks` / `h_copyChunks` from `GALATIC/include/de
 - Compute `writeoffset = startingOffset + result_offsets[firstrow]`. The `result_offsets` buffer has `row_slots + 1` entries from T5; the trailing total is only a sentinel and is never indexed by this kernel.
 - Preserve additive-identity entries in the gather. Identity removal belongs to the merge paths, and no sorting, combining or reduction is added here.
 
-### S2: generic private host wrapper
+### S2: generic private host wrapper [done b47778ae]
 
 **Code:** add `src/opencl/cl_mxm_chunks_to_csr.hpp` and register it in the OpenCL source list in `CMakeLists.txt`. Define `ChunksToCsrConfig`, `ChunksToCsrLimits`, `current_chunks_to_csr_limits()`, `ChunksToCsrBuffers`, `chunks_to_csr_threads()`, `chunks_to_csr_blocks_per_cu()`, `chunks_to_csr_global_work_items()`, config/buffer validation helpers, `setup_chunks_to_csr_builder()` and `chunks_to_csr()`. Inject `CTC_VALUE_TYPE`, `CTC_DIRECT_VALUE_TYPE` and `CTC_INDEX_BITS` through `CLProgramBuilder`; no operation objects are needed.
 
