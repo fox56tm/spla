@@ -1,69 +1,63 @@
-# Detailed plan: fix OpenCL mxm computeSpgemmPart OOM, case bits and restart descriptors (task #286)
+# Detailed plan: check and fix compute_spgemm_part review findings (task #287)
 
-Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/286-compute-spgemm-part-fixes`, created from `mxm-opencl`.
+Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/287-compute-spgemm-part-fixes`, created from `mxm-opencl`.
 
-Task #286 fixes three divergences between `src/opencl/kernels/mxm_compute_spgemm_part.cl` and GALATIC's `computeSpgemmPart`: direct pool OOM does not publish `CHUNK_FAIL_POOL`, ordinary chunks derive case bits from unused `expected_row_overlap[]` estimates, and the multi-chunk split uses a simplified predicate with no GALATIC `allocData` accounting or `maxBrokenChunkRow + 1` restart descriptor. The source of truth is `GALATIC/include/device/acSpGEMM_SpGEMM.cuh`; no public API is changed and no behavior is simplified without a recorded reason.
+Task #287 fixes four divergences between `src/opencl/kernels/mxm_compute_spgemm_part.cl` and GALATIC's `computeSpgemmPart`: A row bounds ignore `rows`, packed-key bit widths are matrix-wide instead of per-iteration, `status_mask` is ORed after the run flag is read, and `pointer_mask` is unused. Source of truth is `GALATIC/include/device/acSpGEMM_SpGEMM.cuh` and `GALATIC/include/device/SortAndCombine.cuh`. Per user guidance, `pointer_mask` is removed rather than given invented semantics, and the `rid < rows` guard is applied to both emission paths. No public API changes.
 
-### S1: direct pool OOM status bit [done]
+### S1: GALATIC row bounds and row-count guard [done]
 
-**Code:** in the direct-chunk allocation branch of `spla_mxm_compute_spgemm_part_kernel`, publish `CHUNK_FAIL_POOL` on `run_flags[group]` when `spla_direct_chunk_alloc` fails, preserving the existing local failure aggregation and completion descriptor. Regenerate `src/opencl/generated/auto_mxm_compute_spgemm_part.hpp` with `python ./generate.py`.
+**Code:** in `src/opencl/kernels/mxm_compute_spgemm_part.cl`, replace `offsets_a[row + 1u]` with `offsets_a[min(rows, row + 1u)]`; pass `rows` into `csp_emit_chunk_range`; guard `atomic_add(output_row_count + row, count)`, `spla_chunk_add_potentially_shared_row(...)`, `atomic_add(output_row_chunk_count + row, 1u)` and the direct-chunk publications with `row < rows`. Reuse the existing `csp_emit_chunk_range` and `spla_arow_decode_row` helpers instead of adding a separate publication path. Regenerate `src/opencl/generated/auto_mxm_compute_spgemm_part.hpp` with `python ./generate.py`.
 
-**Tests:** add a focused OpenCL test that selects a direct B row and a pool smaller than one direct chunk, then asserts `run_flags[0] == CHUNK_FAIL_POOL`, the completion descriptor carries the shared failure status, no chunk pointer is published, and the group does not write the done sentinel. Keep the existing mixed-OOM test unchanged except for any expectation made exact by this fix.
+**Tests:** extend the local `make_buffers` helper in `tests/test_opencl_compute_spgemm_part.cpp` with an optional `rows` override; add a regression that supplies an extra A row beyond the declared `rows` and asserts that the row-slot canary at index `rows` stays zero in `output_row_count`, `output_row_chunk_count` and `output_row_list_heads`, and that no chunk pointer references that row. Cover both the ordinary path (`cut_off` above all B row lengths) and the direct path (`cut_off == 1`). Keep all existing tests unchanged except for helper defaults.
 
-**Docs:** record the GALATIC `atomicOr(run_flag, 0x1)` correspondence in this plan and mirror the global plan to hub #251 and this detailed plan to issue #286.
+**Docs:** record the GALATIC `offsetsA[min(rows, r + 1)]` and `if (rcount != 0 && rid < rows)` correspondence in this plan, including the user's "Both paths (Recommended)" guidance, and mirror the detailed plan to issue #287.
 
 **Spec:**
-- `spla_direct_chunk_alloc` failure is the only source of `CHUNK_FAIL_POOL`; pointer-slot exhaustion remains `CHUNK_FAIL_POINTERS`.
-- The failing group writes `completion_status[group] = run_flags[group]` and `chunk_counter[group]` before returning.
+- The kernel uses the `rows` argument; `(void) rows;` is removed.
+- Staged and split chunks publish row values and row chunk counts only when `row < rows`.
+- Direct chunks use the same guard because they publish into the same row-count arrays.
+- Buffer validation is unchanged: `offsets_a` still requires `rows + 1` entries, and callers may pass a larger buffer.
+- The extra A row is ignored by work collection when `row == rows` because its lower bound clamps to `offsets_a[rows]`.
+
+**Finding:** `RowsBeyondDeclaredRowsAreIgnored` exercises an A block whose `end_row` is one past the declared `rows`; both the ordinary and direct publication paths leave `output_row_count[2]`, `output_row_chunk_count[2]` and `output_row_list_heads[2]` at zero. The focused binary passes 25/25 tests.
+
+### S2: per-iteration dynamic packed-key bits [pending]
+
+**Code:** add `key_col_bits` and `key_row_bits` to `CspCommon`; add a helper that computes `key_width - clz(range)` for the selected 32-bit or 64-bit key type; derive `col_bits = bit_width(max_col - min_col)` and `row_bits = bit_width(max_row - min_row + 1)` inside the work loop after min/max reduction. Change `csp_make_key` to take the dynamic column-bit count and change key decoding to use the same count with a runtime mask. Generalize `spla_sac_sort_and_combine_entries` in `src/opencl/kernels/sort_and_combine_device.cl` with a `..._with_col_bits` variant that passes the runtime same-row shift into the shared combine implementation; the existing wrappers keep passing `SAC_COL_BITS` so merge kernels retain their compile-time macro semantics. Remove the compute kernel's fixed `CSP_ROW_BITS + CSP_COL_BITS` call. Regenerate `src/opencl/generated/auto_mxm_compute_spgemm_part.hpp` and `src/opencl/generated/auto_sort_and_combine.hpp`.
+
+**Tests:** add a regression using a compact high-valued column range whose per-iteration `colRange` needs fewer bits than matrix-wide `CSP_COL_BITS`, asserting exact combined entries and row counts; extend it with a source-level assertion that the generated kernel computes `key_col_bits` from `max_col - min_col` and calls the dynamic combine helper rather than `CSP_ROW_BITS + CSP_COL_BITS`. Keep all existing equivalence, split, restart and 64-bit tests.
+
+**Docs:** record the GALATIC formulas (`colBits = 32 - __clz(colRange)`, `rowBits = 32 - __clz(rowRange)`, `sortbits = colBits + rowBits`) and the CUB dynamic lambda correspondence in this plan; mirror the plan to issue #287.
+
+**Spec:**
+- Key layout stays `(row - min_row) << col_bits | (col - min_col)`.
+- `col_bits` may be zero when all columns in the iteration are equal; `row_bits` is at least one because `rowRange = max_row - min_row + 1`.
+- The compute path's same-row predicate is `(a >> col_bits) == (b >> col_bits)`, matching GALATIC's lambda.
+- Existing merge kernels keep using `SAC_SAME_ROW(a, b)` unchanged; no naive duplicate of sort/combine is introduced.
+- Host validation remains conservative and still rejects matrix-wide bit sums that exceed the chosen key width: GALATIC only prints on overflow, while spla must not generate undefined shifts. This is a safety constraint, not a simplification.
+- `CSP_ROW_BITS` / `CSP_COL_BITS` remain compile-time host estimates for sort-config sizing and other kernels; they no longer define compute-key encoding.
+
+### S3: status mask ordering and pointer mask removal [pending]
+
+**Code:** in `src/opencl/kernels/mxm_compute_spgemm_part.cl`, apply `atomic_or(run_flags + group, status_mask)` before work-group 0 reads `run_flags[group]` / `completion_status[group]`, with a barrier separating the OR from initialization. Remove `pointer_mask` from `ComputeSpgemmPartConfig`, the `kernel.setArg(30, ...)` call and the kernel parameter list; regenerate `src/opencl/generated/auto_mxm_compute_spgemm_part.hpp`.
+
+**Tests:** add `StatusMaskStopsBeforeAnyWork` with `status_mask = 1`, zero initial run flags and zero completion status; assert `completion_status == kDone`, `run_flags == status_mask`, `chunk_alloc == 0`, no chunk pointer and zero row counts. Update `WrapperConfigAndValidation` to drop the `pointer_mask` expectation while keeping `status_mask`. Keep all OOM/restart tests unchanged.
+
+**Docs:** record that the mask must be observed before the run-flag read and the user's "Remove the parameter" guidance in this plan; mirror the plan to issue #287. Commit this subtask with `Closes #287` as a standalone line.
+
+**Spec:**
+- Every group applies `status_mask` to its own `run_flags` slot before any group reads that slot.
+- A nonzero `status_mask` makes the group take the existing early-exit path and write `completion_status[group] = 0xFFFFFFFFu`.
+- `pointer_mask` has no remaining declaration, setArg or kernel argument; no compatibility shim is added because the wrapper is private.
 - The generated header is committed with the kernel source.
-
-**Finding:** `spla_direct_chunk_alloc` advances the shared allocation counter even when the pool check fails, matching GALATIC; the new regression asserts `chunk_alloc == 160` for two rejected direct chunks and verifies that no pointer is published.
-
-### S2: remove ordinary case bits [done]
-
-**Code:** delete the ordinary-emission block that reads `expected_row_overlap[row]` / `expected_row_overlap_inv[row]` and writes `CSP_MAX_CHUNKS_CASE` or `CSP_GENERALIZED_CASE` into `output_row_chunk_count`. Leave the kernel arguments and buffer validation unchanged because GALATIC keeps the same unused estimate parameters.
-
-**Tests:** add a test with ordinary chunks and deliberately large/small `expected_row_overlap` values; assert exact `row_chunk_counts`, including that neither case bit is set. Extend the direct-chunk test to keep asserting that direct rows still receive their case bits.
-
-**Docs:** record that GALATIC uses `expected_row_overlap` only as a host estimate and never derives per-chunk case bits from it, then mirror the plan to issue #286.
-
-**Spec:**
-- Ordinary and split chunks increment `output_row_chunk_count` only in `csp_emit_chunk_range`.
-- Direct chunks retain the existing `CSP_MAX_CHUNKS_CASE` / `CSP_GENERALIZED_CASE` classification from `b_num`.
-- No buffer is removed; the estimate buffers stay inert for source-parity and ABI stability inside this private wrapper.
-
-**Finding:** the ordinary-chunk regression uses a three-row chunk and asserts exact row chunk counts `{0}=1`, `{1}=0`, `{2}=1`; only the first and last rows of a chunk are published as potentially shared, which matches GALATIC and the kernel's header publication.
-
-### S3: GALATIC split predicate, allocation accounting and restart descriptor [done]
-
-**Code:** replaced `csp_next_split_end` with per-entry break collection over staged combine entries, compacted encoded direct rows, `minRow`/`maxRow` and GALATIC's `allocData == tempData` tail condition. Generalized `csp_emit_chunk_range` so the allocated/emitted `num` is separate from the staged range length and the final emitted row count is taken from the staged counts. Added emitted/retained state, break positions, broken-row bounds and retained-row descriptor tracking to `CspCommon`; updated the host local-memory estimate for the added fields. The run flag is written only after successful emission, and the helper's failure path writes the current run flag into `completion_status`, matching GALATIC.
-
-**Tests:** `SplitAroundDirectChunk` asserts both ordinary chunk headers, the direct chunk's `CHUNK_DIRECT_LAST_COUNT`, and exact row chunk counts `{0}=1`, `{1}=0x80000001`, `{2}=1`. `SplitPoolOomUsesMaxBrokenRowRestart` rounds the descriptor into a second invocation and verifies that direct chunks are not re-emitted on restart. `RetainedTailOomPublishesRestartDescriptor` covers retained-tail OOM and the corrected retained-row descriptor. `EncodedRowsRetainedTailOomUsesEncodedRestartDescriptor` covers `AROW_ENCODING=1` restart descriptors. The focused `test_opencl_compute_spgemm_part` binary passes 24/24 tests.
-
-**Docs:** record the full GALATIC predicate, `allocData` decrement, shared-last retention, restart encoding and CUB `BlockScan<int>` correspondence in this plan; mirror plans to #251 and #286. Commit the final subtask with `Closes #286` on its own line.
-
-**Spec:**
-- Decision: `tempData >= TEMP_ITEMS_PER_BLOCK || workavailable <= 0 || lastRowCount < tempData`.
-- Initial allocation: `workavailable > 0 && lastRowCount < TEMP_ITEMS_PER_BLOCK ? tempData - lastRowCount : tempData`.
-- Multi-chunk only when a compacted direct row is strictly between `minRow` and `maxRow`.
-- Break: `r != next_r && splitRow <= next_r && (next_r != maxRow || (splitRow != maxRow && tempData == allocData))`.
-- Each split allocates `num`, then decrements `allocData`; final descriptor is `consumedwork` when everything was emitted, otherwise `0x80000000 | restartRowEncode(maxBrokenChunkRow + 1)`.
-- Shared-last retention follows `(allocData > 0 || tempData == num) && minBrokenChunkRow != maxBrokenChunkRow`.
-
-**Findings:**
-- Break positions are collected over contiguous staged positions instead of a 64-bit mask because staged rows are already sorted in local memory and `CSP_COMBINE_ELEMENTS_PER_THREAD <= 32`; the obsolete `csp_merge_elements_per_thread(config) > 64u` validation was removed.
-- For `AROW_ENCODING=1`, `spla_arow_restart_row_encode((uint) max_broken_row + 1u, first_row)` is the GALATIC-equivalent encoded descriptor; the encoded-mode regression verifies the retained-row descriptor path with a real second invocation.
-- Direct chunks are allocated and emitted only when `runflag == 0`, so a restart descriptor does not re-emit them; the split OOM regression asserts this explicitly.
-- Review found that the retained-tail descriptor initially indexed `staged_row_ids[temp_data - 1]` after the retained prefix had been overwritten. It now captures `last_retained = emitted_total + retained - 1u` before compaction; both mode-0 and encoded-mode regressions cover this path.
-- Direct-case threshold divergence from GALATIC (`CSP_INPUT_ELEMENTS_PER_THREAD * THREADS * CSP_MERGE_MAX_PATH_OPTIONS` versus `CSP_MERGE_ELEMENTS_PER_THREAD`) is pre-existing #284 behavior, out of scope here, and should be recorded as a follow-up rather than changed in this fix.
 
 ### Design notes
 
-- User guidance recorded verbatim: "Simplifying the implementation without a reason is not allowed. If you have doubts, uncertainty, or ambiguity, ask immediately." and "If you see are cub primitives,which don't have a direct OpenCL or spla direct analog, you need to observe how they work(in cub/), so that you don’t end up writing a naive or inefficient implementation."
-- CUB `BlockScan<uint32_t>` maps to the existing `spla_block_scan_sum_uint` in `block_scan.cl`; CUB's `ExclusiveSum` exposes one input per thread and an optional block aggregate, while the spla helper clears the last slot, so totals are accumulated in `CspCommon`.
-- GALATIC's `expected_row_overlap` and `expected_row_overlap_inv` are scalar host estimates and are unused inside the kernel; retaining them as inert buffers is the minimal parity-preserving change.
-- All changes stay inside the kernel introduced by task #284, its generated header, its host wrapper and its test binary; no merge or CSR task behavior changes.
+- User guidance recorded verbatim: "Remove the parameter" and "Both paths (Recommended)".
+- User guidance from the original task recorded verbatim: "Simplifying the implementation without a reason is not allowed. If you have doubts, uncertainty, or ambiguity, ask immediately." and "If you see are cub primitives,which don't have a direct OpenCL or spla direct analog,  you need to observe how they work(in cub/), so that you don’t end up writing a naive or inefficient implementation."
+- CUB `SortAndCombine::combine` takes a runtime `sameRow` lambda; the generalized `spla_sac_sort_and_combine_entries_with_col_bits` is the direct spla counterpart. No new sorting primitive is introduced.
+- All edits are confined to the compute kernel, its host wrapper, the shared sort/combine helper, their generated headers and the focused test binary; no public include/ API or Python binding changes, so no Doxygen/pdoc update is required.
 
 ## Verification
 
-Focused debug build and test for `test_opencl_compute_spgemm_part`; full Release quality gate with repo-wide clang-format v21 dry-run, build, all tests (0 failures, 0 skipped), `doxygen Doxyfile` and `SPLA_DOCS=true pdoc -o pydocs python/pyspla`. Each subtask is committed separately with `(286-S<n>): ...`; the final commit includes `Closes #286` as a standalone line.
+Each subtask is committed separately with `(287-S<n>): ...`; the final commit includes `Closes #287` as a standalone line. Focused debug build and `test_opencl_compute_spgemm_part` after each subtask; full Release quality gate with clang-format v21 dry-run, build, all tests (0 failures, 0 skipped), `doxygen Doxyfile` and `SPLA_DOCS=true pdoc -o pydocs python/pyspla` before integration.

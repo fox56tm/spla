@@ -343,7 +343,9 @@ namespace {
                                                         uint                                         initial_run_flags,
                                                         uint                                         pool_bytes       = kPoolBytes,
                                                         uint                                         pointer_capacity = kPointerCapacity,
-                                                        uint                                         row_slots        = kOutputRows) {
+                                                        uint                                         row_slots        = kOutputRows,
+                                                        uint                                         rows_override    = 0u) {
+
         const auto        block_count = spla::cl_mxm::compute_spgemm_part_block_count(config, indices_a.size());
         std::vector<uint> starting_ids(block_count + 2u, end_row);
         starting_ids[0] = first_row;
@@ -395,7 +397,7 @@ namespace {
         buffers.direct_values_base       = make_input(queue, values_b);
         buffers.nnz_count                = static_cast<uint>(indices_a.size());
         buffers.nnz_b_count              = static_cast<uint>(indices_b.size());
-        buffers.rows                     = static_cast<uint>(offsets_a.size() - 1u);
+        buffers.rows                     = rows_override != 0u ? rows_override : static_cast<uint>(offsets_a.size() - 1u);
         buffers.cols                     = static_cast<uint>(offsets_b.size() - 1u);
         buffers.row_slots                = row_slots;
         buffers.shared_row_capacity      = row_slots;
@@ -1573,6 +1575,36 @@ TEST(OpenCLMxmComputeSpgemmPart, EncodedRowsRetainedTailOomUsesEncodedRestartDes
     EXPECT_EQ(resumed.row_counts[last_row], 4u);
 }
 
+
+TEST(OpenCLMxmComputeSpgemmPart, RowsBeyondDeclaredRowsAreIgnored) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    ASSERT_GE(accelerator->get_max_wgs(), kThreads);
+
+    const std::vector<uint> offsets_a = {0u, 2u, 4u, 6u};
+    const std::vector<uint> indices_a = {0u, 1u, 0u, 1u, 0u, 1u};
+    const std::vector<int>  values_a  = {1, 2, 3, 4, 5, 6};
+    const std::vector<uint> offsets_b = {0u, 1u, 2u};
+    const std::vector<uint> indices_b = {0u, 1u};
+    const std::vector<int>  values_b  = {10, 20};
+    auto&                   queue     = accelerator->get_queue_default();
+
+    for (const uint cut_off : {1000u, 1u}) {
+        auto config  = make_config<int>();
+        auto buffers = make_buffers(queue, config, offsets_a, indices_a, values_a, offsets_b, indices_b, values_b,
+                                    0u, 2u, cut_off, 0u, 0u, kPoolBytes, kPointerCapacity, kOutputRows, 2u);
+        ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, buffers), spla::Status::Ok);
+
+        const RunResult result = read_result(queue, config, buffers, kPoolBytes, kPointerCapacity, kOutputRows);
+        ASSERT_EQ(result.completion[0], kDone);
+        EXPECT_EQ(result.row_counts[0], cut_off == 1u ? 0u : 2u);
+        EXPECT_EQ(result.row_counts[1], cut_off == 1u ? 0u : 2u);
+        EXPECT_EQ(result.row_counts[2], 0u);
+        EXPECT_EQ(result.row_chunk_counts[2], 0u);
+        EXPECT_EQ(result.row_heads[2], 0u);
+    }
+}
 
 TEST(OpenCLMxmComputeSpgemmPart, WrapperConfigAndValidation) {
     ASSERT_TRUE(ensure_opencl());

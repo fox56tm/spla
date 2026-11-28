@@ -1925,8 +1925,10 @@ static int csp_emit_chunk_range(volatile __local CspCommon* common,
                                 __global uint* run_flags,
                                 __global uint* completion_status,
                                 __global uint* chunk_counter,
-                                __global uint* chunk_pointer_position,
-                                const uint group,
+                                 __global uint* chunk_pointer_position,
+                                 const uint rows,
+                                 const uint group,
+
                                 const uint lid,
                                 const uint start,
                                 const uint emitted,
@@ -1968,7 +1970,7 @@ static int csp_emit_chunk_range(volatile __local CspCommon* common,
         const uint count = common->staged_counts[addr];
         spla_chunk_values(header, emitted)[write - start]  = common->staged_values[addr];
         spla_chunk_indices(header, emitted)[write - start] = (ChunkIndex) common->staged_col_ids[addr];
-        if (count != 0u) {
+        if (count != 0u && row < rows) {
             atomic_add(output_row_count + row, count);
         }
     }
@@ -2008,15 +2010,17 @@ static int csp_emit_chunk_range(volatile __local CspCommon* common,
     if (lid < (shared_last != 0 ? 2u : 1u)) {
         const AROW_ENCODED_ROW_TYPE encoded_row = lid == 0u ? min_broken_row : max_broken_row;
         const uint row = (uint) spla_arow_decode_row(common->arow_row_ids, encoded_row);
-        spla_chunk_add_potentially_shared_row(row,
-                                              chunks,
-                                              common->chunk_start_offset,
-                                              lid == 0u ? 1 : 0,
-                                              output_row_list_heads,
-                                              shared_rows_tracker,
-                                              shared_rows_alloc,
-                                              0);
-        atomic_add(output_row_chunk_count + row, 1u);
+        if (row < rows) {
+            spla_chunk_add_potentially_shared_row(row,
+                                                  chunks,
+                                                  common->chunk_start_offset,
+                                                  lid == 0u ? 1 : 0,
+                                                  output_row_list_heads,
+                                                  shared_rows_tracker,
+                                                  shared_rows_alloc,
+                                                  0);
+            atomic_add(output_row_chunk_count + row, 1u);
+        }
     }
     if (lid == 0u) {
         common->chunk_counter += shared_last != 0 ? 2u : 1u;
@@ -2065,7 +2069,6 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
     __local CspScratch scratch;
     __local CspWorkScratch work_scratch;
 
-    (void) rows;
     (void) pointer_mask;
     (void) chunk_worst_case;
     (void) direct_indices_base;
@@ -2120,8 +2123,9 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
     const uint end_row         = common.block_start_end[1];
 
     for (uint row = first_row + lid; row <= end_row; row += CSP_THREADS) {
-        const int ain = (int) (offsets_a[row] - group_nnz_start);
-        const int bin = (int) (offsets_a[row + 1u] - group_nnz_start);
+        const uint row_end = min(rows, row + 1u);
+        const int  ain     = (int) (offsets_a[row] - group_nnz_start);
+        const int  bin     = (int) (offsets_a[row_end] - group_nnz_start);
         const int begin = max(0, ain);
         const int end   = min(worknnz, bin);
         if (begin < end) {
@@ -2219,30 +2223,32 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                                                                             common.arow_references,
                                                                             position);
             const uint row = (uint) spla_arow_decode_row(common.arow_row_ids, encoded);
-            const ChunkSortType sort_key = ((ChunkSortType) group << sorting_bits)
-                                           | (lid + i * CSP_THREADS + CSP_NNZ_PER_BLOCK);
-            spla_direct_chunk_place(chunks,
-                                    (uint) direct_offsets[i],
-                                    b_num,
-                                    (ChunkIndex) row,
-                                    indices_offset,
-                                    values_offset,
-                                    (CHUNK_MULTIPLIER_TYPE) common.a_values[LM_ADDR(position)],
-                                    sort_key);
-            chunks_pointers[common.pointer_base + direct_slots[i]] = (ulong) direct_offsets[i];
-            spla_chunk_add_potentially_shared_row(row,
-                                                  chunks,
-                                                  (ulong) direct_offsets[i],
-                                                  1,
-                                                  output_row_list_heads,
-                                                  shared_rows_tracker,
-                                                  shared_rows_alloc,
-                                                  1);
-            atomic_add(output_row_chunk_count + row, 1u);
-            if (CSP_INPUT_ELEMENTS_PER_THREAD * CSP_THREADS * CSP_MERGE_MAX_PATH_OPTIONS >= b_num) {
-                atomic_or(output_row_chunk_count + row, CSP_MAX_CHUNKS_CASE);
-            } else {
-                atomic_or(output_row_chunk_count + row, CSP_GENERALIZED_CASE);
+            if (row < rows) {
+                const ChunkSortType sort_key = ((ChunkSortType) group << sorting_bits)
+                                               | (lid + i * CSP_THREADS + CSP_NNZ_PER_BLOCK);
+                spla_direct_chunk_place(chunks,
+                                        (uint) direct_offsets[i],
+                                        b_num,
+                                        (ChunkIndex) row,
+                                        indices_offset,
+                                        values_offset,
+                                        (CHUNK_MULTIPLIER_TYPE) common.a_values[LM_ADDR(position)],
+                                        sort_key);
+                chunks_pointers[common.pointer_base + direct_slots[i]] = (ulong) direct_offsets[i];
+                spla_chunk_add_potentially_shared_row(row,
+                                                      chunks,
+                                                      (ulong) direct_offsets[i],
+                                                      1,
+                                                      output_row_list_heads,
+                                                      shared_rows_tracker,
+                                                      shared_rows_alloc,
+                                                      1);
+                atomic_add(output_row_chunk_count + row, 1u);
+                if (CSP_INPUT_ELEMENTS_PER_THREAD * CSP_THREADS * CSP_MERGE_MAX_PATH_OPTIONS >= b_num) {
+                    atomic_or(output_row_chunk_count + row, CSP_MAX_CHUNKS_CASE);
+                } else {
+                    atomic_or(output_row_chunk_count + row, CSP_GENERALIZED_CASE);
+                }
             }
         }
         barrier(CLK_LOCAL_MEM_FENCE);
@@ -2509,6 +2515,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                                           completion_status,
                                           chunk_counter,
                                           chunk_pointer_position,
+                                          rows,
                                           group,
                                           lid,
                                           emit_start,
