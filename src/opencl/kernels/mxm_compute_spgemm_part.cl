@@ -563,7 +563,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
             const uint     b_begin  = offsets_b[column];
             const uint     b_num    = offsets_b[column + 1u] - b_begin;
             const ulong    indices_offset = (ulong) b_begin * (ulong) sizeof(CspIndex);
-            const ulong    values_offset  = (ulong) b_begin * (ulong) sizeof(CSP_VALUE_TYPE);
+            const ulong    values_offset  = (ulong) b_begin * (ulong) sizeof(CSP_DIRECT_VALUE_TYPE);
             const AROW_ENCODED_ROW_TYPE encoded = spla_arow_get_encoded_row(common.arow_row_ids,
                                                                             common.arow_references,
                                                                             position);

@@ -1168,6 +1168,47 @@ TEST(OpenCLMxmComputeSpgemmPart, SixtyFourBitIndices) {
     EXPECT_EQ(result.row_counts[1], 1u);
 }
 
+TEST(OpenCLMxmComputeSpgemmPart, DirectChunkMixedValueWidth) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    ASSERT_GE(accelerator->get_max_wgs(), kThreads);
+
+    auto config       = make_config<int>();
+    config.right_type = make_ulong_type();
+    config.mul_op     = spla::make_ref<ULongBinaryOp>(
+                            spla::INT, spla::INT, make_ulong_type(), "mul_int_ulong_csp_direct",
+                            "(int a, ulong b) { return (int) ((int) (a) * (int) (b)); }", "mul_int_ulong_csp_direct")
+                            .as<spla::OpBinary>();
+
+    const std::vector<uint>          offsets_a     = {0u, 1u, 2u};
+    const std::vector<uint>          indices_a     = {0u, 1u};
+    const std::vector<int>           values_a      = {2, 3};
+    const std::vector<std::uint64_t> values_a_pool = {2ull, 3ull};
+    const std::vector<uint>          offsets_b     = {0u, 2u, 4u};
+    const std::vector<uint>          indices_b     = {0u, 1u, 2u, 3u};
+    const std::vector<std::uint64_t> values_b      = {10ull, 20ull, 30ull, 40ull};
+
+    auto& queue      = accelerator->get_queue_default();
+    auto  buffers    = make_buffers<std::uint64_t>(queue, config, offsets_a, indices_a, values_a_pool,
+                                                   offsets_b, indices_b, values_b, 0u, 2u, 1u, 0u, 0u);
+    buffers.values_a = make_input(queue, values_a);
+    ASSERT_EQ(spla::cl_mxm::validate_compute_spgemm_part_config(config), spla::Status::Ok);
+    ASSERT_EQ(spla::cl_mxm::validate_compute_spgemm_part_buffers(config, buffers), spla::Status::Ok);
+    ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, buffers), spla::Status::Ok);
+
+    const RunResult result = read_result(queue, config, buffers, kPoolBytes, kPointerCapacity, kOutputRows);
+    ASSERT_EQ(result.completion[0], kDone);
+    ASSERT_EQ(result.pointer_alloc, 2u);
+    const uint64_t pointer = find_pointer(result, 1u, true);
+    ASSERT_NE(pointer, 0u);
+    EXPECT_EQ(read_at<uint64_t>(result.pool, static_cast<std::size_t>(pointer) + 32u),
+              2u * sizeof(uint));
+    EXPECT_EQ(read_at<uint64_t>(result.pool, static_cast<std::size_t>(pointer) + 40u),
+              2u * sizeof(std::uint64_t));
+    EXPECT_EQ(read_at<int>(result.pool, static_cast<std::size_t>(pointer) + 48u), 3);
+}
+
 TEST(OpenCLMxmComputeSpgemmPart, SixtyFourBitValues) {
     ASSERT_TRUE(ensure_opencl());
     auto* accelerator = spla::get_acc_cl();
@@ -1349,6 +1390,10 @@ TEST(OpenCLMxmComputeSpgemmPart, WrapperConfigAndValidation) {
     auto                    group_buffers = make_buffers(queue, config, group_offsets_a, group_indices_a, group_values_a,
                                                          offsets_b, indices_b, values_b, 0u, 1u, 100u, 0u, 0u);
     ASSERT_EQ(spla::cl_mxm::validate_compute_spgemm_part_buffers(config, group_buffers), spla::Status::Ok);
+    auto shared_broken                = group_buffers;
+    shared_broken.shared_row_capacity = 1u;
+    EXPECT_EQ(spla::cl_mxm::validate_compute_spgemm_part_buffers(config, shared_broken),
+              spla::Status::InvalidArgument);
     auto group_broken = group_buffers;
     group_broken.nnz  = make_input(queue, std::vector<uint>{0u});
     EXPECT_EQ(spla::cl_mxm::validate_compute_spgemm_part_buffers(config, group_broken), spla::Status::InvalidArgument);

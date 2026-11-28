@@ -358,7 +358,7 @@ namespace spla {
             const auto scalar      = sizeof(std::uint32_t);
             const auto per_group   = static_cast<std::size_t>(block_count) * scalar;
             if (block_count == 0u || buffers.nnz_b_count == 0u || buffers.rows == 0u || buffers.cols == 0u ||
-                buffers.row_slots < buffers.rows || buffers.shared_row_capacity == 0u || buffers.chunk_size == 0u ||
+                buffers.row_slots < buffers.rows || buffers.shared_row_capacity < buffers.rows || buffers.chunk_size == 0u ||
                 buffers.chunk_pointer_capacity == 0u || csp_cut_off(config, buffers.cut_off) == 0u ||
                 static_cast<std::size_t>(block_count) + 2u >
                         static_cast<std::size_t>(std::numeric_limits<uint>::max())) {
