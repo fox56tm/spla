@@ -30,8 +30,7 @@
 #include <spla.hpp>
 
 #include <core/ttype.hpp>
-#include <opencl/cl_program_builder.hpp>
-#include <opencl/generated/auto_mxm_chunks_to_csr.hpp>
+#include <opencl/cl_mxm_chunks_to_csr.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -336,42 +335,22 @@ namespace {
         return prepared;
     }
 
-    struct KernelBuffers {
-        cl::Buffer chunks;
-        cl::Buffer chunks_pointers;
-        cl::Buffer chunk_pointer_alloc;
-        cl::Buffer direct_indices_base;
-        cl::Buffer direct_values_base;
-        cl::Buffer value_out;
-        cl::Buffer index_out;
-        cl::Buffer result_offsets;
-        uint       chunk_size             = 0u;
-        uint       chunk_pointer_capacity = 0u;
-        uint       row_slots              = 0u;
-        uint       output_count           = 0u;
-        uint       direct_indices_count   = 0u;
-        uint       direct_values_count    = 0u;
-    };
-
-    const char* value_cpp(ValueKind kind) {
-        switch (kind) {
-            case ValueKind::Int:
-                return "int";
-            case ValueKind::UInt:
-                return "uint";
-            case ValueKind::Float:
-                return "float";
-        }
-        return "int";
+    spla::cl_mxm::ChunksToCsrConfig make_config(const CaseSpec& spec) {
+        spla::cl_mxm::ChunksToCsrConfig config;
+        config.threads           = spec.local_size;
+        config.index_bits        = spec.index_kind == IndexKind::I64 ? 64u : 32u;
+        config.value_type        = spla_type_for(spec.value_kind);
+        config.direct_value_type = spla_type_for(spec.direct_value_kind);
+        return config;
     }
 
     template<typename V, typename I>
-    KernelBuffers make_buffers(cl::CommandQueue&     queue,
-                               const CaseSpec&       spec,
-                               const PreparedCase&   prepared,
-                               const std::vector<V>& values,
-                               const std::vector<I>& initial_indices) {
-        KernelBuffers buffers;
+    spla::cl_mxm::ChunksToCsrBuffers make_buffers(cl::CommandQueue&     queue,
+                                                  const CaseSpec&       spec,
+                                                  const PreparedCase&   prepared,
+                                                  const std::vector<V>& values,
+                                                  const std::vector<I>& initial_indices) {
+        spla::cl_mxm::ChunksToCsrBuffers buffers;
         buffers.chunks              = make_initial_buffer<unsigned char>(queue, prepared.pool);
         buffers.direct_indices_base = make_byte_buffer(queue, prepared.direct_indices);
         buffers.direct_values_base  = make_byte_buffer(queue, prepared.direct_values);
@@ -398,28 +377,9 @@ namespace {
         std::vector<V> values(kOutputSlots, static_cast<V>(value_sentinel(spec.value_kind)));
         std::vector<I> initial_indices(kOutputSlots, static_cast<I>(kIndexSentinel));
 
-        auto buffers = make_buffers(queue, spec, prepared, values, initial_indices);
-
-        spla::CLProgramBuilder builder;
-        builder.set_name("mxm_chunks_to_csr")
-                .add_define("CTC_VALUE_TYPE", value_cpp(spec.value_kind))
-                .add_define("CTC_DIRECT_VALUE_TYPE", value_cpp(spec.direct_value_kind))
-                .add_define("CTC_INDEX_BITS", static_cast<int>(spec.index_kind == IndexKind::I64 ? 64u : 32u))
-                .set_source(source_mxm_chunks_to_csr);
-        builder.acquire();
-        auto kernel = builder.make_kernel("spla_mxm_chunks_to_csr_kernel");
-        kernel.setArg(0, buffers.chunks);
-        kernel.setArg(1, buffers.chunks_pointers);
-        kernel.setArg(2, buffers.chunk_pointer_alloc);
-        kernel.setArg(3, buffers.direct_indices_base);
-        kernel.setArg(4, buffers.direct_values_base);
-        kernel.setArg(5, buffers.value_out);
-        kernel.setArg(6, buffers.index_out);
-        kernel.setArg(7, buffers.result_offsets);
-        queue.enqueueNDRangeKernel(kernel,
-                                   cl::NullRange,
-                                   cl::NDRange(spec.global_items),
-                                   cl::NDRange(spec.local_size));
+        const auto config  = make_config(spec);
+        auto       buffers = make_buffers(queue, spec, prepared, values, initial_indices);
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr(queue, config, buffers), spla::Status::Ok);
 
         values                              = read_buffer<V>(queue, buffers.value_out, kOutputSlots);
         const std::vector<uint64_t> indices = read_indices(queue, buffers.index_out, spec.index_kind);
@@ -480,6 +440,36 @@ namespace {
         chunk.direct      = true;
         chunk.first_count = chunk.num;
         return chunk;
+    }
+
+    spla::cl_mxm::ChunksToCsrConfig make_validation_config() {
+        spla::cl_mxm::ChunksToCsrConfig config;
+        config.threads           = 4u;
+        config.index_bits        = 32u;
+        config.value_type        = spla::INT;
+        config.direct_value_type = spla::INT;
+        return config;
+    }
+
+    spla::cl_mxm::ChunksToCsrBuffers make_validation_buffers(cl::CommandQueue&                      queue,
+                                                             const spla::cl_mxm::ChunksToCsrConfig& config) {
+        spla::cl_mxm::ChunksToCsrBuffers buffers;
+        buffers.chunks              = make_buffer<unsigned char>(queue, 64u);
+        buffers.chunks_pointers     = make_buffer<std::uint64_t>(queue, 2u);
+        buffers.chunk_pointer_alloc = make_buffer<uint>(queue, 1u);
+        buffers.direct_indices_base = make_buffer<uint>(queue, 4u);
+        buffers.direct_values_base  = make_buffer<unsigned char>(queue, 4u);
+        buffers.value_out           = make_buffer<uint>(queue, 4u);
+        buffers.index_out           = make_buffer<uint>(queue, 4u);
+        buffers.result_offsets      = make_buffer<uint>(queue, 4u);
+
+        buffers.chunk_size             = 64u;
+        buffers.chunk_pointer_capacity = 2u;
+        buffers.row_slots              = 3u;
+        buffers.output_count           = 4u;
+        buffers.direct_indices_count   = 4u;
+        buffers.direct_values_count    = 4u / static_cast<uint>(config.direct_value_type->get_size());
+        return buffers;
     }
 
     TEST(OpenClMxmChunksToCsrKernel, PlainChunk) {
@@ -598,6 +588,124 @@ namespace {
             spec.chunks.push_back(ordinary(i + 1u, {100ull + i}, {static_cast<double>(i + 1u)}));
         }
         expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, DirectValueTypeConversion) {
+        ASSERT_TRUE(ensure_opencl());
+        CaseSpec spec;
+        spec.result_offsets    = {0u, 10u, 60u};
+        spec.pointer_alloc     = 1u;
+        spec.value_kind        = ValueKind::Int;
+        spec.direct_value_kind = ValueKind::Float;
+        spec.chunks.push_back(direct(1u, {71u, 72u, 73u}, {4.0, 5.0, 6.0}));
+        expect_case(spec);
+    }
+
+    TEST(OpenClMxmChunksToCsrWrapper, ValidatesConfig) {
+        const spla::cl_mxm::ChunksToCsrLimits limits{4u, 256u};
+        auto                                  config = make_validation_config();
+        EXPECT_EQ(spla::cl_mxm::validate_chunks_to_csr_config(config, limits), spla::Status::Ok);
+
+        config.value_type = spla::ref_ptr<spla::Type>();
+        EXPECT_EQ(spla::cl_mxm::validate_chunks_to_csr_config(config, limits), spla::Status::InvalidArgument);
+
+        config                   = make_validation_config();
+        config.direct_value_type = spla::ref_ptr<spla::Type>();
+        EXPECT_EQ(spla::cl_mxm::validate_chunks_to_csr_config(config, limits), spla::Status::InvalidArgument);
+
+        auto oversized    = spla::TType<OversizedType>::make_type("BIG16", "X", "big16", "16 byte test type", 0);
+        config            = make_validation_config();
+        config.value_type = oversized;
+        EXPECT_EQ(spla::cl_mxm::validate_chunks_to_csr_config(config, limits), spla::Status::InvalidArgument);
+
+        config                   = make_validation_config();
+        config.direct_value_type = oversized;
+        EXPECT_EQ(spla::cl_mxm::validate_chunks_to_csr_config(config, limits), spla::Status::InvalidArgument);
+
+        config            = make_validation_config();
+        config.index_bits = 16u;
+        EXPECT_EQ(spla::cl_mxm::validate_chunks_to_csr_config(config, limits), spla::Status::InvalidArgument);
+
+        config         = make_validation_config();
+        config.threads = 0u;
+        EXPECT_EQ(spla::cl_mxm::validate_chunks_to_csr_config(config, limits), spla::Status::InvalidArgument);
+
+        config         = make_validation_config();
+        config.threads = 3u;
+        EXPECT_EQ(spla::cl_mxm::validate_chunks_to_csr_config(config, limits), spla::Status::InvalidArgument);
+
+        config         = make_validation_config();
+        config.threads = 512u;
+        EXPECT_EQ(spla::cl_mxm::validate_chunks_to_csr_config(config, limits), spla::Status::InvalidArgument);
+
+        EXPECT_EQ(spla::cl_mxm::validate_chunks_to_csr_config(make_validation_config(), spla::cl_mxm::ChunksToCsrLimits{}),
+                  spla::Status::NoAcceleration);
+    }
+
+    TEST(OpenClMxmChunksToCsrWrapper, ValidatesBuffers) {
+        ASSERT_TRUE(ensure_opencl());
+        auto&      queue  = spla::get_acc_cl()->get_queue_default();
+        const auto config = make_validation_config();
+        const auto valid  = make_validation_buffers(queue, config);
+        EXPECT_EQ(spla::cl_mxm::validate_chunks_to_csr_buffers(config, valid), spla::Status::Ok);
+
+        auto null_value_config       = config;
+        null_value_config.value_type = spla::ref_ptr<spla::Type>();
+        EXPECT_EQ(spla::cl_mxm::validate_chunks_to_csr_buffers(null_value_config, valid),
+                  spla::Status::InvalidArgument);
+
+        auto null_direct_config              = config;
+        null_direct_config.direct_value_type = spla::ref_ptr<spla::Type>();
+        EXPECT_EQ(spla::cl_mxm::validate_chunks_to_csr_buffers(null_direct_config, valid),
+                  spla::Status::InvalidArgument);
+
+        auto expect_invalid = [&](auto mutator) {
+            auto buffers = valid;
+            mutator(buffers);
+            EXPECT_EQ(spla::cl_mxm::validate_chunks_to_csr_buffers(config, buffers), spla::Status::InvalidArgument);
+        };
+
+        expect_invalid([](auto& buffers) { buffers.chunks = cl::Buffer(); });
+        expect_invalid([](auto& buffers) { buffers.chunks_pointers = cl::Buffer(); });
+        expect_invalid([](auto& buffers) { buffers.chunk_pointer_alloc = cl::Buffer(); });
+        expect_invalid([](auto& buffers) { buffers.direct_indices_base = cl::Buffer(); });
+        expect_invalid([](auto& buffers) { buffers.direct_values_base = cl::Buffer(); });
+        expect_invalid([](auto& buffers) { buffers.value_out = cl::Buffer(); });
+        expect_invalid([](auto& buffers) { buffers.index_out = cl::Buffer(); });
+        expect_invalid([](auto& buffers) { buffers.result_offsets = cl::Buffer(); });
+
+        expect_invalid([&](auto& buffers) { buffers.chunks = make_buffer<unsigned char>(queue, 63u); });
+        expect_invalid([](auto& buffers) { buffers.chunk_pointer_capacity = 3u; });
+        expect_invalid([&](auto& buffers) { buffers.chunk_pointer_alloc = make_buffer<unsigned char>(queue, 1u); });
+        expect_invalid([](auto& buffers) { buffers.direct_indices_count = 5u; });
+        expect_invalid([](auto& buffers) { buffers.direct_values_count = 5u; });
+        expect_invalid([](auto& buffers) { buffers.output_count = 5u; });
+        expect_invalid([&](auto& buffers) { buffers.result_offsets = make_buffer<uint>(queue, 3u); });
+        expect_invalid([&](auto& buffers) { buffers.row_slots = 4u; });
+    }
+
+    TEST(OpenClMxmChunksToCsrWrapper, OccupancyDerivedGrid) {
+        auto config    = make_validation_config();
+        config.threads = 256u;
+        const spla::cl_mxm::ChunksToCsrLimits limits{4u, 256u};
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr_threads(config, limits), 256u);
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr_blocks_per_cu(config, limits), 1u);
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr_global_work_items(config, limits), 1024u);
+
+        config.threads = 64u;
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr_threads(config, limits), 64u);
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr_blocks_per_cu(config, limits), 4u);
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr_global_work_items(config, limits), 1024u);
+
+        const spla::cl_mxm::ChunksToCsrLimits small{2u, 64u};
+        config.threads = 256u;
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr_threads(config, small), 64u);
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr_blocks_per_cu(config, small), 1u);
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr_global_work_items(config, small), 128u);
+
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr_threads(config, spla::cl_mxm::ChunksToCsrLimits{}), 0u);
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr_blocks_per_cu(config, spla::cl_mxm::ChunksToCsrLimits{}), 0u);
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr_global_work_items(config, spla::cl_mxm::ChunksToCsrLimits{}), 0u);
     }
 
 }// namespace
