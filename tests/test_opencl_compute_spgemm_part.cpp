@@ -1606,6 +1606,56 @@ TEST(OpenCLMxmComputeSpgemmPart, RowsBeyondDeclaredRowsAreIgnored) {
     }
 }
 
+TEST(OpenCLMxmComputeSpgemmPart, DynamicKeyBitsPreserveWideColumnRange) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    ASSERT_GE(accelerator->get_max_wgs(), kThreads);
+
+    const std::vector<uint> offsets_a = {0u, 1u, 2u};
+    const std::vector<uint> indices_a = {0u, 1u};
+    const std::vector<int>  values_a  = {1, 2};
+    const std::vector<uint> offsets_b = {0u, 8u, 16u};
+    std::vector<uint>       indices_b;
+    std::vector<int>        values_b;
+    for (uint b_row = 0u; b_row < 2u; ++b_row) {
+        for (uint col = 0u; col < 8u; ++col) {
+            indices_b.push_back(col);
+            values_b.push_back(static_cast<int>(col + 1u));
+        }
+    }
+
+    const RunResult result = run_kernel(offsets_a, indices_a, values_a,
+                                        offsets_b, indices_b, values_b,
+                                        0u, 2u, 1000u);
+
+    ASSERT_EQ(result.completion[0], kDone);
+    ASSERT_EQ(result.run_flags[0], 0u);
+    EXPECT_EQ(result.row_counts[0], 8u);
+    EXPECT_EQ(result.row_counts[1], 8u);
+
+    std::map<std::pair<uint, uint>, int> actual;
+    for (uint64_t pointer : result.pointers) {
+        if (pointer == 0u) {
+            continue;
+        }
+        const ChunkInfo chunk = decode_chunk(result.pool, pointer);
+        if (chunk.last_count == 0xFFFFFFFFu) {
+            continue;
+        }
+        for (const auto& item : decode_entries_by_header(result, chunk)) {
+            actual[item.first] = item.second;
+        }
+    }
+
+    std::map<std::pair<uint, uint>, int> expected;
+    for (uint col = 0u; col < 8u; ++col) {
+        expected[{0u, col}] = static_cast<int>(col + 1u);
+        expected[{1u, col}] = 2 * static_cast<int>(col + 1u);
+    }
+    EXPECT_EQ(actual, expected);
+}
+
 TEST(OpenCLMxmComputeSpgemmPart, WrapperConfigAndValidation) {
     ASSERT_TRUE(ensure_opencl());
 

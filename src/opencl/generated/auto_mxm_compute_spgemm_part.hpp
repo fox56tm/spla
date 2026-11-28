@@ -90,7 +90,6 @@ typedef uint CspIndex;
 #define CSP_GENERALIZED_CASE 0xC0000000u
 #define CSP_CASE_DISTINCTION 0x40000000u
 #define CSP_KEY_MASK(bits) ((((SacKey) 1) << (bits)) - (SacKey) 1)
-#define CSP_KEY_ROW_SHIFT (CSP_COL_BITS)
 
 #if CSP_SORT_TYPE_MODE == 2u
 #define CSP_KEY_BITS 64
@@ -117,7 +116,6 @@ typedef uint CspIndex;
 #define SAC_ADD_VALUES(a, b) CSP_ADD(a, b)
 #define SAC_ADDITIVE_IDENTITY CSP_ADDITIVE_IDENTITY
 #define SAC_SAME_ELEMENT(a, b) ((a) == (b))
-#define SAC_SAME_ROW(a, b) (((a) >> CSP_COL_BITS) == ((b) >> CSP_COL_BITS))
 #define SAC_DEBUG_PRINT 0
 
 #define CHUNK_INDEX_BITS CSP_INDEX_BITS
@@ -996,8 +994,16 @@ static inline SacEntry spla_sac_make_entry(uint state, SacKey index, SAC_VALUE_T
     return entry;
 }
 
-static inline SacEntry spla_sac_combine_op(SacEntry a, SacEntry b) {
-    const uint new_state = (SAC_SAME_ROW(a.index, b.index) ? (a.state & 0xfffefffeu) : (a.state & 0xfffeu)) + b.state;
+static inline int spla_sac_same_row(SacKey a, SacKey b, const uint col_bits, const uint dynamic_col_bits) {
+    return dynamic_col_bits != 0u ? ((a >> col_bits) == (b >> col_bits) ? 1 : 0)
+                                  : (SAC_SAME_ROW(a, b) ? 1 : 0);
+}
+
+static inline SacEntry spla_sac_combine_op(SacEntry a, SacEntry b, const uint col_bits, const uint dynamic_col_bits) {
+    const uint new_state =
+            (spla_sac_same_row(a.index, b.index, col_bits, dynamic_col_bits) ? (a.state & 0xfffefffeu)
+                                                                             : (a.state & 0xfffeu)) +
+            b.state;
     const SAC_VALUE_TYPE addend = SAC_SAME_ELEMENT(a.index, b.index) ? a.value : (SAC_VALUE_TYPE)(SAC_ADDITIVE_IDENTITY);
     return spla_sac_make_entry(new_state, b.index, SAC_ADD_VALUES(addend, b.value));
 }
@@ -1005,8 +1011,11 @@ static inline SacEntry spla_sac_combine_op(SacEntry a, SacEntry b) {
 static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
                                      SacKey                       keys[SAC_ELEMENTS_PER_THREAD],
                                      SAC_VALUE_TYPE               values[SAC_ELEMENTS_PER_THREAD],
-                                     SacEntry                     entries[SAC_ELEMENTS_PER_THREAD],
-                                     const uint                   thread_id) {
+                                      SacEntry                     entries[SAC_ELEMENTS_PER_THREAD],
+                                      const uint                   col_bits,
+                                      const uint                   dynamic_col_bits,
+                                      const uint                   thread_id) {
+
     scratch->first[SAC_THREADS] = (SacKey)~0;
     scratch->first[thread_id]   = keys[0];
     barrier(CLK_LOCAL_MEM_FENCE);
@@ -1017,7 +1026,7 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
     for (uint i = 0; i < SAC_ELEMENTS_PER_THREAD; ++i) {
         const SacKey current = keys[i];
         const SacKey next    = i + 1u < SAC_ELEMENTS_PER_THREAD ? keys[i + 1u] : next_thread_key;
-        entries[i].state     = (SAC_SAME_ROW(current, next) ? 0u : 0x10000u) |
+        entries[i].state     = (spla_sac_same_row(current, next, col_bits, dynamic_col_bits) ? 0u : 0x10000u) |
                                (SAC_SAME_ELEMENT(current, next) ? 0u : 0x20003u);
         entries[i].index     = current;
         entries[i].value     = values[i];
@@ -1025,7 +1034,7 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
 
     SacEntry aggregate = entries[0];
     for (uint i = 1; i < SAC_ELEMENTS_PER_THREAD; ++i) {
-        aggregate = spla_sac_combine_op(aggregate, entries[i]);
+        aggregate = spla_sac_combine_op(aggregate, entries[i], col_bits, dynamic_col_bits);
     }
     scratch->scan.states[0][thread_id] = aggregate.state;
     scratch->scan.indices[0][thread_id] = aggregate.index;
@@ -1043,7 +1052,8 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
                                                                         scratch->scan.values[source][thread_id - offset])
                                                    : value;
         barrier(CLK_LOCAL_MEM_FENCE);
-        const SacEntry updated = thread_id >= offset ? spla_sac_combine_op(left, value) : value;
+        const SacEntry updated =
+                thread_id >= offset ? spla_sac_combine_op(left, value, col_bits, dynamic_col_bits) : value;
         scratch->scan.states[target][thread_id]  = updated.state;
         scratch->scan.indices[target][thread_id] = updated.index;
         scratch->scan.values[target][thread_id]  = updated.value;
@@ -1067,10 +1077,11 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
                                           : spla_sac_make_entry(scratch->scan.states[source][thread_id - 1u],
                                                                 scratch->scan.indices[source][thread_id - 1u],
                                                                 scratch->scan.values[source][thread_id - 1u]);
-    SacEntry running = thread_id == 0u ? entries[0] : spla_sac_combine_op(seed, entries[0]);
+    SacEntry running = thread_id == 0u ? entries[0]
+                                       : spla_sac_combine_op(seed, entries[0], col_bits, dynamic_col_bits);
     entries[0] = running;
     for (uint i = 1; i < SAC_ELEMENTS_PER_THREAD; ++i) {
-        running    = spla_sac_combine_op(running, entries[i]);
+        running    = spla_sac_combine_op(running, entries[i], col_bits, dynamic_col_bits);
         entries[i] = running;
     }
 
@@ -1078,14 +1089,26 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
 }
 
 static uint spla_sac_sort_and_combine_entries(volatile __local SacScratch* scratch,
-                                              SacKey                       keys[SAC_ELEMENTS_PER_THREAD],
-                                              SAC_VALUE_TYPE               values[SAC_ELEMENTS_PER_THREAD],
-                                              SacEntry                     entries[SAC_ELEMENTS_PER_THREAD],
-                                              const uint                   sort_bits,
-                                              const uint                   thread_id) {
+                                               SacKey                       keys[SAC_ELEMENTS_PER_THREAD],
+                                               SAC_VALUE_TYPE               values[SAC_ELEMENTS_PER_THREAD],
+                                               SacEntry                     entries[SAC_ELEMENTS_PER_THREAD],
+                                               const uint                   sort_bits,
+                                               const uint                   thread_id) {
     spla_sac_radix_sort((volatile __local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
-    return spla_sac_combine_entries(scratch, keys, values, entries, thread_id);
+    return spla_sac_combine_entries(scratch, keys, values, entries, 0u, 0u, thread_id);
 }
+
+static uint spla_sac_sort_and_combine_entries_with_col_bits(volatile __local SacScratch* scratch,
+                                                            SacKey                       keys[SAC_ELEMENTS_PER_THREAD],
+                                                            SAC_VALUE_TYPE               values[SAC_ELEMENTS_PER_THREAD],
+                                                            SacEntry entries[SAC_ELEMENTS_PER_THREAD],
+                                                            const uint sort_bits,
+                                                            const uint col_bits,
+                                                            const uint thread_id) {
+    spla_sac_radix_sort((volatile __local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
+    return spla_sac_combine_entries(scratch, keys, values, entries, col_bits, 1u, thread_id);
+}
+
 
 #endif
 
@@ -1782,6 +1805,8 @@ typedef struct {
     CspIndex max_col;
     CspIndex min_row;
     CspIndex max_row;
+    uint key_col_bits;
+    uint key_row_bits;
     uint block_start_end[2];
     uint chunk_pointer_position;
     uint chunk_counter;
@@ -1810,9 +1835,6 @@ typedef struct {
 typedef union {
     SacScratch sac;
     struct {
-        CspIndex values[LM_SIZE(CSP_THREADS)];
-    } minmax;
-    struct {
         CspIndex columns[LM_SIZE(CSP_NNZ_PER_BLOCK)];
         CSP_LEFT_TYPE values[LM_SIZE(CSP_NNZ_PER_BLOCK)];
         AROW_ENCODED_ROW_TYPE rows[LM_SIZE(CSP_NNZ_PER_BLOCK)];
@@ -1830,13 +1852,38 @@ typedef struct {
     uint break_positions[LM_SIZE(CSP_STAGE_ITEMS)];
 } CspWorkScratch;
 
+static inline uint csp_key_bit_width(const CspIndex value) {
+#if CSP_SORT_TYPE_MODE == 2u
+    return 64u - (uint) clz((long) value);
+#else
+    return 32u - (uint) clz((uint) value);
+#endif
+}
+
+static inline void csp_update_min(__local CspIndex* value, const CspIndex candidate) {
+#ifdef UPDATE_VALUE_TYPE_64
+    spla_mxm_atomic_min_local(value, candidate);
+#else
+    atomic_min(value, candidate);
+#endif
+}
+
+static inline void csp_update_max(__local CspIndex* value, const CspIndex candidate) {
+#ifdef UPDATE_VALUE_TYPE_64
+    spla_mxm_atomic_max_local(value, candidate);
+#else
+    atomic_max(value, candidate);
+#endif
+}
+
 static inline SacKey csp_make_key(const CspIndex row,
                                   const CspIndex col,
                                   const CspIndex min_row,
-                                  const CspIndex min_col) {
+                                  const CspIndex min_col,
+                                  const uint col_bits) {
     const SacKey key_row = (SacKey) (row - min_row);
     const SacKey key_col = (SacKey) (col - min_col);
-    return (key_row << CSP_COL_BITS) | key_col;
+    return (key_row << col_bits) | key_col;
 }
 
 static uint csp_last_row_count(volatile __local CspCommon* common, const uint end) {
@@ -2101,6 +2148,8 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         common.max_col                = 0u;
         common.min_row                = (CspIndex) -1;
         common.max_row                = 0u;
+        common.key_col_bits           = 0u;
+        common.key_row_bits           = 0u;
     }
     if (lid == 1u) {
         atomic_or(run_flags + group, status_mask);
@@ -2358,18 +2407,26 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                 local_max_row = max(local_max_row, (CspIndex) row[i]);
             }
         }
+        csp_update_min(&common.min_col, local_min_col);
+        csp_update_max(&common.max_col, local_max_col);
+        csp_update_min(&common.min_row, local_min_row);
+        csp_update_max(&common.max_row, local_max_row);
+        barrier(CLK_LOCAL_MEM_FENCE);
 
-        spla_mxm_update_min_value_local(&common.min_col, local_min_col, scratch.minmax.values);
-        spla_mxm_update_max_value_local(&common.max_col, local_max_col, scratch.minmax.values);
-        spla_mxm_update_min_value_local(&common.min_row, local_min_row, scratch.minmax.values);
-        spla_mxm_update_max_value_local(&common.max_row, local_max_row, scratch.minmax.values);
+        if (lid == 0u) {
+            const CspIndex col_range = common.max_col - common.min_col;
+            const CspIndex row_range = common.max_row - common.min_row + (CspIndex) 1;
+            common.key_col_bits      = csp_key_bit_width(col_range);
+            common.key_row_bits      = csp_key_bit_width(row_range);
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
 
         SacKey keys[CSP_MERGE_ELEMENTS_PER_THREAD];
         CSP_VALUE_TYPE values[CSP_MERGE_ELEMENTS_PER_THREAD];
         SacEntry entries[CSP_MERGE_ELEMENTS_PER_THREAD];
         for (uint i = 0u; i < CSP_MERGE_ELEMENTS_PER_THREAD; ++i) {
             if (i < CSP_COMBINE_ELEMENTS_PER_THREAD && element_b[i] >= 0) {
-                keys[i]   = csp_make_key(row[i], col[i], common.min_row, common.min_col);
+                keys[i]   = csp_make_key(row[i], col[i], common.min_row, common.min_col, common.key_col_bits);
                 values[i] = val[i];
             } else {
                 keys[i]   = (SacKey) -1;
@@ -2377,12 +2434,13 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
             }
         }
 
-        common.temp_data = spla_sac_sort_and_combine_entries(&scratch.sac,
-                                                              keys,
-                                                              values,
-                                                              entries,
-                                                              CSP_ROW_BITS + CSP_COL_BITS,
-                                                              lid);
+        common.temp_data = spla_sac_sort_and_combine_entries_with_col_bits(&scratch.sac,
+                                                                           keys,
+                                                                           values,
+                                                                           entries,
+                                                                           common.key_row_bits + common.key_col_bits,
+                                                                           common.key_col_bits,
+                                                                           lid);
         barrier(CLK_LOCAL_MEM_FENCE);
 
         if (lid == 0u) {
@@ -2403,8 +2461,8 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
             }
             const uint write = spla_sac_memoffset(state);
             const SacKey index = entries[i].index;
-            const CspIndex local_row = (CspIndex) (index >> CSP_KEY_ROW_SHIFT);
-            const CspIndex local_col = (CspIndex) (index & CSP_KEY_MASK(CSP_COL_BITS));
+            const CspIndex local_row = (CspIndex) (index >> common.key_col_bits);
+            const CspIndex local_col = (CspIndex) (index & CSP_KEY_MASK(common.key_col_bits));
             common.staged_row_ids[LM_ADDR(write)] = common.min_row + local_row;
             common.staged_col_ids[LM_ADDR(write)] = common.min_col + local_col;
             common.staged_values[LM_ADDR(write)]  = entries[i].value;
