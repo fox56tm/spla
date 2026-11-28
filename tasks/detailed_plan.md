@@ -37,7 +37,7 @@ Task #283 ports GALATIC's `copyChunks` / `h_copyChunks` from `GALATIC/include/de
 - `ChunksToCsrBuffers` carries every kernel buffer plus explicit counts: `chunk_size`, `chunk_pointer_capacity`, `row_slots`, `output_count`, `direct_indices_count` and `direct_values_count`. Require `chunk_pointer_capacity >= 1`, `row_slots <= UINT_MAX - 1`, and byte sizes at least `chunk_size`, `chunk_pointer_capacity * sizeof(uint64_t)`, `sizeof(uint)`, `(row_slots + 1) * sizeof(uint)`, `output_count * value_bytes`, `output_count * index_bytes`, `direct_indices_count * index_bytes` and `direct_values_count * direct_value_bytes`. Return `Status::InvalidArgument` for null or undersized buffers.
 - Build the kernel with `setup_chunks_to_csr_builder()`, acquire it through the shared program cache, set all eight arguments in the documented order, and enqueue `chunks_to_csr_global_work_items()` work items with local size `chunks_to_csr_threads()`. Return `Status::Ok` only after enqueue succeeds.
 
-### S3: final coverage, review and task completion
+### S3: final coverage, review and task completion [done fee2b392]
 
 **Code:** adjust only the kernel or wrapper if the added tests expose missing GALATIC-equivalent behavior. Keep all fixes inside the modules introduced by S1-S2.
 
