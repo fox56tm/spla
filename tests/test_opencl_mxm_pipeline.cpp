@@ -185,6 +185,38 @@ TEST(mxm_pipeline, preserves_galatic_configuration) {
     EXPECT_EQ(configs.generalized.max_chunks, spla::cl_mxm::CL_MXM_MAX_CHUNKS_GENERALIZED);
 }
 
+TEST(mxm_pipeline, reuses_pinned_staging) {
+    ASSERT_TRUE(ensure_opencl());
+    auto& queue   = spla::get_acc_cl()->get_queue_default();
+    auto  staging = spla::cl_mxm::ClMxmStaging(spla::get_acc_cl()->get_context());
+
+    const auto small        = std::vector<uint>{1u, 2u, 3u};
+    const auto large        = std::vector<uint>(8u, 7u);
+    auto       source_small = cl::Buffer(spla::get_acc_cl()->get_context(),
+                                         CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
+                                         small.size() * sizeof(uint),
+                                         const_cast<uint*>(small.data()));
+    auto       source_large = cl::Buffer(spla::get_acc_cl()->get_context(),
+                                         CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
+                                         large.size() * sizeof(uint),
+                                         const_cast<uint*>(large.data()));
+
+    EXPECT_EQ(spla::cl_mxm::cl_mxm_read<uint>(queue, staging, source_small, small.size()), small);
+    const auto first_capacity = staging.capacity();
+    EXPECT_EQ(first_capacity, small.size() * sizeof(uint));
+    EXPECT_EQ(staging.handle().getInfo<CL_MEM_FLAGS>() & CL_MEM_ALLOC_HOST_PTR, CL_MEM_ALLOC_HOST_PTR);
+
+    EXPECT_EQ(spla::cl_mxm::cl_mxm_read<uint>(queue, staging, source_large, large.size()), large);
+    const auto grown = staging.handle().get();
+    EXPECT_EQ(staging.capacity(), large.size() * sizeof(uint));
+
+    auto destination = cl::Buffer(spla::get_acc_cl()->get_context(), CL_MEM_READ_WRITE, large.size() * sizeof(uint));
+    spla::cl_mxm::cl_mxm_write<uint>(queue, staging, destination, large);
+    EXPECT_EQ(spla::cl_mxm::cl_mxm_read<uint>(queue, staging, destination, large.size()), large);
+    EXPECT_EQ(staging.handle().get(), grown);
+    EXPECT_EQ(staging.capacity(), large.size() * sizeof(uint));
+}
+
 TEST(mxm_pipeline, multiplies_small_matrices) {
     const RowEntries<float> A = {
             {{0u, 1.0f}, {2u, 2.0f}},

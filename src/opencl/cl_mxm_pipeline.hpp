@@ -29,6 +29,7 @@
 #include <cstring>
 #include <limits>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace spla {
@@ -150,49 +151,90 @@ namespace spla {
             return configs;
         }
 
-        template<typename T>
-        static inline std::vector<T> cl_mxm_read(cl::CommandQueue& queue,
-                                                 const cl::Buffer& buffer,
-                                                 std::size_t       count) {
-            std::vector<T> result(count);
-            if (count == 0u) {
+        class ClMxmStaging {
+        public:
+            explicit ClMxmStaging(cl::Context context) : context(std::move(context)) {
+            }
+
+            template<typename T>
+            std::vector<T> read(cl::CommandQueue& queue, const cl::Buffer& source, std::size_t count) {
+                std::vector<T> result(count);
+                if (count == 0u) {
+                    return result;
+                }
+                const auto bytes = count * sizeof(T);
+                reserve(bytes);
+                queue.enqueueCopyBuffer(source, buffer, 0u, 0u, bytes);
+                auto* mapped = static_cast<T*>(queue.enqueueMapBuffer(buffer, CL_TRUE, CL_MAP_READ, 0u, bytes));
+                std::memcpy(result.data(), mapped, bytes);
+                queue.enqueueUnmapMemObject(buffer, mapped);
                 return result;
             }
-            const auto bytes = count * sizeof(T);
-            cl::Buffer staging(queue.getInfo<CL_QUEUE_CONTEXT>(),
-                               CL_MEM_READ_ONLY | CL_MEM_HOST_READ_ONLY | CL_MEM_ALLOC_HOST_PTR,
-                               bytes);
-            queue.enqueueCopyBuffer(buffer, staging, 0u, 0u, bytes);
-            queue.enqueueReadBuffer(staging, CL_TRUE, 0u, bytes, result.data());
-            return result;
+
+            template<typename T>
+            void write(cl::CommandQueue& queue, cl::Buffer& destination, const std::vector<T>& values) {
+                if (values.empty()) {
+                    return;
+                }
+                const auto bytes = values.size() * sizeof(T);
+                reserve(bytes);
+                auto* mapped = static_cast<T*>(queue.enqueueMapBuffer(buffer, CL_TRUE, CL_MAP_WRITE, 0u, bytes));
+                std::memcpy(mapped, values.data(), bytes);
+                queue.enqueueUnmapMemObject(buffer, mapped);
+                queue.enqueueCopyBuffer(buffer, destination, 0u, 0u, bytes);
+            }
+
+            const cl::Buffer& handle() const {
+                return buffer;
+            }
+
+            std::size_t capacity() const {
+                return bytes;
+            }
+
+        private:
+            void reserve(std::size_t needed) {
+                if (buffer.get() != nullptr && bytes >= needed) {
+                    return;
+                }
+                buffer = cl::Buffer(context, CL_MEM_READ_WRITE | CL_MEM_ALLOC_HOST_PTR, needed);
+                bytes  = needed;
+            }
+
+            cl::Context context;
+            cl::Buffer  buffer;
+            std::size_t bytes = 0u;
+        };
+
+        template<typename T>
+        static inline std::vector<T> cl_mxm_read(cl::CommandQueue& queue,
+                                                 ClMxmStaging&     staging,
+                                                 const cl::Buffer& buffer,
+                                                 std::size_t       count) {
+            return staging.read<T>(queue, buffer, count);
         }
 
         template<typename T>
         static inline void cl_mxm_write(cl::CommandQueue&     queue,
+                                        ClMxmStaging&         staging,
                                         cl::Buffer&           buffer,
                                         const std::vector<T>& values) {
-            if (values.empty()) {
-                return;
-            }
-            const auto bytes = values.size() * sizeof(T);
-            cl::Buffer staging(queue.getInfo<CL_QUEUE_CONTEXT>(),
-                               CL_MEM_WRITE_ONLY | CL_MEM_HOST_WRITE_ONLY | CL_MEM_ALLOC_HOST_PTR,
-                               bytes);
-            queue.enqueueWriteBuffer(staging, CL_TRUE, 0u, bytes, values.data());
-            queue.enqueueCopyBuffer(staging, buffer, 0u, 0u, bytes);
+            staging.write<T>(queue, buffer, values);
         }
 
         template<typename T>
         static inline T cl_mxm_read_scalar(cl::CommandQueue& queue,
+                                           ClMxmStaging&     staging,
                                            const cl::Buffer& buffer) {
-            return cl_mxm_read<T>(queue, buffer, 1u)[0u];
+            return cl_mxm_read<T>(queue, staging, buffer, 1u)[0u];
         }
 
         template<typename T>
         static inline void cl_mxm_write_scalar(cl::CommandQueue& queue,
+                                               ClMxmStaging&     staging,
                                                cl::Buffer&       buffer,
                                                const T&          value) {
-            cl_mxm_write<T>(queue, buffer, std::vector<T>{value});
+            cl_mxm_write<T>(queue, staging, buffer, std::vector<T>{value});
         }
 
         template<typename T>
@@ -255,6 +297,7 @@ namespace spla {
         };
 
         static inline Status cl_mxm_handle_restart(cl::CommandQueue&        queue,
+                                                   ClMxmStaging&            staging,
                                                    CLAlloc&                 allocator,
                                                    const ChunkPoolEstimate& estimate,
                                                    uint                     flags,
@@ -276,13 +319,13 @@ namespace spla {
                 }
                 chunks              = cl_mxm_grow(queue, allocator, chunks, old_bytes, new_bytes);
                 restart.chunk_bytes = static_cast<uint>(new_bytes);
-                cl_mxm_write_scalar<uint>(queue, chunk_alloc, static_cast<uint>(old_bytes));
+                cl_mxm_write_scalar<uint>(queue, staging, chunk_alloc, static_cast<uint>(old_bytes));
             }
             if ((flags & CL_MXM_POINTER_FAIL) != 0u) {
                 if (++restart.pointers == CL_MXM_RESTART_LIMIT) {
                     return Status::Error;
                 }
-                uint position      = cl_mxm_read_scalar<uint>(queue, pointer_position);
+                uint position      = cl_mxm_read_scalar<uint>(queue, staging, pointer_position);
                 position           = std::min(position, restart.pointer_cap);
                 const auto old_cap = static_cast<std::size_t>(restart.pointer_cap);
                 const auto new_cap = old_cap + static_cast<std::size_t>(restart.pointer_step);
@@ -297,13 +340,14 @@ namespace spla {
                 restart.pointer_cap  = static_cast<uint>(new_cap);
                 restart.pointer_step = std::min(restart.pointer_step * 2u,
                                                 static_cast<uint>(std::numeric_limits<uint>::max()));
-                cl_mxm_write_scalar<uint>(queue, pointer_alloc, position);
+                cl_mxm_write_scalar<uint>(queue, staging, pointer_alloc, position);
             }
             return Status::Ok;
         }
 
         template<typename T>
         static inline Status cl_mxm_copy_row_counts(cl::CommandQueue& queue,
+                                                    ClMxmStaging&     staging,
                                                     const cl::Buffer& source,
                                                     cl::Buffer&       target,
                                                     uint              rows) {
@@ -312,7 +356,7 @@ namespace spla {
             }
             queue.enqueueCopyBuffer(source, target, 0u, 0u, static_cast<std::size_t>(rows) * sizeof(uint));
             auto tail = cl_mxm_sub_buffer(target, static_cast<std::size_t>(rows) * sizeof(uint), sizeof(uint));
-            cl_mxm_write_scalar<uint>(queue, tail, 0u);
+            cl_mxm_write_scalar<uint>(queue, staging, tail, 0u);
             return Status::Ok;
         }
 
@@ -331,6 +375,7 @@ namespace spla {
 
         template<typename T>
         static inline bool cl_mxm_drop_identity(cl::CommandQueue& queue,
+                                                ClMxmStaging&     staging,
                                                 const CLCsr<T>&   source,
                                                 uint              rows,
                                                 const T&          additive_identity,
@@ -339,7 +384,7 @@ namespace spla {
                 return false;
             }
 
-            const auto values       = cl_mxm_read<T>(queue, source.Ax, source.values);
+            const auto values       = cl_mxm_read<T>(queue, staging, source.Ax, source.values);
             bool       has_identity = false;
             for (const T& value : values) {
                 if (value == additive_identity) {
@@ -351,8 +396,8 @@ namespace spla {
                 return false;
             }
 
-            const auto        offsets = cl_mxm_read<uint>(queue, source.Ap, static_cast<std::size_t>(rows) + 1u);
-            const auto        indices = cl_mxm_read<uint>(queue, source.Aj, source.values);
+            const auto        offsets = cl_mxm_read<uint>(queue, staging, source.Ap, static_cast<std::size_t>(rows) + 1u);
+            const auto        indices = cl_mxm_read<uint>(queue, staging, source.Aj, source.values);
             std::vector<uint> compact_offsets(static_cast<std::size_t>(rows) + 1u, 0u);
             std::vector<uint> compact_indices;
             std::vector<T>    compact_values;
@@ -381,6 +426,7 @@ namespace spla {
 
         template<typename T>
         static inline Status multiply_unfiltered(cl::CommandQueue&                  queue,
+                                                 ClMxmStaging&                      staging,
                                                  const CLCsr<T>&                    A,
                                                  const CLCsr<T>&                    B,
                                                  CLCsr<T>&                          R,
@@ -554,7 +600,7 @@ namespace spla {
                 if (status != Status::Ok) {
                     return status;
                 }
-                const auto read_flags = cl_mxm_read<uint>(queue, flags, block_count);
+                const auto read_flags = cl_mxm_read<uint>(queue, staging, flags, block_count);
                 uint       combined   = 0u;
                 for (uint flag : read_flags) {
                     combined |= flag;
@@ -563,6 +609,7 @@ namespace spla {
                     break;
                 }
                 status = cl_mxm_handle_restart(queue,
+                                               staging,
                                                allocator,
                                                estimate,
                                                combined,
@@ -576,19 +623,19 @@ namespace spla {
                     return status;
                 }
                 sync_restart_sizes();
-                cl_mxm_write<uint>(queue, flags, zero_flags);
+                cl_mxm_write<uint>(queue, staging, flags, zero_flags);
             }
 
-            status = cl_mxm_copy_row_counts<T>(queue, output_row_count, split.output_row_offsets, a_rows);
+            status = cl_mxm_copy_row_counts<T>(queue, staging, output_row_count, split.output_row_offsets, a_rows);
             if (status != Status::Ok) {
                 return status;
             }
 
-            const uint num_shared_rows   = cl_mxm_read_scalar<uint>(queue, shared_rows_alloc);
+            const uint num_shared_rows   = cl_mxm_read_scalar<uint>(queue, staging, shared_rows_alloc);
             auto       range_out         = cl_mxm_buffer<uint>(allocator, queue, static_cast<std::size_t>(num_shared_rows) * 2u, 0u);
             auto       per_block_offsets = cl_mxm_buffer<uint>(allocator, queue, static_cast<std::size_t>(num_shared_rows) * 4u + 2u, 0u);
             auto       num_merge_blocks  = cl::Buffer(accelerator->get_context(), CL_MEM_READ_WRITE, 4u * sizeof(uint));
-            cl_mxm_write<uint>(queue, num_merge_blocks, std::vector<uint>(4u, 0u));
+            cl_mxm_write<uint>(queue, staging, num_merge_blocks, std::vector<uint>(4u, 0u));
 
             MergeCaseOffsets merge_offsets;
             status = assign_combine_blocks(queue,
@@ -646,7 +693,7 @@ namespace spla {
                                                              static_cast<std::size_t>(merge_offsets.shared_rows_generalized) * sizeof(uint));
 
             if (restart_rows != 0u) {
-                cl_mxm_write<uint>(queue, flags, std::vector<uint>(block_count, 0u));
+                cl_mxm_write<uint>(queue, staging, flags, std::vector<uint>(block_count, 0u));
             }
 
             for (;;) {
@@ -747,11 +794,12 @@ namespace spla {
                 if (restart_rows == 0u) {
                     break;
                 }
-                const uint flag = cl_mxm_read_scalar<uint>(queue, flags);
+                const uint flag = cl_mxm_read_scalar<uint>(queue, staging, flags);
                 if (flag == 0u) {
                     break;
                 }
                 status = cl_mxm_handle_restart(queue,
+                                               staging,
                                                allocator,
                                                estimate,
                                                flag,
@@ -765,10 +813,10 @@ namespace spla {
                     return status;
                 }
                 sync_restart_sizes();
-                cl_mxm_write<uint>(queue, flags, std::vector<uint>(block_count, 0u));
+                cl_mxm_write<uint>(queue, staging, flags, std::vector<uint>(block_count, 0u));
             }
 
-            status = cl_mxm_copy_row_counts<T>(queue, output_row_count, split.output_row_offsets, a_rows);
+            status = cl_mxm_copy_row_counts<T>(queue, staging, output_row_count, split.output_row_offsets, a_rows);
             if (status != Status::Ok) {
                 return status;
             }
@@ -778,6 +826,7 @@ namespace spla {
             }
 
             const uint output_count = cl_mxm_read_scalar<uint>(queue,
+                                                               staging,
                                                                cl_mxm_sub_buffer(split.output_row_offsets,
                                                                                  static_cast<std::size_t>(a_rows) * sizeof(uint),
                                                                                  sizeof(uint)));
@@ -831,13 +880,15 @@ namespace spla {
                 return Status::NoAcceleration;
             }
 
+            auto        staging    = ClMxmStaging(get_acc_cl()->get_context());
             auto        filtered_a = CLCsr<T>();
             auto        filtered_b = CLCsr<T>();
-            const bool  drop_a     = cl_mxm_drop_identity(queue, A, a_rows, additive_identity_value, filtered_a);
-            const bool  drop_b     = cl_mxm_drop_identity(queue, B, b_rows, additive_identity_value, filtered_b);
+            const bool  drop_a     = cl_mxm_drop_identity(queue, staging, A, a_rows, additive_identity_value, filtered_a);
+            const bool  drop_b     = cl_mxm_drop_identity(queue, staging, B, b_rows, additive_identity_value, filtered_b);
             const auto& input_a    = drop_a ? filtered_a : A;
             const auto& input_b    = drop_b ? filtered_b : B;
             return multiply_unfiltered(queue,
+                                       staging,
                                        input_a,
                                        input_b,
                                        R,
