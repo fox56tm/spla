@@ -223,21 +223,6 @@ namespace spla {
         }
 
         template<typename T>
-        static inline T cl_mxm_read_scalar(cl::CommandQueue& queue,
-                                           ClMxmStaging&     staging,
-                                           const cl::Buffer& buffer) {
-            return cl_mxm_read<T>(queue, staging, buffer, 1u)[0u];
-        }
-
-        template<typename T>
-        static inline void cl_mxm_write_scalar(cl::CommandQueue& queue,
-                                               ClMxmStaging&     staging,
-                                               cl::Buffer&       buffer,
-                                               const T&          value) {
-            cl_mxm_write<T>(queue, staging, buffer, std::vector<T>{value});
-        }
-
-        template<typename T>
         static inline cl::Buffer cl_mxm_buffer(CLAlloc&          allocator,
                                                cl::CommandQueue& queue,
                                                std::size_t       slots,
