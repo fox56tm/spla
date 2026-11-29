@@ -8,7 +8,7 @@ Task: "Check that your implementation cl_mxm_pipeline.hpp match with galatic. I 
 
 **Code:** in `src/opencl/cl_mxm_pipeline.hpp`, delete `cl_mxm_drop_identity<T>()` and remove the `additive_identity_value` parameter from `cl_mxm::multiply()`; call `multiply_unfiltered()` with the original A and B objects. Keep the string `additive_identity` parameter because it is still injected into compute and merge kernel defines. Keep `ClMxmStaging` because the compute/merge loop uses it for pinned status and row-count transfers. In `src/opencl/cl_mxm.hpp`, stop passing `init->get_value()` to `cl_mxm::multiply()` while keeping the typed `init` null check and identity-literal generation. Raw inputs can exceed the GALATIC-equivalent merge chunk cap; add `CHUNK_FAIL_CHUNKS` from `chunk.cl` to the generalized and max-chunks overflow guards, aggregate merge flags on the host, and return `Status::NotImplemented` instead of silently copying unmerged chunks. In `src/core/dispatcher.cpp`, reuse the CPU algorithm when an accelerator algorithm returns `Status::NotImplemented`, so a legal public `exec_mxm` call still produces correct results while direct pipeline callers retain the explicit unsupported signal. Regenerate the embedded OpenCL kernel headers after changing `.cl` sources. Reuse the existing `cl_mxm_prepare_empty()`, `cl_mxm_configs()` and private wrapper calls; introduce no new allocator, buffer or kernel path.
 
-**Tests:** update every direct `cl_mxm::multiply<float>()` call in `tests/test_opencl_mxm_pipeline.cpp` to the reduced signature so the focused target compiles and existing dense-equivalence cases continue to exercise small, cancelled, empty, parity and explicit-zero inputs. Convert the wide explicit-zero parity case to assert `Status::NotImplemented` for the GALATIC-equivalent chunk cap instead of accepting unmerged output.
+**Tests:** update every direct `cl_mxm::multiply<float>()` call in `tests/test_opencl_mxm_pipeline.cpp` to the reduced signature so the focused target compiles and existing dense-equivalence cases continue to exercise small, cancelled, empty, parity and bounded explicit-zero inputs. Convert the wide explicit-zero parity case to assert `Status::NotImplemented` for the GALATIC-equivalent chunk cap instead of accepting unmerged output, and assert the new chunk-failure bit in the configuration test.
 
 **Docs:** record in this plan that the OpenCL path uses raw CSR inputs, that no new public API is introduced, and that the public `init` contract remains unchanged.
 
@@ -64,7 +64,7 @@ Literal raw inputs can make long B rows exceed the direct-row cutoff. GALATIC tr
 
 - Reuse `multiply_unfiltered()` with raw A/B inputs instead of adding a second compute path.
 - Reuse `ClMxmStaging` from T22 for status and row-count transfers after removing the only input-filtering host transfers.
-- Reuse existing focused-test helpers and existing GALATIC source locations as the semantic reference. Regenerate `auto_mxm_compute_spgemm_part.hpp` from `mxm_compute_spgemm_part.cl` with `generate.py` rather than editing generated sources manually.
+- Reuse existing focused-test helpers and existing GALATIC source locations as the semantic reference. Regenerate the embedded merge and chunk headers from their `.cl` sources with `generate.py` rather than editing generated sources manually.
 
 ## Verification
 
