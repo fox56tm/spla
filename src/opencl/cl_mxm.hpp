@@ -105,8 +105,7 @@ namespace spla {
                                     B->get_n_cols(),
                                     op_multiply,
                                     op_add,
-                                    additive_identity,
-                                    init->get_value());
+                                    additive_identity);
         }
     };
 

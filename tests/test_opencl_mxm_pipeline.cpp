@@ -145,8 +145,7 @@ namespace {
                                                           b_cols,
                                                           spla::MULT_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
                                                           spla::PLUS_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
-                                                          "0.0f",
-                                                          0.0f);
+                                                          "0.0f");
         ASSERT_EQ(status, spla::Status::Ok);
 
         const auto actual = read_dense<float>(csr_r, a_rows, b_cols, queue, identity);
@@ -348,14 +347,13 @@ TEST(mxm_pipeline, multiplies_small_explicit_zeros) {
                                                         2u,
                                                         spla::MULT_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
                                                         spla::PLUS_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
-                                                        "0.0f",
-                                                        0.0f);
+                                                        "0.0f");
     ASSERT_EQ(status, spla::Status::Ok);
     const auto actual = read_dense<float>(csr_r, 2u, 2u, queue, 0.0f);
     expect_dense_eq(actual, expected);
 }
 
-TEST(mxm_pipeline, multiplies_parity_pattern_with_explicit_zeros) {
+TEST(mxm_pipeline, reports_chunk_overflow_for_wide_explicit_zeros) {
     constexpr uint m = 100u;
     constexpr uint n = 1000u;
     constexpr uint k = 200u;
@@ -380,22 +378,18 @@ TEST(mxm_pipeline, multiplies_parity_pattern_with_explicit_zeros) {
     auto  csr_r = spla::CLCsr<float>();
     make_csr<float>(A, csr_a);
     make_csr<float>(B, csr_b);
-    const auto expected = multiply_reference<float>(A, B, k, 0.0f);
-    const auto status   = spla::cl_mxm::multiply<float>(queue,
-                                                        csr_a,
-                                                        csr_b,
-                                                        csr_r,
-                                                        m,
-                                                        n,
-                                                        n,
-                                                        k,
-                                                        spla::MULT_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
-                                                        spla::PLUS_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
-                                                        "0.0f",
-                                                        0.0f);
-    ASSERT_EQ(status, spla::Status::Ok);
-    const auto actual = read_dense<float>(csr_r, m, k, queue, 0.0f);
-    expect_dense_eq(actual, expected);
+    const auto status = spla::cl_mxm::multiply<float>(queue,
+                                                      csr_a,
+                                                      csr_b,
+                                                      csr_r,
+                                                      m,
+                                                      n,
+                                                      n,
+                                                      k,
+                                                      spla::MULT_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
+                                                      spla::PLUS_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
+                                                      "0.0f");
+    EXPECT_EQ(status, spla::Status::NotImplemented);
 }
 
 SPLA_GTEST_MAIN_WITH_FINALIZE

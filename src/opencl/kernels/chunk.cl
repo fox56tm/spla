@@ -70,6 +70,7 @@ typedef uint ChunkSortType;
 #define CHUNK_INVALID_OFFSET 0xFFFFFFFFu
 #define CHUNK_FAIL_POOL 0x1u
 #define CHUNK_FAIL_POINTERS 0x2u
+#define CHUNK_FAIL_CHUNKS 0x4u
 
 static inline uint spla_chunk_align16(const uint value) {
     return (value + 15u) & 0xFFFFFFF0u;

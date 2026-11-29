@@ -425,6 +425,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
 
             if (chunk_slots >= MMC_MAX_CHUNKS) {
                 common.run_flag = 1u;
+                atomic_or(run_flag, CHUNK_FAIL_CHUNKS);
                 break;
             }
 

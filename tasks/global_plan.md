@@ -29,6 +29,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T20 | #289 | OpenCL mxm: align direct OOM completion semantics with GALATIC | [done #289] |
 | T21 | #290 | OpenCL mxm: port Multiply.cuh and wire the public mxm path | [done #290] |
 | T22 | #291 | Fix OpenCL mxm sort-mode fallback, pinned staging and batched status readback | [done #291] |
+| T23 | #292 | Align OpenCL mxm identity semantics with GALATIC | [pending #292] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -52,6 +53,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T20 follows T16-T19; it removes direct OOM completion/chunk-counter publication so only run flags report direct allocation failure, matching GALATIC.
 - T21 follows T1-T20; it ports the GALATIC Multiply orchestrator as a private host pipeline and registers the resulting algorithm for public `mxm`.
 - T22 follows T21; it corrects the sort-mode bit accounting and replaces per-call staging and per-scalar blocking reads in the private `mxm` pipeline.
+- T23 follows T21 and T22; it removes SPLA-specific input identity filtering from the private `mxm` pipeline so OpenCL follows literal GALATIC value semantics while CPU behavior stays unchanged.
 
 ## Conflicts / overlapping changes
 - T2 touches `CMakeLists.txt` and `tests/CMakeLists.txt`, which T1 also touched; both changes are additive.
@@ -75,6 +77,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T20 modifies only the T16-T19 kernel, its generated source and the focused test binary; non-direct descriptor publication and all other mxm tasks are unchanged.
 - T21 adds a private host pipeline header, a public OpenCL algorithm header, a registry include/entry, and a focused test target; it also corrects the two retained-row copies in the T16 compute kernel and regenerated source and refreshes the merge generated headers left stale by T18, with no other private wrapper behavior changes.
 - T22 modifies only the T21 pipeline header, the T16/T17 wrapper's sort-mode derivation and the two focused test binaries; it adds no CMake targets and does not change kernel sources, generated sources or the public API.
+- T23 modifies the T21/T22 pipeline header, the T21 public OpenCL adapter and focused test binary, the T12/T13 merge kernels and their generated headers, `chunk.cl` and its generated header, and `core/dispatcher.cpp`; it adds no CMake targets or public API changes. The dispatcher fallback is additive and applies only when an accelerator algorithm reports `Status::NotImplemented`.
 
 ## Shared infrastructure
 - T3 reuses the generated-kernel workflow, `CLProgramBuilder`, `CLAccelerator` limits, `LM_ADDR`/`LM_SIZE`, and `spla::Status` already used by T1 and T2; per-task reuse is recorded in `tasks/detailed_plan.md`.
@@ -97,13 +100,15 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T20 reuses the existing direct OOM early-return path, `run_flags` status bits, generated-kernel workflow and the existing `read_result()` harness. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T21 reuses every private mxm wrapper, `WorkSplitConfig`, `ComputeSpgemmPartConfig`, merge configs, `ChunksToCsrConfig`, `CLAlloc`, `CLProgramBuilder`, `cl_csr_resize`, `compute_row_offsets`, the registry dispatch key, and the existing OpenCL test patterns. CUB `BlockScan`, `BlockRadixSort`, `DeviceScan` and warp reductions were inspected; SPLA's portable analogs are reused rather than naive scans or sorts. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T22 reuses the T21 pipeline and its `CLAllocGeneral`-owned device buffers, the existing `cl_mxm_sub_buffer()` view helper, `csp_bit_width()` / `csp_col_bits()`, and the GALATIC combined flags+counters readback (`Multiply.cuh:569-571`) as the semantic reference for the single status snapshot. Per-task reuse is recorded in `tasks/detailed_plan.md`.
+- T23 reuses the T22 `ClMxmStaging`, the T21 `multiply_unfiltered()` raw-CSR path, the existing `CHUNK_FAIL_*` status-bit convention in `chunk.cl`, the existing registry CPU fallback key, existing focused-test helpers, and GALATIC's direct `matA`/`matB` handoff (`Multiply.cuh:399-444`) as the semantic reference. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 
 ## Reuse
 - Run the `reusing` checklist when authoring each task.
 
 ## Execution order
-- T1-T22 done → single final PR `mxm-opencl` → `main`.
+- T1-T23 done → single final PR `mxm-opencl` → `main`.
 - T22 was completed on `feature/291-opencl-mxm-status-readback` with `(291-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
+- T23 is executed on `feature/292-literal-galatic-identity` with `(292-S<n>)` subtask commits, then fast-forward merged into `mxm-opencl`.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.

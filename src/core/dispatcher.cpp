@@ -45,20 +45,7 @@ namespace spla {
         Accelerator* g_acc        = g_lib->get_accelerator();
         bool         force_no_acc = g_lib->is_set_force_no_acceleration();
 
-        std::shared_ptr<RegistryAlgo> algo;
-        std::string                   key = ctx.task->get_key();
-
-        if (g_acc && !force_no_acc) {
-            std::string key_acc = key + g_acc->get_suffix();
-            algo                = g_reg->find(key_acc);
-        }
-
-        if (!algo) {
-            std::string key_cpu = key + CPU_SUFFIX;
-            algo                = g_reg->find(key_cpu);
-        }
-
-        if (algo) {
+        auto execute_algo = [&](const std::shared_ptr<RegistryAlgo>& algo) -> Status {
             try {
                 return algo->execute(ctx);
             }
@@ -78,6 +65,26 @@ namespace spla {
 #endif
                 return Status::Error;
             }
+        };
+
+        std::shared_ptr<RegistryAlgo> algo;
+        std::string                   key = ctx.task->get_key();
+
+        if (g_acc && !force_no_acc) {
+            std::string key_acc = key + g_acc->get_suffix();
+            algo                = g_reg->find(key_acc);
+            if (algo) {
+                const auto status = execute_algo(algo);
+                if (status != Status::NotImplemented) {
+                    return status;
+                }
+            }
+        }
+
+        std::string key_cpu = key + CPU_SUFFIX;
+        algo                = g_reg->find(key_cpu);
+        if (algo) {
+            return execute_algo(algo);
         }
 
         LOG_MSG(Status::NotImplemented, "failed to find suitable algo for key " << key);

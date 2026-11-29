@@ -1,69 +1,71 @@
-# Detailed plan: fix OpenCL mxm sort-mode fallback, pinned staging and batched status readback (task #291)
+# Detailed plan: align OpenCL mxm identity semantics with GALATIC (task #292)
 
-Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/291-opencl-mxm-status-readback`, created from `mxm-opencl`.
+Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/292-literal-galatic-identity`, created from `mxm-opencl`.
 
-Task #291 fixes three defects in the ported OpenCL multiply pipeline without changing the GALATIC algorithm structure: (1) 32-bit sort mode must be rejected when the packed row+column key does not fit; (2) the host-side staging allocation must be persistent and reused; (3) device status fields must live in one buffer and be read with a single pinned map per stage, matching GALATIC's one `cudaMemcpy` for flags+counters (`GALATIC/source/device/Multiply.cuh:569-571`).
+Task: "Check that your implementation cl_mxm_pipeline.hpp match with galatic. I tnink some things is incorrectly (e.g. identity filtering)". The verified divergence is that `cl_mxm_drop_identity<T>()` deletes stored entries equal to the additive identity from both inputs before compute. GALATIC passes raw `matA`/`matB` CSR arrays directly (`GALATIC/source/device/Multiply.cuh:399-444`) and performs no value-based identity filtering. The OpenCL path will follow literal GALATIC source semantics; CPU `mxm` is explicitly out of scope.
 
-### S1: Gate 32-bit sort modes on the actual key width [done a993dee9]
+### S1: Remove input identity filtering from the OpenCL pipeline
 
-**Code:** modify `src/opencl/cl_mxm_compute_spgemm_part.hpp`: `compute_spgemm_part_sort_type_mode()` computes the row and column bit widths of each candidate 32-bit mode and selects mode 0 or 1 only when `row_bits + col_bits <= 32`; otherwise it selects mode 2. Preserve the explicit `config.sort_type_mode >= 0` override and the existing `csp_row_bits()` / `csp_col_bits()` helpers as the single source of truth for downstream key packing. No new sizing rule is introduced: mode 0 uses `csp_bit_width(rows)`, mode 1 uses `max(16, csp_bit_width(csp_nnz_per_block(config)))`, and both use `csp_col_bits(cols)`.
+**Code:** in `src/opencl/cl_mxm_pipeline.hpp`, delete `cl_mxm_drop_identity<T>()` and remove the `additive_identity_value` parameter from `cl_mxm::multiply()`; call `multiply_unfiltered()` with the original A and B objects. Keep the string `additive_identity` parameter because it is still injected into compute and merge kernel defines. Keep `ClMxmStaging` because the compute/merge loop uses it for pinned status and row-count transfers. In `src/opencl/cl_mxm.hpp`, stop passing `init->get_value()` to `cl_mxm::multiply()` while keeping the typed `init` null check and identity-literal generation. Raw inputs can exceed the GALATIC-equivalent merge chunk cap; add `CHUNK_FAIL_CHUNKS` from `chunk.cl` to the generalized and max-chunks overflow guards, aggregate merge flags on the host, and return `Status::NotImplemented` instead of silently copying unmerged chunks. In `src/core/dispatcher.cpp`, reuse the CPU algorithm when an accelerator algorithm returns `Status::NotImplemented`, so a legal public `exec_mxm` call still produces correct results while direct pipeline callers retain the explicit unsupported signal. Regenerate the embedded OpenCL kernel headers after changing `.cl` sources. Reuse the existing `cl_mxm_prepare_empty()`, `cl_mxm_configs()` and private wrapper calls; introduce no new allocator, buffer or kernel path.
 
-**Tests:** extend `tests/test_opencl_compute_spgemm_part.cpp` `WrapperConfigAndValidation` with mode assertions for `cols = 227320` (18 column bits), for large row counts, and for the unchanged small/mode-1 cases; add a `csp_sort_config()` assertion that the large-column case yields 64-bit `key_bits` and `Status::Ok` instead of `InvalidArgument`.
+**Tests:** update every direct `cl_mxm::multiply<float>()` call in `tests/test_opencl_mxm_pipeline.cpp` to the reduced signature so the focused target compiles and existing dense-equivalence cases continue to exercise small, cancelled, empty, parity and explicit-zero inputs. Convert the wide explicit-zero parity case to assert `Status::NotImplemented` for the GALATIC-equivalent chunk cap instead of accepting unmerged output.
 
-**Docs:** record the mode-selection rule and the large-column regression in this plan (a private host wrapper change; no public C/C++ or Python API change, so no Doxygen/pdoc update).
-
-**Spec:**
-- `rows = 16, cols = 16, block_size = 256` -> mode 0.
-- `rows = 0x10000, cols = 8, block_size = 256` -> mode 1 (16 row bits + 4 col bits).
-- `cols = 227320` -> mode 2 regardless of whether the row fits 16 bits, because `col_bits = 18` and mode 1 requires at least 16 row bits (34 > 32).
-- Explicit `sort_type_mode = 2` still overrides derivation.
-- All existing compute-wrapper validation tests keep passing.
-
-### S2: Persistent pinned staging for every pipeline transfer [done 53895f18]
-
-**Code:** add a small `ClMxmStaging` owner in `src/opencl/cl_mxm_pipeline.hpp` holding one `cl::Buffer` created with `CL_MEM_READ_WRITE | CL_MEM_ALLOC_HOST_PTR`; it grows only when a request exceeds its capacity and exposes blocking map-based `read()` / `write()` using `memcpy` on the mapped pointer. Generalize `cl_mxm_read()`, `cl_mxm_write()` and their scalar variants to take that owner instead of constructing a fresh staging buffer; thread the owner through `cl_mxm_handle_restart()`, `cl_mxm_copy_row_counts()`, `cl_mxm_drop_identity()` and `multiply_unfiltered()`, creating exactly one owner in `multiply()` so input filtering and the whole compute/merge/gather loop reuse it. Reuse `CLAllocGeneral` for device buffers and keep `cl::CommandQueue` as the only execution handle.
-
-**Tests:** extend `tests/test_opencl_mxm_pipeline.cpp` with a focused test that performs two reads/writes of different sizes through one staging owner and verifies the underlying `cl_mem` and buffer size are reused; keep the existing identity-filtering and end-to-end product cases as regression coverage for transferred data.
-
-**Docs:** record in this plan that the staging owner replaces per-call allocations while preserving the existing read/write semantics; no public API change, so no Doxygen/pdoc update.
+**Docs:** record in this plan that the OpenCL path uses raw CSR inputs, that no new public API is introduced, and that the public `init` contract remains unchanged.
 
 **Spec:**
-- One pinned buffer per `multiply()` invocation, created lazily on the first host transfer and reused for all later transfers; it is recreated only when a larger transfer is required.
-- Every host read uses `enqueueCopyBuffer()` into the pinned buffer, one blocking `enqueueMapBuffer(..., CL_MAP_READ)`, `memcpy` and `enqueueUnmapMemObject()`; every host write uses one blocking map for write, `memcpy`, unmap and `enqueueCopyBuffer()` into the destination.
-- No `CL_TRUE` blocking `enqueueReadBuffer`/`enqueueWriteBuffer` remains in the pipeline path.
-- Existing restart, identity-dropping and empty-result behavior is unchanged.
+- No value from stored A/B data is compared against `init` on the host or device.
+- `nnz_a` and `nnz_b` passed to pool estimation and block count are the original `A.values` and `B.values`.
+- The typed `init` value is no longer threaded into the private pipeline; only its generated literal string remains.
+- Empty-input handling and all restart/status behavior are unchanged.
+- A row whose raw inputs produce more chunks than the GALATIC-equivalent merge cap returns `Status::NotImplemented` from the private OpenCL pipeline; no value-based filtering is introduced to avoid that limit. The public dispatcher falls back to the CPU algorithm on that status, preserving the public `exec_mxm` result.
 
-### S3: Single status buffer and one read/map per stage [done]
+### S2: Test literal GALATIC identity behavior
 
-**Code:** in `src/opencl/cl_mxm_pipeline.hpp`, add a `ClMxmStatus` layout that owns one device buffer containing, in order: `block_count` flag slots, `chunk_alloc`, `chunk_worst_case` (reserved dead slot retained per user decision), `pointer_alloc`, `pointer_position`, `shared_rows_alloc`, and one `output_count` slot. Expose non-overlapping `cl_mxm_sub_buffer()` views for every kernel argument currently supplied by those separate buffers, and bind only those views into `ComputeSpgemmPartBuffers` and merge buffers. After compute, copy the whole status buffer into pinned staging once, derive combined flags and `num_shared_rows` from that snapshot, and use the snapshot's `pointer_position` on restart. In each merge attempt, copy row counts into `output_row_offsets`, compute row offsets, copy `output_row_offsets[a_rows]` into the status `output_count` slot with `enqueueCopyBuffer`, then take one status snapshot for flags and output count. Reset flags with `enqueueFillBuffer()` instead of a host write. Keep `output_row_offsets`, `shared_rows_tracker` and all merge scratch buffers as their existing device buffers.
+**Code:** adjust only `tests/test_opencl_mxm_pipeline.cpp`; no production code change in this subtask. Reuse `make_csr()`, `multiply_reference()`, `read_dense()` and `expect_dense_eq()` rather than adding a new fixture.
 
-**Tests:** extend `tests/test_opencl_mxm_pipeline.cpp` with a status-layout test (non-overlapping views, exact slot indices, one snapshot read) and keep the end-to-end product, cancellation, direct-chunk and empty cases as correctness coverage; add a restart-triggering case if an existing fixture can force a small chunk pool without changing library-wide configuration.
+**Tests:** remove the unconditional `expect_no_identity()` assertion from `run_product()` and either remove the helper or repurpose it as a raw-CSR identity-presence assertion. Rename/rework `drops_cancelled_entries` so it verifies that an additive-identity-valued product can remain in stored CSR output while dense values still match the CPU reference. Strengthen bounded explicit-zero input cases to assert that raw output data can contain identity-valued entries after multiplying a stored zero from A with a nonzero from B. Keep zero failures and zero skipped tests.
 
-**Docs:** record the status layout and the one-snapshot-per-stage/attempt contract in this plan, including the user decision to keep the dead `chunk_worst_case` slot; no public API change, so no Doxygen/pdoc update.
+**Docs:** record in this plan that OpenCL allows explicit additive-identity values in stored output, matching GALATIC, and that CPU remains unchanged per user decision.
 
 **Spec:**
-- Kernels read and write the status views directly; no additional per-scalar copies are enqueued.
-- Compute stage: exactly one status snapshot after `compute_spgemm_part()` completes (or after each restart attempt).
-- Merge stage: exactly one status snapshot after each merge attempt's kernels and row-offset calculation, and it also carries `output_count`.
-- `cl_mxm_handle_restart()` receives scalar values from the snapshot rather than issuing its own blocking read.
-- Flags are reset on the device with `enqueueFillBuffer()`, so no host-to-device staging drain is introduced.
-- Final CSR dimensions and values are unchanged from the pre-fix pipeline.
+- Dense results still equal `multiply_reference()` for all bounded cases; the deliberately oversized raw-input case asserts `Status::NotImplemented`.
+- At least one focused case asserts that `csr.values` and stored `Ax` values include an additive identity value.
+- No test is skipped or weakened to hide identity-valued output.
+
+### S3: Record the semantics decision and finalize the task
+
+**Code:** update `tasks/global_plan.md` with T23 and mark it `[done #292]` only after this final subtask is integrated. No production code change in this subtask.
+
+**Tests:** run the full quality gate after all code-bearing subtasks are committed: Release build, full tests, clang-format v21 dry-run over `include/`, `src/`, `tests/`, `examples/`, Doxygen and pdoc. A whole-repo review must reach zero findings before integration.
+
+**Docs:** record the verbatim user decisions in `## Design notes`, mirror the final detailed plan to issue #292 and the final global plan to hub #251, and keep `Algorithm Semantics.md` unchanged because the user chose literal GALATIC behavior for OpenCL only.
+
+**Spec:**
+- The final `(292-S3)` commit carries standalone `Closes #292` and `Closes #251` lines.
+- After the gate and review pass, fast-forward the feature branch into `mxm-opencl`, push the stacked integration branch and delete the feature branch.
+- No pull request to `main` is opened.
 
 ## Design notes
 
 ### User decisions (verbatim)
 
-- "I choose 1. but i also think that chunk_worst_case is dead"
-- "Keep reserved slot (Recommended)"
-- "I didn't say that [done; no commit (user choice)]. Finish your work how in workflow skills"
+- "Literal GALATIC (Recommended)"
+- "OpenCL pipeline only (Recommended)"
 
-`chunk_worst_case` is cast to `void` in `src/opencl/kernels/mxm_compute_spgemm_part.cl:491` and only validated/passed by the private wrapper. It is kept as a reserved status slot to avoid an unrelated private API change.
+### GALATIC identity semantics
+
+GALATIC's multiply orchestrator passes raw CSR arrays to `h_computeSpgemmPart()` at `GALATIC/source/device/Multiply.cuh:399-444`. The checked device path uses `AdditiveIdentity()` only for combine neutrality and inactive-lane padding; no kernel compares a stored or computed value against the identity to decide whether to emit it, and `acSpGEMM_ChunksToCSR.cuh` gathers all published chunk elements. Therefore literal GALATIC semantics preserve stored identity-valued inputs and may emit identity-valued results.
+
+Literal raw inputs can make long B rows exceed the direct-row cutoff. GALATIC traps in `acSpGEMM_MergeGeneralized.cuh:329-334` when a row supplies more than `MERGE_MAX_CHUNKS` chunks; the SPLA port previously returned silently with unmerged chunks copied into CSR. S1 keeps GALATIC value semantics and reports the same unsupported fan-out as `Status::NotImplemented` instead of filtering values or returning wrong data. The dispatcher treats that status as a capability miss and re-executes the task on CPU, so backend capability limits do not change results observed through `exec_mxm`.
+
+`Algorithm Semantics.md` states an output invariant that identity-valued elements are dropped. That document is not changed by this task; the user chose literal GALATIC behavior for the OpenCL pipeline and explicitly kept CPU `mxm` unchanged, so backend behavior remains intentionally divergent on this point.
 
 ### Reuse
 
-- Reuse `csp_bit_width()`, `csp_col_bits()`, `cl_mxm_sub_buffer()`, `cl_mxm_buffer()`, `CLAllocGeneral`, `CLProgramBuilder`, `cl_csr_resize()`, `compute_row_offsets()`, `assign_combine_blocks()` and the existing pipeline test harness. No CUB primitive is reimplemented; GALATIC's combined flags+counters transfer is mapped onto the existing pinned-buffer and sub-buffer facilities.
-- Earlier task plans are mirrored on their own issues; `#290` (`Port Multiply.cuh to spla`) is the immediate predecessor and supplies the current pipeline structure.
+- Reuse `multiply_unfiltered()` with raw A/B inputs instead of adding a second compute path.
+- Reuse `ClMxmStaging` from T22 for status and row-count transfers after removing the only input-filtering host transfers.
+- Reuse existing focused-test helpers and existing GALATIC source locations as the semantic reference. Regenerate `auto_mxm_compute_spgemm_part.hpp` from `mxm_compute_spgemm_part.cl` with `generate.py` rather than editing generated sources manually.
 
 ## Verification
 
-Focused build and focused tests after each subtask. One commit per subtask, with the `(291-S<n>)` subject format; the last subtask commit carries standalone `Closes #291` and `Closes #251`. Whole-task review reached zero findings after `(291-R1)` removed dead scalar helpers. Final gate from `DEVELOPMENT.md`: Release build, `python ./run_tests.py --build-dir=build`, clang-format v21 dry-run over `include/ src/ tests/ examples/`, `doxygen Doxyfile`, and `SPLA_DOCS=true pdoc -o pydocs python/pyspla`. Final gate result: build exit 0, full tests 0 `FAILED` and 0 skipped, clang-format v21.1.0 clean, Doxygen and pdoc exit 0; Doxygen emitted graphviz rename errors because `dot` is not installed locally. After the gate, fast-forward the task into `mxm-opencl` and mark T22 `[done #291]` in `tasks/global_plan.md`.
+Focused build and `mxm_pipeline.*` / `mxm.*` tests after each code-bearing subtask. Final gate from `DEVELOPMENT.md`: `python ./build.py --build-dir=build --build-type=Release --nt=4 --tests=YES --examples=YES`, `python ./run_tests.py --build-dir=build`, clang-format v21 dry-run, `doxygen Doxyfile`, and `SPLA_DOCS=true pdoc -o pydocs python/pyspla`.

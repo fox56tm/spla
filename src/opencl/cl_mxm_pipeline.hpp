@@ -46,6 +46,7 @@ namespace spla {
         static constexpr uint CL_MXM_RESTART_LIMIT              = 128u;
         static constexpr uint CL_MXM_POOL_FAIL                  = 0x1u;
         static constexpr uint CL_MXM_POINTER_FAIL               = 0x2u;
+        static constexpr uint CL_MXM_CHUNK_FAIL                 = 0x4u;
 
         static inline uint cl_mxm_bit_width(uint value) {
             uint bits = 0u;
@@ -429,57 +430,6 @@ namespace spla {
         }
 
         template<typename T>
-        static inline bool cl_mxm_drop_identity(cl::CommandQueue& queue,
-                                                ClMxmStaging&     staging,
-                                                const CLCsr<T>&   source,
-                                                uint              rows,
-                                                const T&          additive_identity,
-                                                CLCsr<T>&         filtered) {
-            if (source.values == 0u) {
-                return false;
-            }
-
-            const auto values       = cl_mxm_read<T>(queue, staging, source.Ax, source.values);
-            bool       has_identity = false;
-            for (const T& value : values) {
-                if (value == additive_identity) {
-                    has_identity = true;
-                    break;
-                }
-            }
-            if (!has_identity) {
-                return false;
-            }
-
-            const auto        offsets = cl_mxm_read<uint>(queue, staging, source.Ap, static_cast<std::size_t>(rows) + 1u);
-            const auto        indices = cl_mxm_read<uint>(queue, staging, source.Aj, source.values);
-            std::vector<uint> compact_offsets(static_cast<std::size_t>(rows) + 1u, 0u);
-            std::vector<uint> compact_indices;
-            std::vector<T>    compact_values;
-            for (uint row = 0u; row < rows; ++row) {
-                for (uint slot = offsets[row]; slot < offsets[row + 1u]; ++slot) {
-                    if (values[slot] == additive_identity) {
-                        continue;
-                    }
-                    compact_indices.push_back(indices[slot]);
-                    compact_values.push_back(values[slot]);
-                }
-                compact_offsets[row + 1u] = static_cast<uint>(compact_indices.size());
-            }
-            if (compact_indices.size() == source.values) {
-                return false;
-            }
-
-            cl_csr_init<T>(rows,
-                           compact_indices.size(),
-                           compact_offsets.data(),
-                           compact_indices.data(),
-                           compact_values.data(),
-                           filtered);
-            return true;
-        }
-
-        template<typename T>
         static inline Status multiply_unfiltered(cl::CommandQueue&                  queue,
                                                  ClMxmStaging&                      staging,
                                                  const CLCsr<T>&                    A,
@@ -853,14 +803,21 @@ namespace spla {
                                         0u,
                                         sizeof(uint));
                 const auto merge_snapshot = status_layout.snapshot(queue, staging);
-                if (restart_rows == 0u || merge_snapshot[0u] == 0u) {
+                uint       merge_flags    = 0u;
+                for (std::size_t i = 0u; i < static_cast<std::size_t>(block_count); ++i) {
+                    merge_flags |= merge_snapshot[i];
+                }
+                if ((merge_flags & CL_MXM_CHUNK_FAIL) != 0u) {
+                    return Status::NotImplemented;
+                }
+                if (restart_rows == 0u || merge_flags == 0u) {
                     output_count = merge_snapshot[status_layout.output_count_slot()];
                     break;
                 }
                 status = cl_mxm_handle_restart(queue,
                                                allocator,
                                                estimate,
-                                               merge_snapshot[0u],
+                                               merge_flags,
                                                merge_snapshot,
                                                status_layout,
                                                restart,
@@ -917,23 +874,16 @@ namespace spla {
                                       uint                               b_cols,
                                       const ref_ptr<TOpBinary<T, T, T>>& op_multiply,
                                       const ref_ptr<TOpBinary<T, T, T>>& op_add,
-                                      const std::string&                 additive_identity,
-                                      const T&                           additive_identity_value) {
+                                      const std::string&                 additive_identity) {
             if (get_acc_cl() == nullptr) {
                 return Status::NoAcceleration;
             }
 
-            auto        staging    = ClMxmStaging(get_acc_cl()->get_context());
-            auto        filtered_a = CLCsr<T>();
-            auto        filtered_b = CLCsr<T>();
-            const bool  drop_a     = cl_mxm_drop_identity(queue, staging, A, a_rows, additive_identity_value, filtered_a);
-            const bool  drop_b     = cl_mxm_drop_identity(queue, staging, B, b_rows, additive_identity_value, filtered_b);
-            const auto& input_a    = drop_a ? filtered_a : A;
-            const auto& input_b    = drop_b ? filtered_b : B;
+            auto staging = ClMxmStaging(get_acc_cl()->get_context());
             return multiply_unfiltered(queue,
                                        staging,
-                                       input_a,
-                                       input_b,
+                                       A,
+                                       B,
                                        R,
                                        a_rows,
                                        a_cols,

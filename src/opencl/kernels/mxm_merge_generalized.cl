@@ -308,6 +308,7 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
         while (head != 0ul) {
             if (chunk_slots >= MGG_MAX_CHUNKS) {
                 common.run_flag = 1u;
+                atomic_or(run_flag, CHUNK_FAIL_CHUNKS);
                 break;
             }
 
