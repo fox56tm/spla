@@ -1044,6 +1044,71 @@ TEST(OpenCLMxmComputeSpgemmPart, HeavyWeightDirectThresholdAndCaseBits) {
     EXPECT_EQ(result.row_counts[0], 5u);
 }
 
+TEST(OpenCLMxmComputeSpgemmPart, DirectChunkPublishesPositiveSharedRowTracker) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    ASSERT_GE(accelerator->get_max_wgs(), kThreads);
+
+    const std::vector<uint> offsets_a = {0u, 0u, 1u};
+    const std::vector<uint> indices_a = {0u};
+    const std::vector<int>  values_a  = {1};
+    const std::vector<uint> offsets_b = {0u, 1u};
+    const std::vector<uint> indices_b = {0u};
+    const std::vector<int>  values_b  = {1};
+
+    const RunResult result = run_kernel(offsets_a, indices_a, values_a,
+                                        offsets_b, indices_b, values_b,
+                                        0u, 1u, 1u, 0u, 0u, make_config<int>());
+
+    ASSERT_EQ(result.completion[0], kDone);
+    ASSERT_EQ(result.pointer_alloc, 1u);
+    ASSERT_NE(result.row_heads[1], 0u);
+    ASSERT_FALSE(result.shared_rows_tracker.empty());
+    EXPECT_EQ(result.shared_rows_tracker[0], 1u);
+}
+
+TEST(OpenCLMxmComputeSpgemmPart, DirectChunkCaseBitsForMaxAndGeneralized) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    ASSERT_GE(accelerator->get_max_wgs(), kThreads);
+
+    const std::vector<uint> offsets_a = {0u, 0u, 1u};
+    const std::vector<uint> indices_a = {0u};
+    const std::vector<int>  values_a  = {1};
+    const uint              cut_off   = 256u;
+    auto&                   queue     = accelerator->get_queue_default();
+    const auto              config    = make_config<int>();
+
+    for (const uint b_length : {cut_off, cut_off + 1u}) {
+        std::vector<uint> offsets_b(b_length + 1u, b_length);
+        offsets_b[0] = 0u;
+        std::vector<uint> indices_b(b_length);
+        std::vector<int>  values_b(b_length, 1);
+        for (uint i = 0u; i < b_length; ++i) {
+            indices_b[i] = i;
+        }
+
+        constexpr uint pool_bytes = 4096u;
+        auto           buffers    = make_buffers(queue, config, offsets_a, indices_a, values_a, offsets_b, indices_b,
+                                                 values_b, 0u, 1u, cut_off, 0u, 0u, pool_bytes);
+        ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, buffers), spla::Status::Ok);
+
+        const RunResult result = read_result(queue, config, buffers, pool_bytes, kPointerCapacity, kOutputRows);
+        ASSERT_EQ(result.completion[0], kDone) << "b_length " << b_length;
+        ASSERT_EQ(result.pointer_alloc, 1u) << "b_length " << b_length;
+        ASSERT_FALSE(result.shared_rows_tracker.empty());
+        EXPECT_EQ(result.shared_rows_tracker[0], 1u) << "b_length " << b_length;
+
+        if (b_length == cut_off) {
+            EXPECT_EQ(result.row_chunk_counts[1], 0x80000001u);
+        } else {
+            EXPECT_EQ(result.row_chunk_counts[1], 0xC0000001u);
+        }
+    }
+}
+
 TEST(OpenCLMxmComputeSpgemmPart, RetainedTailCrossesCombineIteration) {
     ASSERT_TRUE(ensure_opencl());
     auto* accelerator = spla::get_acc_cl();
@@ -1128,6 +1193,8 @@ TEST(OpenCLMxmComputeSpgemmPart, RetainedTailOomPublishesRestartDescriptor) {
     const RunResult result = read_result(queue, config, buffers, pool_bytes, kPointerCapacity, kOutputRows);
     ASSERT_EQ(result.run_flags[0], 1u);
     ASSERT_EQ(result.completion[0], 0x80000001u);
+    EXPECT_EQ(result.completion[0] & 0x80000000u, 0x80000000u);
+    EXPECT_EQ(result.completion[0] & 0x7FFFFFFFu, 1u);
     ASSERT_EQ(result.pointer_alloc, 1u);
     ASSERT_EQ(result.chunk_alloc, 192u);
 
@@ -1548,6 +1615,8 @@ TEST(OpenCLMxmComputeSpgemmPart, EncodedRowsRetainedTailOomUsesEncodedRestartDes
     const RunResult result = read_result(queue, config, buffers, pool_bytes, kPointerCapacity, rows);
     ASSERT_EQ(result.run_flags[0], 1u);
     ASSERT_EQ(result.completion[0], 0x80000002u);
+    EXPECT_EQ(result.completion[0] & 0x80000000u, 0x80000000u);
+    EXPECT_EQ(result.completion[0] & 0x7FFFFFFFu, 2u);
     ASSERT_EQ(result.pointer_alloc, 1u);
     ASSERT_EQ(result.chunk_alloc, 192u);
     const ChunkInfo first = find_chunk(result, first_row, false);

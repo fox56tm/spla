@@ -18,7 +18,9 @@ Task #288 fixes two review findings in the computeSpgemmPart port: the compute k
 - `sac_exchange_slots()` keeps its existing power-of-two padding branch; EPT=3 uses plain `SAC_TILE` indexing by design.
 - Existing merge kernels keep their own configurable `SAC_ELEMENTS_PER_THREAD`; only computeSpgemmPart's derived value changes.
 
-### S2: Add direct descriptor, tracker and case-bit regression checks
+**Finding:** the compute kernel previously requested a 64-element SAC tile (`merge_max_path_options * path_bits * 2`) while `CSP_COMBINE_ELEMENTS_PER_THREAD` and the host staging arrays used 3 elements per thread, wasting local memory and making the generated kernel disagree with wrapper sizing. Both sides now derive EPT=3 from the same helper. Because `sac_exchange_slots()` adds padding only for power-of-two EPT above 4, EPT=3 correctly keeps plain `SAC_TILE` exchange indexing. S1 commit: `e22ee753`.
+
+### S2: Add direct descriptor, tracker and case-bit regression checks [done]
 
 **Code:** no production code change. Reuse the existing `make_buffers()`, `read_result()` and direct-chunk test patterns in `tests/test_opencl_compute_spgemm_part.cpp`.
 
@@ -32,6 +34,8 @@ Task #288 fixes two review findings in the computeSpgemmPart port: the compute k
 - MAX/GENERALIZED assertions use `cut_off == 256`, `threads == 128`, `input_elements_per_thread == 2` and `merge_max_path_options == 1`, giving a threshold of `256`; B row length `256` selects MAX and `257` selects GENERALIZED.
 - Focused tests must pass with zero failures and zero skipped tests.
 
+**Finding:** descriptor assertions now decode the `0x80000000u` marker and low payload separately in both the ordinary restart test (`row 1`) and the encoded-row restart test (`row 2`). `DirectChunkPublishesPositiveSharedRowTracker` uses a direct chunk for A row `1`, so the stored tracker value must be nonzero. `DirectChunkCaseBitsForMaxAndGeneralized` uses B row lengths `256` and `257` at a `256` cut-off, directly producing `0x80000001u` and `0xC0000001u`; both cases also verify the positive tracker. The focused compute binary passes 30/30 tests and sort/combine passes 13/13.
+
 ### Design notes
 
 - User guidance recorded verbatim: "Kernel: set merge elements equal to combine elements.", "Wrapper: make host-side SAC sizing use the same value.", "Exchange indexing: plain is valid at EPT=3; padding is optional.", "Regenerate the embedded header and rerun the focused tests."
@@ -40,4 +44,4 @@ Task #288 fixes two review findings in the computeSpgemmPart port: the compute k
 
 ## Verification
 
-Each subtask is committed separately with `(288-S<n>): ...`; the final commit includes `Closes #288` as a standalone line. Focused debug build and `test_opencl_compute_spgemm_part` after each subtask; full Release quality gate with clang-format, build, all tests, `doxygen Doxyfile` and `SPLA_DOCS=true pdoc -o pydocs python/pyspla` before integration.
+Each subtask is committed separately with `(288-S<n>): ...`; the final commit includes `Closes #288` and `Closes #251` as standalone lines. Focused build and `test_opencl_compute_spgemm_part` after each subtask; full Release quality gate with clang-format, build, all tests, `doxygen Doxyfile` and `SPLA_DOCS=true pdoc -o pydocs python/pyspla` before integration.
