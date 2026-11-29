@@ -26,6 +26,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T17 | #286 | OpenCL mxm: fix computeSpgemmPart OOM, case bits and restart descriptors | [done #286] |
 | T18 | #287 | OpenCL mxm: fix computeSpgemmPart row bounds, key bits and restart masks | [done #287] |
 | T19 | #288 | OpenCL mxm: fix SAC sizing and direct compute checks | [done #288] |
+| T20 | #289 | OpenCL mxm: align direct OOM completion semantics with GALATIC | [done #289] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -46,6 +47,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T17 follows T16; it aligns the direct OOM status bit, ordinary case-bit derivation, and multi-chunk split/restart descriptor of the existing compute kernel and wrapper with GALATIC without changing the private API or other mxm tasks.
 - T18 follows T17; it clamps A row bounds with `rows`, derives packed-key bits per iteration, applies `status_mask` before the run-flag read and removes the unused private `pointer_mask` parameter.
 - T19 follows T16-T18; it aligns the compute kernel's SAC tile and host local-memory sizing with `CSP_COMBINE_ELEMENTS_PER_THREAD` and adds direct descriptor, tracker and case-bit checks.
+- T20 follows T16-T19; it removes direct OOM completion/chunk-counter publication so only run flags report direct allocation failure, matching GALATIC.
 
 ## Conflicts / overlapping changes
 - T2 touches `CMakeLists.txt` and `tests/CMakeLists.txt`, which T1 also touched; both changes are additive.
@@ -66,6 +68,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T17 modifies only the T16 kernel, generated source, host wrapper and test binary; it makes no CMake changes and does not affect other tasks.
 - T18 modifies the T16/T17 kernel, the shared `sort_and_combine_device.cl` helper, their generated sources, the private host wrapper and the focused test binary. The sort/combine change preserves existing macro semantics for merge kernels; no CMake changes and no other task behavior changes.
 - T19 modifies only the T16-T18 kernel, its generated source, the private host wrapper and the focused test binary; no CMake changes and no other mxm task behavior changes.
+- T20 modifies only the T16-T19 kernel, its generated source and the focused test binary; non-direct descriptor publication and all other mxm tasks are unchanged.
 
 ## Shared infrastructure
 - T3 reuses the generated-kernel workflow, `CLProgramBuilder`, `CLAccelerator` limits, `LM_ADDR`/`LM_SIZE`, and `spla::Status` already used by T1 and T2; per-task reuse is recorded in `tasks/detailed_plan.md`.
@@ -85,12 +88,13 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T17 reuses the T16 kernel, generated source, host wrapper and test binary, plus the existing `spla_block_scan_sum_uint` analog of CUB `BlockScan` observed in `cub/block/block_scan.cuh`. It keeps the estimate buffers inert for source parity and changes no other mxm module. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T18 reuses the T16/T17 kernel and test harness, the existing `spla_sac_sort_and_combine_entries` helper generalized with a runtime same-row shift, `CLProgramBuilder` and `generate.py`, and CUB's runtime `sameRow` lambda from `GALATIC/include/device/SortAndCombine.cuh` as the semantic reference. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T19 reuses `csp_combine_elements_per_thread()`, `csp_sort_config()`, `sac_exchange_slots()`, the generated-kernel workflow and the existing `make_buffers()` / `read_result()` test harness. Per-task reuse is recorded in `tasks/detailed_plan.md`.
+- T20 reuses the existing direct OOM early-return path, `run_flags` status bits, generated-kernel workflow and the existing `read_result()` harness. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 
 ## Reuse
 - Run the `reusing` checklist when authoring each task.
 
 ## Execution order
-- T1-T19 done → single final PR `mxm-opencl` → `main`.
+- T1-T20 done → single final PR `mxm-opencl` → `main`.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.

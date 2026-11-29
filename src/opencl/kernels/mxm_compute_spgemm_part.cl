@@ -640,10 +640,6 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         barrier(CLK_LOCAL_MEM_FENCE);
 
         if (common.direct_alloc_failed != 0u) {
-            if (lid == 0u) {
-                completion_status[group] = run_flags[group];
-                chunk_counter[group]     = common.chunk_counter;
-            }
             return;
         }
 

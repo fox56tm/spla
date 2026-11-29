@@ -565,7 +565,7 @@ TEST(OpenCLMxmComputeSpgemmPart, DirectChunk) {
     EXPECT_EQ(result.row_counts[1], 1u);
 }
 
-TEST(OpenCLMxmComputeSpgemmPart, DirectChunkPoolOomSetsRunFlag) {
+TEST(OpenCLMxmComputeSpgemmPart, DirectChunkPoolOomSetsRunFlagOnly) {
     ASSERT_TRUE(ensure_opencl());
     auto* accelerator = spla::get_acc_cl();
     ASSERT_NE(accelerator, nullptr);
@@ -586,7 +586,7 @@ TEST(OpenCLMxmComputeSpgemmPart, DirectChunkPoolOomSetsRunFlag) {
 
     const RunResult result = read_result(queue, config, buffers, 16u, kPointerCapacity, kOutputRows);
     ASSERT_EQ(result.run_flags[0], 1u);
-    ASSERT_EQ(result.completion[0], 1u);
+    ASSERT_EQ(result.completion[0], 0u);
     EXPECT_EQ(result.chunk_alloc, 160u);
     EXPECT_EQ(result.pointer_alloc, 2u);
     EXPECT_EQ(result.chunk_counters[0], 0u);
@@ -1288,9 +1288,11 @@ TEST(OpenCLMxmComputeSpgemmPart, RestartAfterPartialPointerPublication) {
     ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, buffers), spla::Status::Ok);
 
     const RunResult failed = read_result(queue, config, buffers, 65536u, 1u, 16u);
-    ASSERT_EQ(failed.completion[0], 2u);
+    ASSERT_EQ(failed.run_flags[0], 2u);
+    ASSERT_EQ(failed.completion[0], 0u);
     EXPECT_EQ(failed.pointer_alloc, 2u);
     EXPECT_EQ(failed.chunk_pointer_position, 0u);
+    EXPECT_EQ(failed.chunk_counters[0], 0u);
     EXPECT_EQ(failed.chunk_alloc, 160u);
     EXPECT_EQ(failed.pointers[0], 0u);
 
