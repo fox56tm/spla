@@ -121,7 +121,7 @@ namespace spla {
         }
 
         static inline uint csp_merge_elements_per_thread(const ComputeSpgemmPartConfig& config) {
-            return config.merge_max_path_options * 8u;
+            return csp_combine_elements_per_thread(config);
         }
 
         static inline std::size_t csp_index_bytes(const ComputeSpgemmPartConfig& config) {

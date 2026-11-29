@@ -25,6 +25,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T16 | #284 | OpenCL mxm: port acSpGEMM_SpGEMM.cuh computeSpgemmPart | [done #284] |
 | T17 | #286 | OpenCL mxm: fix computeSpgemmPart OOM, case bits and restart descriptors | [done #286] |
 | T18 | #287 | OpenCL mxm: fix computeSpgemmPart row bounds, key bits and restart masks | [done #287] |
+| T19 | #288 | OpenCL mxm: fix SAC sizing and direct compute checks | [in progress] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -44,6 +45,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T16 follows T1-T15; it ports GALATIC's SpGEMM compute kernel as a fused OpenCL kernel plus a private generic host wrapper and tests, reusing the A-row storage, work distribution, sort/combine, chunk, scan, radix-sort and min/max modules without wiring the end-to-end mxm pipeline.
 - T17 follows T16; it aligns the direct OOM status bit, ordinary case-bit derivation, and multi-chunk split/restart descriptor of the existing compute kernel and wrapper with GALATIC without changing the private API or other mxm tasks.
 - T18 follows T17; it clamps A row bounds with `rows`, derives packed-key bits per iteration, applies `status_mask` before the run-flag read and removes the unused private `pointer_mask` parameter.
+- T19 follows T16-T18; it aligns the compute kernel's SAC tile and host local-memory sizing with `CSP_COMBINE_ELEMENTS_PER_THREAD` and adds direct descriptor, tracker and case-bit checks.
 
 ## Conflicts / overlapping changes
 - T2 touches `CMakeLists.txt` and `tests/CMakeLists.txt`, which T1 also touched; both changes are additive.
@@ -63,6 +65,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T16 adds a new kernel, generated source, host wrapper and test binary; it adds one wrapper entry to `CMakeLists.txt` and one test target to `tests/CMakeLists.txt`, both additive to T1-T15. Its kernel reuses the modules introduced by T1-T10 and T12-T14 without changing their default behavior.
 - T17 modifies only the T16 kernel, generated source, host wrapper and test binary; it makes no CMake changes and does not affect other tasks.
 - T18 modifies the T16/T17 kernel, the shared `sort_and_combine_device.cl` helper, their generated sources, the private host wrapper and the focused test binary. The sort/combine change preserves existing macro semantics for merge kernels; no CMake changes and no other task behavior changes.
+- T19 modifies only the T16-T18 kernel, its generated source, the private host wrapper and the focused test binary; no CMake changes and no other mxm task behavior changes.
 
 ## Shared infrastructure
 - T3 reuses the generated-kernel workflow, `CLProgramBuilder`, `CLAccelerator` limits, `LM_ADDR`/`LM_SIZE`, and `spla::Status` already used by T1 and T2; per-task reuse is recorded in `tasks/detailed_plan.md`.
@@ -81,12 +84,13 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T16 reuses `a_row_storage.cl`, `work_distribution.cl`, `sort_and_combine_device.cl`, `block_scan.cl`, `block_radix_sort.cl`, `chunk.cl`, `mxm_helper_functions.cl`, `CLProgramBuilder`, generated-kernel workflow, `CLAccelerator` limits and `spla::Status`. CUB `BlockScan`, `BlockRadixSort` and `WarpReduce` were inspected under `cub/`; the port uses the existing spla device analogs instead of naive scans, sorts or reductions. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T17 reuses the T16 kernel, generated source, host wrapper and test binary, plus the existing `spla_block_scan_sum_uint` analog of CUB `BlockScan` observed in `cub/block/block_scan.cuh`. It keeps the estimate buffers inert for source parity and changes no other mxm module. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T18 reuses the T16/T17 kernel and test harness, the existing `spla_sac_sort_and_combine_entries` helper generalized with a runtime same-row shift, `CLProgramBuilder` and `generate.py`, and CUB's runtime `sameRow` lambda from `GALATIC/include/device/SortAndCombine.cuh` as the semantic reference. Per-task reuse is recorded in `tasks/detailed_plan.md`.
+- T19 reuses `csp_combine_elements_per_thread()`, `csp_sort_config()`, `sac_exchange_slots()`, the generated-kernel workflow and the existing `make_buffers()` / `read_result()` test harness. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 
 ## Reuse
 - Run the `reusing` checklist when authoring each task.
 
 ## Execution order
-- T1-T18 done → single final PR `mxm-opencl` → `main`.
+- T1-T19 done → single final PR `mxm-opencl` → `main`.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.

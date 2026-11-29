@@ -1871,4 +1871,15 @@ TEST(OpenCLMxmComputeSpgemmPart, WrapperConfigAndValidation) {
     EXPECT_EQ(spla::cl_mxm::validate_compute_spgemm_part_buffers(config, group_broken), spla::Status::InvalidArgument);
 }
 
+TEST(OpenCLMxmComputeSpgemmPart, SacTileMatchesCombineElements) {
+    const auto config = make_config<int>();
+    EXPECT_EQ(config.input_elements_per_thread + config.retain_elements_per_thread, 3u);
+
+    spla::cl_mxm::SortAndCombineConfig sort_config;
+    ASSERT_EQ(spla::cl_mxm::csp_sort_config(config, 16u, 16u, sort_config), spla::Status::Ok);
+    EXPECT_EQ(sort_config.elements_per_thread, 3u);
+    EXPECT_EQ(spla::cl_mxm::sac_tile_slots(sort_config), 384u);
+    EXPECT_EQ(spla::cl_mxm::sac_exchange_slots(sort_config, 32u), spla::cl_mxm::sac_tile_slots(sort_config));
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE
