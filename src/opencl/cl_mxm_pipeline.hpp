@@ -269,6 +269,76 @@ namespace spla {
             return parent.createSubBuffer(CL_MEM_READ_WRITE, CL_BUFFER_CREATE_TYPE_REGION, &region);
         }
 
+        struct ClMxmStatus {
+            uint       block_count = 0u;
+            cl::Buffer storage;
+            cl::Buffer flags;
+            cl::Buffer chunk_alloc;
+            cl::Buffer chunk_worst_case;
+            cl::Buffer pointer_alloc;
+            cl::Buffer pointer_position;
+            cl::Buffer shared_rows_alloc;
+            cl::Buffer output_count;
+
+            std::size_t total_slots() const {
+                return static_cast<std::size_t>(block_count) + 6u;
+            }
+
+            std::size_t chunk_alloc_slot() const {
+                return static_cast<std::size_t>(block_count);
+            }
+
+            std::size_t chunk_worst_case_slot() const {
+                return chunk_alloc_slot() + 1u;
+            }
+
+            std::size_t pointer_alloc_slot() const {
+                return chunk_worst_case_slot() + 1u;
+            }
+
+            std::size_t pointer_position_slot() const {
+                return pointer_alloc_slot() + 1u;
+            }
+
+            std::size_t shared_rows_alloc_slot() const {
+                return pointer_position_slot() + 1u;
+            }
+
+            std::size_t output_count_slot() const {
+                return shared_rows_alloc_slot() + 1u;
+            }
+
+            std::vector<uint> snapshot(cl::CommandQueue& queue, ClMxmStaging& staging) const {
+                return staging.read<uint>(queue, storage, total_slots());
+            }
+
+            void reset_flags(cl::CommandQueue& queue) const {
+                const uint pattern = 0u;
+                queue.enqueueFillBuffer(flags, pattern, 0u, static_cast<std::size_t>(block_count) * sizeof(uint));
+            }
+        };
+
+        static inline ClMxmStatus cl_mxm_alloc_status(CLAlloc&          allocator,
+                                                      cl::CommandQueue& queue,
+                                                      uint              block_count) {
+            ClMxmStatus status_layout;
+            status_layout.block_count = block_count;
+            status_layout.storage     = cl_mxm_buffer<uint>(allocator, queue, status_layout.total_slots(), 0u);
+            status_layout.flags       = cl_mxm_sub_buffer(status_layout.storage, 0u, static_cast<std::size_t>(block_count) * sizeof(uint));
+            status_layout.chunk_alloc = cl_mxm_sub_buffer(status_layout.storage, status_layout.chunk_alloc_slot() * sizeof(uint), sizeof(uint));
+            status_layout.chunk_worst_case =
+                    cl_mxm_sub_buffer(status_layout.storage, status_layout.chunk_worst_case_slot() * sizeof(uint), sizeof(uint));
+            status_layout.pointer_alloc =
+                    cl_mxm_sub_buffer(status_layout.storage, status_layout.pointer_alloc_slot() * sizeof(uint), sizeof(uint));
+            status_layout.pointer_position =
+                    cl_mxm_sub_buffer(status_layout.storage, status_layout.pointer_position_slot() * sizeof(uint), sizeof(uint));
+            status_layout.shared_rows_alloc =
+                    cl_mxm_sub_buffer(status_layout.storage, status_layout.shared_rows_alloc_slot() * sizeof(uint), sizeof(uint));
+            status_layout.output_count =
+                    cl_mxm_sub_buffer(status_layout.storage, status_layout.output_count_slot() * sizeof(uint), sizeof(uint));
+            return status_layout;
+        }
+
         static inline cl::Buffer cl_mxm_grow(cl::CommandQueue& queue,
                                              CLAlloc&          allocator,
                                              const cl::Buffer& old,
@@ -297,16 +367,14 @@ namespace spla {
         };
 
         static inline Status cl_mxm_handle_restart(cl::CommandQueue&        queue,
-                                                   ClMxmStaging&            staging,
                                                    CLAlloc&                 allocator,
                                                    const ChunkPoolEstimate& estimate,
                                                    uint                     flags,
+                                                   const std::vector<uint>& status_snapshot,
+                                                   const ClMxmStatus&       status_layout,
                                                    ClMxmRestartState&       restart,
                                                    cl::Buffer&              chunks,
-                                                   cl::Buffer&              chunk_alloc,
-                                                   cl::Buffer&              pointers,
-                                                   cl::Buffer&              pointer_alloc,
-                                                   cl::Buffer&              pointer_position) {
+                                                   cl::Buffer&              pointers) {
             if ((flags & CL_MXM_POOL_FAIL) != 0u) {
                 if (++restart.pool == CL_MXM_RESTART_LIMIT) {
                     return Status::Error;
@@ -317,37 +385,38 @@ namespace spla {
                 if (new_bytes > static_cast<std::size_t>(std::numeric_limits<uint>::max())) {
                     return Status::Error;
                 }
-                chunks              = cl_mxm_grow(queue, allocator, chunks, old_bytes, new_bytes);
-                restart.chunk_bytes = static_cast<uint>(new_bytes);
-                cl_mxm_write_scalar<uint>(queue, staging, chunk_alloc, static_cast<uint>(old_bytes));
+                chunks                   = cl_mxm_grow(queue, allocator, chunks, old_bytes, new_bytes);
+                restart.chunk_bytes      = static_cast<uint>(new_bytes);
+                const uint chunk_pattern = static_cast<uint>(old_bytes);
+                queue.enqueueFillBuffer(status_layout.chunk_alloc, chunk_pattern, 0u, sizeof(uint));
             }
             if ((flags & CL_MXM_POINTER_FAIL) != 0u) {
                 if (++restart.pointers == CL_MXM_RESTART_LIMIT) {
                     return Status::Error;
                 }
-                uint position      = cl_mxm_read_scalar<uint>(queue, staging, pointer_position);
+                uint position      = status_snapshot[status_layout.pointer_position_slot()];
                 position           = std::min(position, restart.pointer_cap);
                 const auto old_cap = static_cast<std::size_t>(restart.pointer_cap);
                 const auto new_cap = old_cap + static_cast<std::size_t>(restart.pointer_step);
                 if (new_cap > static_cast<std::size_t>(std::numeric_limits<uint>::max())) {
                     return Status::Error;
                 }
-                pointers             = cl_mxm_grow(queue,
-                                                   allocator,
-                                                   pointers,
-                                                   old_cap * sizeof(std::uint64_t),
-                                                   new_cap * sizeof(std::uint64_t));
-                restart.pointer_cap  = static_cast<uint>(new_cap);
-                restart.pointer_step = std::min(restart.pointer_step * 2u,
-                                                static_cast<uint>(std::numeric_limits<uint>::max()));
-                cl_mxm_write_scalar<uint>(queue, staging, pointer_alloc, position);
+                pointers                   = cl_mxm_grow(queue,
+                                                         allocator,
+                                                         pointers,
+                                                         old_cap * sizeof(std::uint64_t),
+                                                         new_cap * sizeof(std::uint64_t));
+                restart.pointer_cap        = static_cast<uint>(new_cap);
+                restart.pointer_step       = std::min(restart.pointer_step * 2u,
+                                                      static_cast<uint>(std::numeric_limits<uint>::max()));
+                const uint pointer_pattern = position;
+                queue.enqueueFillBuffer(status_layout.pointer_alloc, pointer_pattern, 0u, sizeof(uint));
             }
             return Status::Ok;
         }
 
         template<typename T>
         static inline Status cl_mxm_copy_row_counts(cl::CommandQueue& queue,
-                                                    ClMxmStaging&     staging,
                                                     const cl::Buffer& source,
                                                     cl::Buffer&       target,
                                                     uint              rows) {
@@ -355,8 +424,9 @@ namespace spla {
                 return Status::Ok;
             }
             queue.enqueueCopyBuffer(source, target, 0u, 0u, static_cast<std::size_t>(rows) * sizeof(uint));
-            auto tail = cl_mxm_sub_buffer(target, static_cast<std::size_t>(rows) * sizeof(uint), sizeof(uint));
-            cl_mxm_write_scalar<uint>(queue, staging, tail, 0u);
+            auto       tail    = cl_mxm_sub_buffer(target, static_cast<std::size_t>(rows) * sizeof(uint), sizeof(uint));
+            const uint pattern = 0u;
+            queue.enqueueFillBuffer(tail, pattern, 0u, sizeof(uint));
             return Status::Ok;
         }
 
@@ -519,12 +589,7 @@ namespace spla {
                 return status;
             }
 
-            auto flags               = cl_mxm_buffer<uint>(allocator, queue, block_count, 0u);
-            auto chunk_alloc         = cl_mxm_buffer<uint>(allocator, queue, 1u, 0u);
-            auto chunk_worst_case    = cl_mxm_buffer<uint>(allocator, queue, 1u, 0u);
-            auto pointer_alloc       = cl_mxm_buffer<uint>(allocator, queue, 1u, 0u);
-            auto pointer_position    = cl_mxm_buffer<uint>(allocator, queue, 1u, 0u);
-            auto shared_rows_alloc   = cl_mxm_buffer<uint>(allocator, queue, 1u, 0u);
+            auto status_layout       = cl_mxm_alloc_status(allocator, queue, block_count);
             auto output_row_count    = cl_mxm_buffer<uint>(allocator, queue, a_rows, 0u);
             auto shared_rows_tracker = cl_mxm_buffer<uint>(allocator, queue, a_rows, 0u);
 
@@ -550,21 +615,21 @@ namespace spla {
             compute_buffers.starting_ids             = split.block_starts;
             compute_buffers.nnz                      = nnz_buffer;
             compute_buffers.chunks                   = pool.chunk_storage;
-            compute_buffers.chunk_alloc              = chunk_alloc;
-            compute_buffers.chunk_worst_case         = chunk_worst_case;
+            compute_buffers.chunk_alloc              = status_layout.chunk_alloc;
+            compute_buffers.chunk_worst_case         = status_layout.chunk_worst_case;
             compute_buffers.chunks_pointers          = pool.chunk_pointers;
-            compute_buffers.chunk_pointer_alloc      = pointer_alloc;
+            compute_buffers.chunk_pointer_alloc      = status_layout.pointer_alloc;
             compute_buffers.output_row_count         = output_row_count;
             compute_buffers.output_row_list_heads    = split.output_row_list_head;
             compute_buffers.output_row_chunk_count   = split.output_row_chunk_count;
             compute_buffers.shared_rows_tracker      = shared_rows_tracker;
-            compute_buffers.shared_rows_alloc        = shared_rows_alloc;
+            compute_buffers.shared_rows_alloc        = status_layout.shared_rows_alloc;
             compute_buffers.expected_row_overlap     = expected_overlap;
             compute_buffers.expected_row_overlap_inv = expected_overlap_inv;
-            compute_buffers.run_flags                = flags;
+            compute_buffers.run_flags                = status_layout.flags;
             compute_buffers.completion_status        = split.completion_status;
             compute_buffers.chunk_counter            = split.chunk_counter;
-            compute_buffers.chunk_pointer_position   = pointer_position;
+            compute_buffers.chunk_pointer_position   = status_layout.pointer_position;
             compute_buffers.direct_indices_base      = B.Aj;
             compute_buffers.direct_values_base       = B.Ax;
             compute_buffers.nnz_count                = nnz_a;
@@ -594,48 +659,47 @@ namespace spla {
                 compute_buffers.chunk_pointer_capacity = restart.pointer_cap;
             };
 
-            std::vector<uint> zero_flags(block_count, 0u);
+            std::vector<uint> compute_snapshot;
             for (;;) {
                 status = compute_spgemm_part(queue, configs.compute, compute_buffers);
                 if (status != Status::Ok) {
                     return status;
                 }
-                const auto read_flags = cl_mxm_read<uint>(queue, staging, flags, block_count);
-                uint       combined   = 0u;
-                for (uint flag : read_flags) {
-                    combined |= flag;
+                compute_snapshot = status_layout.snapshot(queue, staging);
+                uint combined    = 0u;
+                for (std::size_t i = 0u; i < static_cast<std::size_t>(block_count); ++i) {
+                    combined |= compute_snapshot[i];
                 }
                 if (combined == 0u) {
                     break;
                 }
                 status = cl_mxm_handle_restart(queue,
-                                               staging,
                                                allocator,
                                                estimate,
                                                combined,
+                                               compute_snapshot,
+                                               status_layout,
                                                restart,
                                                compute_buffers.chunks,
-                                               compute_buffers.chunk_alloc,
-                                               compute_buffers.chunks_pointers,
-                                               compute_buffers.chunk_pointer_alloc,
-                                               compute_buffers.chunk_pointer_position);
+                                               compute_buffers.chunks_pointers);
                 if (status != Status::Ok) {
                     return status;
                 }
                 sync_restart_sizes();
-                cl_mxm_write<uint>(queue, staging, flags, zero_flags);
+                status_layout.reset_flags(queue);
             }
 
-            status = cl_mxm_copy_row_counts<T>(queue, staging, output_row_count, split.output_row_offsets, a_rows);
+            status = cl_mxm_copy_row_counts<T>(queue, output_row_count, split.output_row_offsets, a_rows);
             if (status != Status::Ok) {
                 return status;
             }
 
-            const uint num_shared_rows   = cl_mxm_read_scalar<uint>(queue, staging, shared_rows_alloc);
+            const uint num_shared_rows   = compute_snapshot[status_layout.shared_rows_alloc_slot()];
             auto       range_out         = cl_mxm_buffer<uint>(allocator, queue, static_cast<std::size_t>(num_shared_rows) * 2u, 0u);
             auto       per_block_offsets = cl_mxm_buffer<uint>(allocator, queue, static_cast<std::size_t>(num_shared_rows) * 4u + 2u, 0u);
             auto       num_merge_blocks  = cl::Buffer(accelerator->get_context(), CL_MEM_READ_WRITE, 4u * sizeof(uint));
-            cl_mxm_write<uint>(queue, staging, num_merge_blocks, std::vector<uint>(4u, 0u));
+            const uint zero_pattern      = 0u;
+            queue.enqueueFillBuffer(num_merge_blocks, zero_pattern, 0u, 4u * sizeof(uint));
 
             MergeCaseOffsets merge_offsets;
             status = assign_combine_blocks(queue,
@@ -692,9 +756,8 @@ namespace spla {
                                                              static_cast<std::size_t>(num_shared_rows) * 2u * sizeof(uint),
                                                              static_cast<std::size_t>(merge_offsets.shared_rows_generalized) * sizeof(uint));
 
-            if (restart_rows != 0u) {
-                cl_mxm_write<uint>(queue, staging, flags, std::vector<uint>(block_count, 0u));
-            }
+            status_layout.reset_flags(queue);
+            uint output_count = 0u;
 
             for (;;) {
                 if (merge_offsets.shared_rows_simple != 0u) {
@@ -707,7 +770,7 @@ namespace spla {
                     buffers.chunk_alloc            = compute_buffers.chunk_alloc;
                     buffers.chunks_pointers        = compute_buffers.chunks_pointers;
                     buffers.chunk_pointer_alloc    = compute_buffers.chunk_pointer_alloc;
-                    buffers.run_flag               = flags;
+                    buffers.run_flag               = status_layout.flags;
                     buffers.shared_rows_handled    = handled;
                     buffers.chunk_pointer_pos      = compute_buffers.chunk_pointer_position;
                     buffers.block_count            = merge_offsets.shared_rows_simple;
@@ -731,7 +794,7 @@ namespace spla {
                     buffers.chunk_alloc                 = compute_buffers.chunk_alloc;
                     buffers.chunks_pointers             = compute_buffers.chunks_pointers;
                     buffers.chunk_pointer_alloc         = compute_buffers.chunk_pointer_alloc;
-                    buffers.run_flag                    = flags;
+                    buffers.run_flag                    = status_layout.flags;
                     buffers.restart_completion          = restart_state;
                     buffers.shared_rows_handled         = handled;
                     buffers.direct_indices_base         = B.Aj;
@@ -769,7 +832,7 @@ namespace spla {
                     buffers.direct_values_base                       = B.Ax;
                     buffers.chunks_pointers                          = compute_buffers.chunks_pointers;
                     buffers.chunk_pointer_alloc                      = compute_buffers.chunk_pointer_alloc;
-                    buffers.run_flag                                 = flags;
+                    buffers.run_flag                                 = status_layout.flags;
                     buffers.restart_completion                       = restart_state;
                     buffers.shared_rows_handled                      = handled;
                     buffers.restart_sample_offsets                   = restart_samples;
@@ -791,45 +854,40 @@ namespace spla {
                     }
                 }
 
-                if (restart_rows == 0u) {
-                    break;
+                status = cl_mxm_copy_row_counts<T>(queue, output_row_count, split.output_row_offsets, a_rows);
+                if (status != Status::Ok) {
+                    return status;
                 }
-                const uint flag = cl_mxm_read_scalar<uint>(queue, staging, flags);
-                if (flag == 0u) {
+                status = compute_row_offsets(queue, split.output_row_offsets, a_rows, tmp_alloc);
+                if (status != Status::Ok) {
+                    return status;
+                }
+                queue.enqueueCopyBuffer(split.output_row_offsets,
+                                        status_layout.output_count,
+                                        static_cast<std::size_t>(a_rows) * sizeof(uint),
+                                        0u,
+                                        sizeof(uint));
+                const auto merge_snapshot = status_layout.snapshot(queue, staging);
+                if (restart_rows == 0u || merge_snapshot[0u] == 0u) {
+                    output_count = merge_snapshot[status_layout.output_count_slot()];
                     break;
                 }
                 status = cl_mxm_handle_restart(queue,
-                                               staging,
                                                allocator,
                                                estimate,
-                                               flag,
+                                               merge_snapshot[0u],
+                                               merge_snapshot,
+                                               status_layout,
                                                restart,
                                                compute_buffers.chunks,
-                                               compute_buffers.chunk_alloc,
-                                               compute_buffers.chunks_pointers,
-                                               compute_buffers.chunk_pointer_alloc,
-                                               compute_buffers.chunk_pointer_position);
+                                               compute_buffers.chunks_pointers);
                 if (status != Status::Ok) {
                     return status;
                 }
                 sync_restart_sizes();
-                cl_mxm_write<uint>(queue, staging, flags, std::vector<uint>(block_count, 0u));
+                status_layout.reset_flags(queue);
             }
 
-            status = cl_mxm_copy_row_counts<T>(queue, staging, output_row_count, split.output_row_offsets, a_rows);
-            if (status != Status::Ok) {
-                return status;
-            }
-            status = compute_row_offsets(queue, split.output_row_offsets, a_rows, tmp_alloc);
-            if (status != Status::Ok) {
-                return status;
-            }
-
-            const uint output_count = cl_mxm_read_scalar<uint>(queue,
-                                                               staging,
-                                                               cl_mxm_sub_buffer(split.output_row_offsets,
-                                                                                 static_cast<std::size_t>(a_rows) * sizeof(uint),
-                                                                                 sizeof(uint)));
             cl_mxm_resize_csr<T>(a_rows, output_count, R);
             if (a_rows != 0u) {
                 queue.enqueueCopyBuffer(split.output_row_offsets,

@@ -1,85 +1,69 @@
-# Detailed plan: port Multiply.cuh to spla (task #290)
+# Detailed plan: fix OpenCL mxm sort-mode fallback, pinned staging and batched status readback (task #291)
 
-Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/290-multiply-cuh`, created from `mxm-opencl`.
+Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/291-opencl-mxm-status-readback`, created from `mxm-opencl`.
 
-Task #290 wires the already ported private OpenCL mxm modules into an end-to-end generic sparse matrix product and registers it for public `mxm`. The GALATIC orchestrator is `GALATIC/source/device/Multiply.cuh`; the current whitelisted template tuple is `THREADS=128`, `BLOCKS_PER_MP=1`, `NNZ_PER_THREAD=2`, `INPUT_ELEMENTS_PER_THREAD=2`, `RETAIN_ELEMENTS_PER_THREAD=1`, `MAX_CHUNKS_TO_MERGE=16`, `MAX_CHUNKS_GENERALIZED_MERGE=256`, `MERGE_PATH_OPTIONS=8`. User guidance is to preserve GALATIC's two independent restart caps of 128; Algorithm Semantics' "3 times" note does not replace that explicit decision.
+Task #291 fixes three defects in the ported OpenCL multiply pipeline without changing the GALATIC algorithm structure: (1) 32-bit sort mode must be rejected when the packed row+column key does not fit; (2) the host-side staging allocation must be persistent and reused; (3) device status fields must live in one buffer and be read with a single pinned map per stage, matching GALATIC's one `cudaMemcpy` for flags+counters (`GALATIC/source/device/Multiply.cuh:569-571`).
 
-### S1: Add private multiply configuration and buffer-state helpers [done f5378b3c]
+### S1: Gate 32-bit sort modes on the actual key width [done a993dee9]
 
-**Code:** add `src/opencl/cl_mxm_pipeline.hpp` in namespace `spla::cl_mxm` with the fixed GALATIC constants, typed semiring configuration builders for `ComputeSpgemmPartConfig`, merge configs, `ChunksToCsrConfig`, an owned typed buffer bundle for all intermediate CSR/chunk/merge/restart arrays, and small host helpers to allocate zeroed buffers, read scalar flags/counters, write/compute `starting_ids` and per-block `nnz`, and grow pool/pointer storage without losing published chunks. Reuse the existing fixed 32-bit chunk index layout, `WorkSplitConfig::nnz_per_block()`, `csp_cut_off()`, `compute_spgemm_part_sort_type_mode()`, `assign_combine_blocks()` case thresholds, and `cl_csr_resize()`; do not introduce a parallel copy of any sizing or status rule. Add the new header to `CMakeLists.txt` as a source entry only if the project lists private headers there.
+**Code:** modify `src/opencl/cl_mxm_compute_spgemm_part.hpp`: `compute_spgemm_part_sort_type_mode()` computes the row and column bit widths of each candidate 32-bit mode and selects mode 0 or 1 only when `row_bits + col_bits <= 32`; otherwise it selects mode 2. Preserve the explicit `config.sort_type_mode >= 0` override and the existing `csp_row_bits()` / `csp_col_bits()` helpers as the single source of truth for downstream key packing. No new sizing rule is introduced: mode 0 uses `csp_bit_width(rows)`, mode 1 uses `max(16, csp_bit_width(csp_nnz_per_block(config)))`, and both use `csp_col_bits(cols)`.
 
-**Tests:** add host-only validation tests in a new `tests/test_opencl_mxm_pipeline.cpp` with `target_include_directories(... PRIVATE src svector robin_hood)` for config derivation: GALATIC constants, restart caps, cut-off derivation, case offsets, and zeroed buffer sizes. Mark new gtest cases with the accelerator-independent main pattern used by other private module tests where possible.
+**Tests:** extend `tests/test_opencl_compute_spgemm_part.cpp` `WrapperConfigAndValidation` with mode assertions for `cols = 227320` (18 column bits), for large row counts, and for the unchanged small/mode-1 cases; add a `csp_sort_config()` assertion that the large-column case yields 64-bit `key_bits` and `Status::Ok` instead of `InvalidArgument`.
 
-**Docs:** record in the Code section that the helper layer reuses all existing private wrapper configs and only adds ownership/layout glue, so no public Doxygen or pdoc change is required. Mirror the detailed plan to issue #290.
-
-**Spec:**
-- No new kernel source is added; the retained-row copies in the existing T16 compute kernel and its generated source are corrected because `staged_row_ids` are absolute row ids and must be copied unchanged into `current_row_ids`, while only the restart flag carries `spla_arow_restart_row_encode(row, first_row)`.
-- Chunk index bits stay 32; compute `sort_type_mode` remains `-1` so the existing wrapper derives GALATIC modes 0/1/2.
-- Flags are read as whole `uint` values; pool bit is `0x1`, pointer bit is `0x2`.
-- Restart counters are independent and each fails after 128 restarts, matching GALATIC.
-- Focused config tests must pass with zero failures.
-
-**Finding:** the private wrappers expose all primitives needed, but no shared owner exists for their transient buffers. The orchestrator therefore needs a typed host-side bundle; duplicating kernel logic is not required.
-
-### S2: Implement the full private orchestration loop [done 22ac495b]
-
-**Code:** in `src/opencl/cl_mxm_pipeline.hpp`, add `cl_mxm::multiply(queue, R, A, B, op_multiply, op_add, init)`. Execute the GALATIC sequence: estimate chunk pool; allocate pool and pointer table; run `determine_block_starts`; build compute `starting_ids`/`nnz`; reset run/state arrays; loop compute until flags are zero, growing chunk storage on bit `0x1` and pointer storage on bit `0x2` while rewinding `chunk_pointer_alloc` from `chunk_pointer_position`; when compute completes, call `assign_combine_blocks` once; grow and reset merge restart arrays on shared-row high-water growth; dispatch SIMPLE/MAX_CHUNKS/GENERALIZED with GALATIC `restart_offset` values; loop merges with the same flag handling and preserve already-published rows; compute final row offsets, determine output nnz, resize `CLCsr<T>` output, and run `chunks_to_csr`. Handle `a_rows==0` or `nnz_a==0` as a valid empty result. Return the first non-`Ok` status from any private wrapper without publishing a partial public result.
-
-**Tests:** extend `tests/test_opencl_mxm_pipeline.cpp` with end-to-end private tests for a small dense-ish product, cancellation to additive identity, a long row that reaches the direct-chunk path, and an empty input. Compare against a CPU reference built from the public semiring functions. Use the existing OpenCL test main/finalize pattern and accelerator limit helpers.
-
-**Docs:** record in the Code section that GALATIC's `Either` tags are represented by the existing SPLA restart-kind buffers, CUB `BlockScan`/`BlockRadixSort` map to the existing portable SPLA device modules, and no naive scan or sort is introduced. No public API change, so no Doxygen/pdoc update.
+**Docs:** record the mode-selection rule and the large-column regression in this plan (a private host wrapper change; no public C/C++ or Python API change, so no Doxygen/pdoc update).
 
 **Spec:**
-- Completion rule: a stage attempt is complete only when its run flag is zero.
-- On pointer restart, only `chunk_pointer_alloc` is rewound; chunk pool cursor, row heads, row counts, completion status and handled flags are preserved.
-- On pool restart, published chunks and pointer state are preserved; a new same-sized pool is allocated.
-- Merge restart arrays are indexed by `block + restart_offset`.
-- Final `result_offsets` is the exclusive prefix sum of `output_row_count`; the last entry is the output nnz.
-- OpenCL tests must pass with zero failures and zero skipped tests on an available device.
+- `rows = 16, cols = 16, block_size = 256` -> mode 0.
+- `rows = 0x10000, cols = 8, block_size = 256` -> mode 1 (16 row bits + 4 col bits).
+- `cols = 227320` -> mode 2 regardless of whether the row fits 16 bits, because `col_bits = 18` and mode 1 requires at least 16 row bits (34 > 32).
+- Explicit `sort_type_mode = 2` still overrides derivation.
+- All existing compute-wrapper validation tests keep passing.
 
-**Finding:** GALATIC uses three streams for the three merge cases; SPLA's private wrappers take one command queue, so all stages are enqueued in order on the selected default queue. This preserves correctness and all restart semantics while using the existing single-queue accelerator API.
+### S2: Persistent pinned staging for every pipeline transfer [done 53895f18]
 
-### S3: Register the algorithm and add public end-to-end coverage [done]
+**Code:** add a small `ClMxmStaging` owner in `src/opencl/cl_mxm_pipeline.hpp` holding one `cl::Buffer` created with `CL_MEM_READ_WRITE | CL_MEM_ALLOC_HOST_PTR`; it grows only when a request exceeds its capacity and exposes blocking map-based `read()` / `write()` using `memcpy` on the mapped pointer. Generalize `cl_mxm_read()`, `cl_mxm_write()` and their scalar variants to take that owner instead of constructing a fresh staging buffer; thread the owner through `cl_mxm_handle_restart()`, `cl_mxm_copy_row_counts()`, `cl_mxm_drop_identity()` and `multiply_unfiltered()`, creating exactly one owner in `multiply()` so input filtering and the whole compute/merge/gather loop reuse it. Reuse `CLAllocGeneral` for device buffers and keep `cl::CommandQueue` as the only execution handle.
 
-**Code:** add `src/opencl/cl_mxm.hpp` defining `Algo_mxm_cl<T>` following `Algo_mxmT_masked_cl<T>`: validate `R` writable and `A`/`B` readable in `FormatMatrix::AccCsr`, obtain `CLCsr<T>` storage, build private configs using `get_ttype<T>()`, `op_multiply`, `op_add`, and the additive-identity literal from `init`, then call `cl_mxm::multiply()`. Include the header in `src/opencl/cl_algo_registry.cpp` and register `make_key_cl_0("mxm", INT/UINT/FLOAT)`. Leave the CPU registration and public API unchanged.
+**Tests:** extend `tests/test_opencl_mxm_pipeline.cpp` with a focused test that performs two reads/writes of different sizes through one staging owner and verifies the underlying `cl_mem` and buffer size are reused; keep the existing identity-filtering and end-to-end product cases as regression coverage for transferred data.
 
-**Tests:** extend `tests/test_mxm.cpp` with an OpenCL-backed `exec_mxm` case that verifies matrix dimensions, sparse output entries, and absence of additive-identity entries. Keep the existing CPU tests unchanged and add an accelerator-gated expectation only where the runtime reports a usable GPU.
-
-**Docs:** Doxygen for `exec_mxm` and the Python `Matrix.mxm` docstring state that `init` is caller-provided, trusted as the additive identity of `op_add`, and not semantically validated; a non-identity value silently produces incorrect results. Record in this plan that the public API is unchanged and the new algorithm is selected by the existing registry suffix. Mark T21 done in `tasks/global_plan.md`. Mirror the final plan state to issue #290.
+**Docs:** record in this plan that the staging owner replaces per-call allocations while preserving the existing read/write semantics; no public API change, so no Doxygen/pdoc update.
 
 **Spec:**
-- `R = A * B` must match the CPU semiring result for supported scalar types.
-- No additive-identity values are stored in the result.
-- Registry must prefer the OpenCL `mxm` algorithm whenever acceleration is available and not force-disabled.
-- Final subtask commit message includes standalone `Closes #290` and `Closes #251` lines.
+- One pinned buffer per `multiply()` invocation, created lazily on the first host transfer and reused for all later transfers; it is recreated only when a larger transfer is required.
+- Every host read uses `enqueueCopyBuffer()` into the pinned buffer, one blocking `enqueueMapBuffer(..., CL_MAP_READ)`, `memcpy` and `enqueueUnmapMemObject()`; every host write uses one blocking map for write, `memcpy`, unmap and `enqueueCopyBuffer()` into the destination.
+- No `CL_TRUE` blocking `enqueueReadBuffer`/`enqueueWriteBuffer` remains in the pipeline path.
+- Existing restart, identity-dropping and empty-result behavior is unchanged.
 
-**Finding:** public `exec_mxm` already creates `ScheduleTask_mxm` and dispatches by registry key; only the missing OpenCL algorithm registration prevents the private pipeline from being selected.
+### S3: Single status buffer and one read/map per stage [done]
+
+**Code:** in `src/opencl/cl_mxm_pipeline.hpp`, add a `ClMxmStatus` layout that owns one device buffer containing, in order: `block_count` flag slots, `chunk_alloc`, `chunk_worst_case` (reserved dead slot retained per user decision), `pointer_alloc`, `pointer_position`, `shared_rows_alloc`, and one `output_count` slot. Expose non-overlapping `cl_mxm_sub_buffer()` views for every kernel argument currently supplied by those separate buffers, and bind only those views into `ComputeSpgemmPartBuffers` and merge buffers. After compute, copy the whole status buffer into pinned staging once, derive combined flags and `num_shared_rows` from that snapshot, and use the snapshot's `pointer_position` on restart. In each merge attempt, copy row counts into `output_row_offsets`, compute row offsets, copy `output_row_offsets[a_rows]` into the status `output_count` slot with `enqueueCopyBuffer`, then take one status snapshot for flags and output count. Reset flags with `enqueueFillBuffer()` instead of a host write. Keep `output_row_offsets`, `shared_rows_tracker` and all merge scratch buffers as their existing device buffers.
+
+**Tests:** extend `tests/test_opencl_mxm_pipeline.cpp` with a status-layout test (non-overlapping views, exact slot indices, one snapshot read) and keep the end-to-end product, cancellation, direct-chunk and empty cases as correctness coverage; add a restart-triggering case if an existing fixture can force a small chunk pool without changing library-wide configuration.
+
+**Docs:** record the status layout and the one-snapshot-per-stage/attempt contract in this plan, including the user decision to keep the dead `chunk_worst_case` slot; no public API change, so no Doxygen/pdoc update.
+
+**Spec:**
+- Kernels read and write the status views directly; no additional per-scalar copies are enqueued.
+- Compute stage: exactly one status snapshot after `compute_spgemm_part()` completes (or after each restart attempt).
+- Merge stage: exactly one status snapshot after each merge attempt's kernels and row-offset calculation, and it also carries `output_count`.
+- `cl_mxm_handle_restart()` receives scalar values from the snapshot rather than issuing its own blocking read.
+- Flags are reset on the device with `enqueueFillBuffer()`, so no host-to-device staging drain is introduced.
+- Final CSR dimensions and values are unchanged from the pre-fix pipeline.
 
 ## Design notes
 
-### Additive identity contract
+### User decisions (verbatim)
 
-"In spla, init is caller-provided and trusted to be the additive identity, with only mechanical checks (type/nullness/identity literal) and no validation of add(init, x) == x, so an invalid value silently produces wrong results."
+- "I choose 1. but i also think that chunk_worst_case is dead"
+- "Keep reserved slot (Recommended)"
+- "I didn't say that [done; no commit (user choice)]. Finish your work how in workflow skills"
 
-- `Algo_mxm_cl` performs only mechanical validation: typed casts, non-null task/operator/scalar/matrix references, a non-empty generated identity literal, and matrix dimensions. It does not evaluate `op_add(init, x)`.
-- The public `exec_mxm` Doxygen comment and Python `Matrix.mxm` docstring state the caller contract. An invalid `init` is not rejected; results are silently incorrect, matching the rest of spla.
+`chunk_worst_case` is cast to `void` in `src/opencl/kernels/mxm_compute_spgemm_part.cl:491` and only validated/passed by the private wrapper. It is kept as a reserved status slot to avoid an unrelated private API change.
 
-### Retained-row row ids
+### Reuse
 
-- In the T16 compute kernel, `staged_row_ids` are absolute row ids (`min_row + local_row`) and are copied directly into `current_row_ids` for the next combine iteration. Encoding them with `spla_arow_restart_row_encode()` there double-encoded rows for non-first blocks; only the restart descriptor carries an encoded row. The two retained-row copies and the generated source were corrected in S1.
-
-### Generated merge helpers
-
-- The SIMPLE, MAX_CHUNKS and GENERALIZED generated headers embed `sort_and_combine_device.cl`; T18 changed that source without refreshing them. Final review regenerated the three merge headers with `python generate.py` so their `col_bits`/`dynamic_col_bits` helpers match the source compiled by the pipeline.
-
-### Pipeline scope and limits
-
-- Explicit additive-identity values in stored inputs are removed before the GALATIC pipeline. Public matrices can contain structural zeros as entries; forwarding them creates identity-valued chunks, overflows the generalized-merge chunk capacity on dense patterns, and emits identity entries into the result. `cl_mxm_drop_identity<T>()` compacts A and B using the typed scalar from `init`, while keeping GALATIC's cut-off and restart configuration unchanged.
-- User guidance recorded verbatim: "Module + wiring (Recommended)", "Yes, full workflow", and "Preserve GALATIC 128".
-- GALATIC source: `/home/dmitry-sergeev/SPLA/GALATIC/source/device/Multiply.cuh` and `GALATIC/include/device/MultiplyKernels.h`.
-- CUB primitives observed in the GALATIC call graph: `BlockScan`, `BlockRadixSort`, `DeviceScan`, warp reductions/ballot. SPLA already has portable analogs in `block_scan.cl`, `block_radix_sort.cl`, `cl_prefix_sum.hpp`, and the private mxm wrappers; no naive replacement is introduced.
-- Restart semantics preserve the existing direct OOM behavior from task #289: direct pool/pointer failures set only run-flag bits.
+- Reuse `csp_bit_width()`, `csp_col_bits()`, `cl_mxm_sub_buffer()`, `cl_mxm_buffer()`, `CLAllocGeneral`, `CLProgramBuilder`, `cl_csr_resize()`, `compute_row_offsets()`, `assign_combine_blocks()` and the existing pipeline test harness. No CUB primitive is reimplemented; GALATIC's combined flags+counters transfer is mapped onto the existing pinned-buffer and sub-buffer facilities.
+- Earlier task plans are mirrored on their own issues; `#290` (`Port Multiply.cuh to spla`) is the immediate predecessor and supplies the current pipeline structure.
 
 ## Verification
 
-Run focused build and focused tests after S1, S2 and S3; format all touched C/C++ files with clang-format v21 after each subtask. Final Release quality gate from `DEVELOPMENT.md`: build, `python ./run_tests.py --build-dir=build`, `find include src tests examples \( -name '*.h' -o -name '*.hpp' -o -name '*.cpp' \) -print0 | xargs -0 clang-format --dry-run -Werror`, `doxygen Doxyfile`, and `SPLA_DOCS=true pdoc -o pydocs python/pyspla`.
+Focused build and focused tests after each subtask. One commit per subtask, with the `(291-S<n>)` subject format; the last subtask commit carries standalone `Closes #291`. Final gate from `DEVELOPMENT.md`: Release build, `python ./run_tests.py --build-dir=build`, clang-format v21 dry-run over `include/ src/ tests/ examples/`, `doxygen Doxyfile`, and `SPLA_DOCS=true pdoc -o pydocs python/pyspla`. After the gate, fast-forward the task into `mxm-opencl` and mark T22 `[done #291]` in `tasks/global_plan.md`.

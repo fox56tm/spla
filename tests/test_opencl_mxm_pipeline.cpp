@@ -217,6 +217,47 @@ TEST(mxm_pipeline, reuses_pinned_staging) {
     EXPECT_EQ(staging.capacity(), large.size() * sizeof(uint));
 }
 
+TEST(mxm_pipeline, packs_status_slots) {
+    ASSERT_TRUE(ensure_opencl());
+    auto& queue     = spla::get_acc_cl()->get_queue_default();
+    auto  staging   = spla::cl_mxm::ClMxmStaging(spla::get_acc_cl()->get_context());
+    auto  allocator = spla::CLAllocGeneral();
+    auto  status    = spla::cl_mxm::cl_mxm_alloc_status(allocator, queue, 3u);
+
+    EXPECT_EQ(status.total_slots(), 9u);
+    EXPECT_EQ(status.chunk_alloc_slot(), 3u);
+    EXPECT_EQ(status.chunk_worst_case_slot(), 4u);
+    EXPECT_EQ(status.pointer_alloc_slot(), 5u);
+    EXPECT_EQ(status.pointer_position_slot(), 6u);
+    EXPECT_EQ(status.shared_rows_alloc_slot(), 7u);
+    EXPECT_EQ(status.output_count_slot(), 8u);
+
+    const auto fill_view = [&](const cl::Buffer& view, uint value, std::size_t slots) {
+        queue.enqueueFillBuffer(view, value, 0u, slots * sizeof(uint));
+    };
+    fill_view(status.flags, 10u, 3u);
+    fill_view(status.chunk_alloc, 103u, 1u);
+    fill_view(status.chunk_worst_case, 104u, 1u);
+    fill_view(status.pointer_alloc, 105u, 1u);
+    fill_view(status.pointer_position, 106u, 1u);
+    fill_view(status.shared_rows_alloc, 107u, 1u);
+    fill_view(status.output_count, 108u, 1u);
+
+    const std::vector<uint> expected{10u, 10u, 10u, 103u, 104u, 105u, 106u, 107u, 108u};
+    EXPECT_EQ(status.snapshot(queue, staging), expected);
+    EXPECT_EQ(staging.capacity(), expected.size() * sizeof(uint));
+
+    const auto read_view = [&](const cl::Buffer& view) {
+        return spla::cl_mxm::cl_mxm_read<uint>(queue, staging, view, 1u)[0u];
+    };
+    EXPECT_EQ(read_view(status.chunk_alloc), expected[status.chunk_alloc_slot()]);
+    EXPECT_EQ(read_view(status.chunk_worst_case), expected[status.chunk_worst_case_slot()]);
+    EXPECT_EQ(read_view(status.pointer_alloc), expected[status.pointer_alloc_slot()]);
+    EXPECT_EQ(read_view(status.pointer_position), expected[status.pointer_position_slot()]);
+    EXPECT_EQ(read_view(status.shared_rows_alloc), expected[status.shared_rows_alloc_slot()]);
+    EXPECT_EQ(read_view(status.output_count), expected[status.output_count_slot()]);
+}
+
 TEST(mxm_pipeline, multiplies_small_matrices) {
     const RowEntries<float> A = {
             {{0u, 1.0f}, {2u, 2.0f}},
