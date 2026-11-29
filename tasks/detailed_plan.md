@@ -23,12 +23,12 @@ Task: "Check that your implementation cl_mxm_pipeline.hpp match with galatic. I 
 
 **Code:** adjust only `tests/test_opencl_mxm_pipeline.cpp`; no production code change in this subtask. Reuse `make_csr()`, `multiply_reference()`, `read_dense()` and `expect_dense_eq()` rather than adding a new fixture.
 
-**Tests:** remove the unconditional `expect_no_identity()` assertion from `run_product()` and either remove the helper or repurpose it as a raw-CSR identity-presence assertion. Rename/rework `drops_cancelled_entries` so it verifies that an additive-identity-valued product can remain in stored CSR output while dense values still match the CPU reference. Strengthen bounded explicit-zero input cases to assert that raw output data can contain identity-valued entries after multiplying a stored zero from A with a nonzero from B. Keep zero failures and zero skipped tests.
+**Tests:** remove the unconditional identity-absence assertion from `run_product()` and repurpose the raw-CSR reader as an identity-presence assertion. Rename `drops_cancelled_entries` to `preserves_cancelled_identity_entry`, use products that cancel exactly at column 0, and verify that the stored CSR contains the zero result while dense values still match `multiply_reference()`. Route the bounded explicit-zero case through `run_product()` and assert that raw output data contains identity-valued entries produced from stored zeros in A. Keep zero failures and zero skipped tests.
 
 **Docs:** record in this plan that OpenCL allows explicit additive-identity values in stored output, matching GALATIC, and that CPU remains unchanged per user decision.
 
 **Spec:**
-- Dense results still equal `multiply_reference()` for all bounded cases; the deliberately oversized raw-input case asserts `Status::NotImplemented`.
+- Dense results still equal `multiply_reference()` for all bounded cases; the deliberately oversized raw-input case asserts `Status::NotImplemented`. Identity-valued products are now asserted in stored `Ax` data for exact cancellation and stored-zero inputs.
 - At least one focused case asserts that `csr.values` and stored `Ax` values include an additive identity value.
 - No test is skipped or weakened to hide identity-valued output.
 

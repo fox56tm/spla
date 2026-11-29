@@ -104,9 +104,9 @@ namespace {
     }
 
     template<typename T>
-    void expect_no_identity(spla::CLCsr<T>& csr, cl::CommandQueue& queue, const T& identity) {
+    std::vector<T> read_csr_values(spla::CLCsr<T>& csr, cl::CommandQueue& queue) {
         if (csr.values == 0u) {
-            return;
+            return {};
         }
         std::vector<T> Ax(csr.values);
         cl::Buffer     staging(spla::get_acc_cl()->get_context(),
@@ -114,9 +114,14 @@ namespace {
                                csr.values * sizeof(T));
         queue.enqueueCopyBuffer(csr.Ax, staging, 0u, 0u, csr.values * sizeof(T));
         queue.enqueueReadBuffer(staging, CL_TRUE, 0u, csr.values * sizeof(T), Ax.data());
-        for (const T value : Ax) {
-            EXPECT_NE(value, identity);
-        }
+        return Ax;
+    }
+
+    template<typename T>
+    void expect_stored_identity(spla::CLCsr<T>& csr, cl::CommandQueue& queue, const T& identity) {
+        const auto values = read_csr_values(csr, queue);
+        ASSERT_FALSE(values.empty());
+        EXPECT_TRUE(std::find(values.begin(), values.end(), identity) != values.end());
     }
 
     void run_product(const RowEntries<float>& A,
@@ -124,7 +129,8 @@ namespace {
                      uint                     a_rows,
                      uint                     a_cols,
                      uint                     b_cols,
-                     const float&             identity) {
+                     const float&             identity,
+                     bool                     expect_identity_value = false) {
         ASSERT_TRUE(ensure_opencl());
 
         auto& queue = spla::get_acc_cl()->get_queue_default();
@@ -150,7 +156,9 @@ namespace {
 
         const auto actual = read_dense<float>(csr_r, a_rows, b_cols, queue, identity);
         expect_dense_eq(actual, expected);
-        expect_no_identity(csr_r, queue, identity);
+        if (expect_identity_value) {
+            expect_stored_identity(csr_r, queue, identity);
+        }
     }
 
 }// namespace
@@ -273,16 +281,16 @@ TEST(mxm_pipeline, multiplies_small_matrices) {
     run_product(A, B, 3u, 4u, 2u, 0.0f);
 }
 
-TEST(mxm_pipeline, drops_cancelled_entries) {
+TEST(mxm_pipeline, preserves_cancelled_identity_entry) {
     const RowEntries<float> A = {
             {{0u, 2.0f}, {1u, 3.0f}},
     };
     const RowEntries<float> B = {
-            {{0u, 4.0f}},
-            {{0u, -4.0f}, {1u, 5.0f}},
+            {{0u, 3.0f}},
+            {{0u, -2.0f}, {1u, 5.0f}},
     };
 
-    run_product(A, B, 1u, 2u, 2u, 0.0f);
+    run_product(A, B, 1u, 2u, 2u, 0.0f, true);
 }
 
 TEST(mxm_pipeline, handles_empty_input) {
@@ -329,28 +337,7 @@ TEST(mxm_pipeline, multiplies_small_explicit_zeros) {
             {{0u, 3.0f}, {1u, 0.0f}},
     };
 
-    ASSERT_TRUE(ensure_opencl());
-    auto& queue = spla::get_acc_cl()->get_queue_default();
-    auto  csr_a = spla::CLCsr<float>();
-    auto  csr_b = spla::CLCsr<float>();
-    auto  csr_r = spla::CLCsr<float>();
-    make_csr<float>(A, csr_a);
-    make_csr<float>(B, csr_b);
-    const auto expected = multiply_reference<float>(A, B, 2u, 0.0f);
-    const auto status   = spla::cl_mxm::multiply<float>(queue,
-                                                        csr_a,
-                                                        csr_b,
-                                                        csr_r,
-                                                        2u,
-                                                        3u,
-                                                        3u,
-                                                        2u,
-                                                        spla::MULT_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
-                                                        spla::PLUS_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
-                                                        "0.0f");
-    ASSERT_EQ(status, spla::Status::Ok);
-    const auto actual = read_dense<float>(csr_r, 2u, 2u, queue, 0.0f);
-    expect_dense_eq(actual, expected);
+    run_product(A, B, 2u, 3u, 2u, 0.0f, true);
 }
 
 TEST(mxm_pipeline, reports_chunk_overflow_for_wide_explicit_zeros) {
