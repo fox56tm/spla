@@ -1,0 +1,328 @@
+#include "test_common.hpp"
+
+#include <spla.hpp>
+
+#include <opencl/cl_format_csr.hpp>
+#include <opencl/cl_mxm_pipeline.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+using uint = spla::uint;
+
+namespace {
+
+    bool ensure_opencl() {
+        auto* library = spla::Library::get();
+        if (library->get_accelerator() != nullptr) {
+            return spla::get_acc_cl() != nullptr;
+        }
+        return library->set_accelerator(spla::AcceleratorType::OpenCL) == spla::Status::Ok &&
+               spla::get_acc_cl() != nullptr;
+    }
+
+    template<typename T>
+    using RowEntries = std::vector<std::vector<std::pair<uint, T>>>;
+
+    template<typename T>
+    void make_csr(const RowEntries<T>& rows, spla::CLCsr<T>& csr) {
+        std::vector<uint> Ap(rows.size() + 1u, 0u);
+        std::vector<uint> Aj;
+        std::vector<T>    Ax;
+        for (std::size_t i = 0u; i < rows.size(); ++i) {
+            auto entries = rows[i];
+            std::sort(entries.begin(), entries.end());
+            for (const auto& entry : entries) {
+                Aj.push_back(entry.first);
+                Ax.push_back(entry.second);
+            }
+            Ap[i + 1u] = static_cast<uint>(Aj.size());
+        }
+
+        const auto n_values = Aj.size();
+        Aj.resize(std::max<std::size_t>(n_values, 1u), 0u);
+        Ax.resize(std::max<std::size_t>(n_values, 1u), T{});
+        spla::cl_csr_init<T>(rows.size(), std::max<std::size_t>(n_values, 1u), Ap.data(), Aj.data(), Ax.data(), csr);
+        csr.values = n_values;
+    }
+
+    template<typename T>
+    std::vector<T> read_dense(spla::CLCsr<T>&   csr,
+                              uint              rows,
+                              uint              cols,
+                              cl::CommandQueue& queue,
+                              const T&          identity) {
+        std::vector<T> dense(static_cast<std::size_t>(rows) * cols, identity);
+        if (csr.values == 0u) {
+            return dense;
+        }
+
+        std::vector<uint> Ap(rows + 1u);
+        std::vector<uint> Aj(csr.values);
+        std::vector<T>    Ax(csr.values);
+        spla::cl_csr_read(rows, csr.values, Ap.data(), Aj.data(), Ax.data(), csr, queue);
+        for (uint row = 0u; row < rows; ++row) {
+            for (uint slot = Ap[row]; slot < Ap[row + 1u]; ++slot) {
+                dense[static_cast<std::size_t>(row) * cols + Aj[slot]] = Ax[slot];
+            }
+        }
+        return dense;
+    }
+
+    template<typename T>
+    std::vector<T> multiply_reference(const RowEntries<T>& A,
+                                      const RowEntries<T>& B,
+                                      uint                 cols,
+                                      const T&             identity) {
+        std::vector<T> result(A.size() * cols, identity);
+        for (std::size_t i = 0u; i < A.size(); ++i) {
+            for (const auto& a : A[i]) {
+                for (const auto& b : B[a.first]) {
+                    auto& value = result[i * cols + b.first];
+                    value       = value + a.second * b.second;
+                }
+            }
+        }
+        return result;
+    }
+
+    template<typename T>
+    void expect_dense_eq(const std::vector<T>& actual, const std::vector<T>& expected) {
+        ASSERT_EQ(actual.size(), expected.size());
+        for (std::size_t i = 0u; i < expected.size(); ++i) {
+            if constexpr (std::is_same<T, float>::value) {
+                EXPECT_NEAR(actual[i], expected[i], 0.0001f);
+            } else {
+                EXPECT_EQ(actual[i], expected[i]);
+            }
+        }
+    }
+
+    template<typename T>
+    void expect_no_identity(spla::CLCsr<T>& csr, cl::CommandQueue& queue, const T& identity) {
+        if (csr.values == 0u) {
+            return;
+        }
+        std::vector<T> Ax(csr.values);
+        cl::Buffer     staging(spla::get_acc_cl()->get_context(),
+                               CL_MEM_READ_ONLY | CL_MEM_HOST_READ_ONLY | CL_MEM_ALLOC_HOST_PTR,
+                               csr.values * sizeof(T));
+        queue.enqueueCopyBuffer(csr.Ax, staging, 0u, 0u, csr.values * sizeof(T));
+        queue.enqueueReadBuffer(staging, CL_TRUE, 0u, csr.values * sizeof(T), Ax.data());
+        for (const T value : Ax) {
+            EXPECT_NE(value, identity);
+        }
+    }
+
+    void run_product(const RowEntries<float>& A,
+                     const RowEntries<float>& B,
+                     uint                     a_rows,
+                     uint                     a_cols,
+                     uint                     b_cols,
+                     const float&             identity) {
+        ASSERT_TRUE(ensure_opencl());
+
+        auto& queue = spla::get_acc_cl()->get_queue_default();
+        auto  csr_a = spla::CLCsr<float>();
+        auto  csr_b = spla::CLCsr<float>();
+        auto  csr_r = spla::CLCsr<float>();
+        make_csr<float>(A, csr_a);
+        make_csr<float>(B, csr_b);
+        const auto expected = multiply_reference<float>(A, B, b_cols, identity);
+
+        const auto status = spla::cl_mxm::multiply<float>(queue,
+                                                          csr_a,
+                                                          csr_b,
+                                                          csr_r,
+                                                          a_rows,
+                                                          a_cols,
+                                                          static_cast<uint>(B.size()),
+                                                          b_cols,
+                                                          spla::MULT_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
+                                                          spla::PLUS_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
+                                                          "0.0f",
+                                                          0.0f);
+        ASSERT_EQ(status, spla::Status::Ok);
+
+        const auto actual = read_dense<float>(csr_r, a_rows, b_cols, queue, identity);
+        expect_dense_eq(actual, expected);
+        expect_no_identity(csr_r, queue, identity);
+    }
+
+}// namespace
+
+TEST(mxm_pipeline, preserves_galatic_configuration) {
+    const auto configs = spla::cl_mxm::cl_mxm_configs<float>(
+            2u,
+            spla::MULT_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
+            spla::PLUS_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
+            "0.0f");
+
+    EXPECT_EQ(spla::cl_mxm::CL_MXM_THREADS, 128u);
+    EXPECT_EQ(spla::cl_mxm::CL_MXM_BLOCKS_PER_MP, 1u);
+    EXPECT_EQ(spla::cl_mxm::CL_MXM_NNZ_PER_THREAD, 2u);
+    EXPECT_EQ(spla::cl_mxm::CL_MXM_INPUT_ELEMENTS_PER_THREAD, 2u);
+    EXPECT_EQ(spla::cl_mxm::CL_MXM_RETAIN_ELEMENTS_PER_THREAD, 1u);
+    EXPECT_EQ(spla::cl_mxm::CL_MXM_MAX_CHUNKS, 16u);
+    EXPECT_EQ(spla::cl_mxm::CL_MXM_MAX_CHUNKS_GENERALIZED, 256u);
+    EXPECT_EQ(spla::cl_mxm::CL_MXM_PATH_OPTIONS, 8u);
+    EXPECT_EQ(spla::cl_mxm::CL_MXM_RESTART_LIMIT, 128u);
+    EXPECT_EQ(spla::cl_mxm::CL_MXM_POOL_FAIL, 1u);
+    EXPECT_EQ(spla::cl_mxm::CL_MXM_POINTER_FAIL, 2u);
+
+    EXPECT_EQ(configs.compute.threads, spla::cl_mxm::CL_MXM_THREADS);
+    EXPECT_EQ(configs.compute.sort_type_mode, -1);
+    EXPECT_EQ(configs.compute.index_bits, 32u);
+    EXPECT_EQ(spla::cl_mxm::csp_cut_off(configs.compute, 0u), 192u);
+    EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_block_count(configs.compute, 512u), 2u);
+    EXPECT_EQ(configs.assign.merge_max_chunks, spla::cl_mxm::CL_MXM_MAX_CHUNKS);
+    EXPECT_EQ(configs.max_chunks.path_options, spla::cl_mxm::CL_MXM_PATH_OPTIONS);
+    EXPECT_EQ(configs.generalized.max_chunks, spla::cl_mxm::CL_MXM_MAX_CHUNKS_GENERALIZED);
+}
+
+TEST(mxm_pipeline, multiplies_small_matrices) {
+    const RowEntries<float> A = {
+            {{0u, 1.0f}, {2u, 2.0f}},
+            {{1u, 3.0f}, {3u, 4.0f}},
+            {{0u, 5.0f}, {2u, 6.0f}},
+    };
+    const RowEntries<float> B = {
+            {{0u, 7.0f}, {1u, 1.0f}},
+            {{1u, 1.0f}},
+            {{1u, 1.0f}},
+            {{1u, 1.0f}},
+    };
+
+    run_product(A, B, 3u, 4u, 2u, 0.0f);
+}
+
+TEST(mxm_pipeline, drops_cancelled_entries) {
+    const RowEntries<float> A = {
+            {{0u, 2.0f}, {1u, 3.0f}},
+    };
+    const RowEntries<float> B = {
+            {{0u, 4.0f}},
+            {{0u, -4.0f}, {1u, 5.0f}},
+    };
+
+    run_product(A, B, 1u, 2u, 2u, 0.0f);
+}
+
+TEST(mxm_pipeline, handles_empty_input) {
+    const RowEntries<float> A = {{}, {}, {}};
+    const RowEntries<float> B = {
+            {{0u, 4.0f}},
+            {{1u, 5.0f}},
+    };
+
+    run_product(A, B, 3u, 2u, 2u, 0.0f);
+}
+
+TEST(mxm_pipeline, multiplies_parity_pattern) {
+    constexpr uint m = 100u;
+    constexpr uint n = 1000u;
+    constexpr uint k = 200u;
+
+    RowEntries<float> A(m);
+    for (uint i = 0u; i < m; ++i) {
+        for (uint j = (i % 2u); j < n; j += 2u) {
+            A[i].push_back({j, 1.0f});
+        }
+    }
+    RowEntries<float> B(n);
+    for (uint i = 0u; i < n; ++i) {
+        for (uint j = 0u; j < k; ++j) {
+            if ((i + j) % 2u != 0u) {
+                B[i].push_back({j, 1.0f});
+            }
+        }
+    }
+
+    run_product(A, B, m, n, k, 0.0f);
+}
+
+TEST(mxm_pipeline, multiplies_small_explicit_zeros) {
+    const RowEntries<float> A = {
+            {{0u, 1.0f}, {1u, 0.0f}, {2u, 2.0f}},
+            {{0u, 0.0f}, {1u, 3.0f}, {2u, 0.0f}},
+    };
+    const RowEntries<float> B = {
+            {{0u, 1.0f}, {1u, 0.0f}},
+            {{0u, 0.0f}, {1u, 2.0f}},
+            {{0u, 3.0f}, {1u, 0.0f}},
+    };
+
+    ASSERT_TRUE(ensure_opencl());
+    auto& queue = spla::get_acc_cl()->get_queue_default();
+    auto  csr_a = spla::CLCsr<float>();
+    auto  csr_b = spla::CLCsr<float>();
+    auto  csr_r = spla::CLCsr<float>();
+    make_csr<float>(A, csr_a);
+    make_csr<float>(B, csr_b);
+    const auto expected = multiply_reference<float>(A, B, 2u, 0.0f);
+    const auto status   = spla::cl_mxm::multiply<float>(queue,
+                                                        csr_a,
+                                                        csr_b,
+                                                        csr_r,
+                                                        2u,
+                                                        3u,
+                                                        3u,
+                                                        2u,
+                                                        spla::MULT_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
+                                                        spla::PLUS_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
+                                                        "0.0f",
+                                                        0.0f);
+    ASSERT_EQ(status, spla::Status::Ok);
+    const auto actual = read_dense<float>(csr_r, 2u, 2u, queue, 0.0f);
+    expect_dense_eq(actual, expected);
+}
+
+TEST(mxm_pipeline, multiplies_parity_pattern_with_explicit_zeros) {
+    constexpr uint m = 100u;
+    constexpr uint n = 1000u;
+    constexpr uint k = 200u;
+
+    RowEntries<float> A(m);
+    RowEntries<float> B(n);
+    for (uint i = 0u; i < m; ++i) {
+        for (uint j = 0u; j < n; ++j) {
+            A[i].push_back({j, (i + j) % 2u == 0u ? 1.0f : 0.0f});
+        }
+    }
+    for (uint i = 0u; i < n; ++i) {
+        for (uint j = 0u; j < k; ++j) {
+            B[i].push_back({j, (i + j) % 2u != 0u ? 1.0f : 0.0f});
+        }
+    }
+
+    ASSERT_TRUE(ensure_opencl());
+    auto& queue = spla::get_acc_cl()->get_queue_default();
+    auto  csr_a = spla::CLCsr<float>();
+    auto  csr_b = spla::CLCsr<float>();
+    auto  csr_r = spla::CLCsr<float>();
+    make_csr<float>(A, csr_a);
+    make_csr<float>(B, csr_b);
+    const auto expected = multiply_reference<float>(A, B, k, 0.0f);
+    const auto status   = spla::cl_mxm::multiply<float>(queue,
+                                                        csr_a,
+                                                        csr_b,
+                                                        csr_r,
+                                                        m,
+                                                        n,
+                                                        n,
+                                                        k,
+                                                        spla::MULT_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
+                                                        spla::PLUS_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
+                                                        "0.0f",
+                                                        0.0f);
+    ASSERT_EQ(status, spla::Status::Ok);
+    const auto actual = read_dense<float>(csr_r, m, k, queue, 0.0f);
+    expect_dense_eq(actual, expected);
+}
+
+SPLA_GTEST_MAIN

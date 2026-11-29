@@ -318,7 +318,7 @@ namespace spla {
             const auto path_bits = mmc_path_bits(config);
             if (path_bits == 0u || path_bits >= 32u ||
                 static_cast<std::size_t>(config.path_options) >= (std::size_t{1u} << path_bits) ||
-                static_cast<std::size_t>(config.max_chunks) * path_bits >= 64u) {
+                static_cast<std::size_t>(config.max_chunks) * path_bits > 64u) {
                 return Status::InvalidArgument;
             }
             const auto path_scan_size = static_cast<std::size_t>(mmc_path_scan_size(config));

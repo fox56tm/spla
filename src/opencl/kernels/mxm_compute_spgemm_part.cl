@@ -997,8 +997,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                 const uint slot = i * CSP_THREADS + lid;
                 if (slot < retained) {
                     const uint write = emitted_total + slot;
-                    common.current_row_ids[LM_ADDR(slot)] =
-                            spla_arow_restart_row_encode(common.staged_row_ids[LM_ADDR(write)], first_row);
+                    common.current_row_ids[LM_ADDR(slot)] = common.staged_row_ids[LM_ADDR(write)];
                     common.current_col_ids[LM_ADDR(slot)]  = common.staged_col_ids[LM_ADDR(write)];
                     common.current_values[LM_ADDR(slot)]   = common.staged_values[LM_ADDR(write)];
                     common.current_counts[LM_ADDR(slot)]   = slot + 1u == retained ? common.last_row_count : 0u;
@@ -1019,8 +1018,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
             for (uint i = 0u; i < CSP_RETAIN_ELEMENTS_PER_THREAD; ++i) {
                 const uint slot = i * CSP_THREADS + lid;
                 if (slot < common.temp_data) {
-                    common.current_row_ids[LM_ADDR(slot)] =
-                            spla_arow_restart_row_encode(common.staged_row_ids[LM_ADDR(slot)], first_row);
+                    common.current_row_ids[LM_ADDR(slot)] = common.staged_row_ids[LM_ADDR(slot)];
                     common.current_col_ids[LM_ADDR(slot)]  = common.staged_col_ids[LM_ADDR(slot)];
                     common.current_values[LM_ADDR(slot)]   = common.staged_values[LM_ADDR(slot)];
                     common.current_counts[LM_ADDR(slot)]   = common.staged_counts[LM_ADDR(slot)];

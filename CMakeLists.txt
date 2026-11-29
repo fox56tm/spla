@@ -260,6 +260,8 @@ if (SPLA_BUILD_OPENCL)
             src/opencl/cl_formats.hpp
             src/opencl/cl_m_reduce.hpp
             src/opencl/cl_mxm_chunk_estimate.hpp
+            src/opencl/cl_mxm.hpp
+            src/opencl/cl_mxm_pipeline.hpp
             src/opencl/cl_mxm_compute_spgemm_part.hpp
             src/opencl/cl_mxm_chunk.hpp
             src/opencl/cl_mxm_chunk_pool.hpp

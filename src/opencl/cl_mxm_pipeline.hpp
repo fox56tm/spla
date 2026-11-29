@@ -1,0 +1,851 @@
+#ifndef SPLA_CL_MXM_PIPELINE_HPP
+#define SPLA_CL_MXM_PIPELINE_HPP
+
+#include <core/common.hpp>
+#include <core/tmatrix.hpp>
+#include <core/top.hpp>
+#include <core/tscalar.hpp>
+
+#include <opencl/cl_accelerator.hpp>
+#include <opencl/cl_alloc.hpp>
+#include <opencl/cl_alloc_general.hpp>
+#include <opencl/cl_formats.hpp>
+#include <opencl/cl_mxm_assign_combine_blocks.hpp>
+#include <opencl/cl_mxm_chunk_estimate.hpp>
+#include <opencl/cl_mxm_chunk_pool.hpp>
+#include <opencl/cl_mxm_chunks_to_csr.hpp>
+#include <opencl/cl_mxm_compute_spgemm_part.hpp>
+#include <opencl/cl_mxm_merge_generalized.hpp>
+#include <opencl/cl_mxm_merge_max_chunks.hpp>
+#include <opencl/cl_mxm_merge_simple.hpp>
+#include <opencl/cl_mxm_row_offsets.hpp>
+#include <opencl/cl_mxm_temp_mem.hpp>
+#include <opencl/cl_mxm_work_split.hpp>
+
+#include <spla/config.hpp>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <type_traits>
+#include <vector>
+
+namespace spla {
+    namespace cl_mxm {
+
+        static constexpr uint CL_MXM_THREADS                    = 128u;
+        static constexpr uint CL_MXM_BLOCKS_PER_MP              = 1u;
+        static constexpr uint CL_MXM_NNZ_PER_THREAD             = 2u;
+        static constexpr uint CL_MXM_INPUT_ELEMENTS_PER_THREAD  = 2u;
+        static constexpr uint CL_MXM_RETAIN_ELEMENTS_PER_THREAD = 1u;
+        static constexpr uint CL_MXM_MAX_CHUNKS                 = 16u;
+        static constexpr uint CL_MXM_MAX_CHUNKS_GENERALIZED     = 256u;
+        static constexpr uint CL_MXM_PATH_OPTIONS               = 8u;
+        static constexpr uint CL_MXM_RESTART_LIMIT              = 128u;
+        static constexpr uint CL_MXM_POOL_FAIL                  = 0x1u;
+        static constexpr uint CL_MXM_POINTER_FAIL               = 0x2u;
+
+        static inline uint cl_mxm_bit_width(uint value) {
+            uint bits = 0u;
+            while (value != 0u) {
+                ++bits;
+                value >>= 1u;
+            }
+            return bits;
+        }
+
+        struct ClMxmConfigs {
+            WorkSplitConfig         work_split;
+            ChunkPoolTraits         pool_traits;
+            ComputeSpgemmPartConfig compute;
+            AssignCombineConfig     assign;
+            MergeSimpleConfig       simple;
+            MergeMaxChunksConfig    max_chunks;
+            MergeGeneralizedConfig  generalized;
+            ChunksToCsrConfig       to_csr;
+        };
+
+        struct ClMxmTempGuard {
+            CLAlloc* alloc;
+
+            explicit ClMxmTempGuard(CLAlloc* value) : alloc(value) {
+            }
+
+            ~ClMxmTempGuard() {
+                if (alloc != nullptr) {
+                    alloc->free_all();
+                }
+            }
+        };
+
+        template<typename T>
+        static inline ClMxmConfigs cl_mxm_configs(uint                               cols,
+                                                  const ref_ptr<TOpBinary<T, T, T>>& op_multiply,
+                                                  const ref_ptr<TOpBinary<T, T, T>>& op_add,
+                                                  const std::string&                 additive_identity) {
+            ClMxmConfigs configs;
+
+            configs.work_split.threads                    = CL_MXM_THREADS;
+            configs.work_split.nnz_per_thread             = CL_MXM_NNZ_PER_THREAD;
+            configs.work_split.input_elements_per_thread  = CL_MXM_INPUT_ELEMENTS_PER_THREAD;
+            configs.work_split.retain_elements_per_thread = CL_MXM_RETAIN_ELEMENTS_PER_THREAD;
+
+            configs.compute.threads                    = CL_MXM_THREADS;
+            configs.compute.nnz_per_thread             = CL_MXM_NNZ_PER_THREAD;
+            configs.compute.input_elements_per_thread  = CL_MXM_INPUT_ELEMENTS_PER_THREAD;
+            configs.compute.retain_elements_per_thread = CL_MXM_RETAIN_ELEMENTS_PER_THREAD;
+            configs.compute.merge_max_path_options     = CL_MXM_PATH_OPTIONS;
+            configs.compute.blocks_per_mp              = CL_MXM_BLOCKS_PER_MP;
+            configs.compute.sort_type_mode             = -1;
+            configs.compute.index_bits                 = 32u;
+            configs.compute.status_mask                = 0u;
+            configs.compute.left_type                  = get_ttype<T>().template as<Type>();
+            configs.compute.right_type                 = get_ttype<T>().template as<Type>();
+            configs.compute.value_type                 = get_ttype<T>().template as<Type>();
+            configs.compute.add_op                     = op_add.template as<OpBinary>();
+            configs.compute.mul_op                     = op_multiply.template as<OpBinary>();
+            configs.compute.additive_identity          = additive_identity;
+
+            configs.assign.merge_max_chunks        = CL_MXM_MAX_CHUNKS;
+            configs.assign.merge_max_elements      = CL_MXM_INPUT_ELEMENTS_PER_THREAD * 2u * CL_MXM_THREADS;
+            configs.assign.simple_merge_block_size = CL_MXM_THREADS;
+
+            configs.simple.threads                   = CL_MXM_THREADS;
+            configs.simple.input_elements_per_thread = CL_MXM_INPUT_ELEMENTS_PER_THREAD;
+            configs.simple.key_bits                  = cols < (uint{1u} << (32u - cl_mxm_bit_width(CL_MXM_THREADS - 1u)))
+                                                               ? 32u
+                                                               : 64u;
+            configs.simple.value_type                = get_ttype<T>().template as<Type>();
+            configs.simple.add_op                    = op_add.template as<OpBinary>();
+            configs.simple.additive_identity         = additive_identity;
+
+            configs.max_chunks.threads                   = CL_MXM_THREADS;
+            configs.max_chunks.input_elements_per_thread = CL_MXM_INPUT_ELEMENTS_PER_THREAD;
+            configs.max_chunks.max_chunks                = CL_MXM_MAX_CHUNKS;
+            configs.max_chunks.path_options              = CL_MXM_PATH_OPTIONS;
+            configs.max_chunks.left_type                 = get_ttype<T>().template as<Type>();
+            configs.max_chunks.right_type                = get_ttype<T>().template as<Type>();
+            configs.max_chunks.value_type                = get_ttype<T>().template as<Type>();
+            configs.max_chunks.add_op                    = op_add.template as<OpBinary>();
+            configs.max_chunks.multiply_op               = op_multiply.template as<OpBinary>();
+            configs.max_chunks.additive_identity         = additive_identity;
+
+            configs.generalized.threads                   = CL_MXM_THREADS;
+            configs.generalized.input_elements_per_thread = CL_MXM_INPUT_ELEMENTS_PER_THREAD;
+            configs.generalized.max_chunks                = CL_MXM_MAX_CHUNKS_GENERALIZED;
+            configs.generalized.path_options              = CL_MXM_PATH_OPTIONS;
+            configs.generalized.left_type                 = get_ttype<T>().template as<Type>();
+            configs.generalized.right_type                = get_ttype<T>().template as<Type>();
+            configs.generalized.value_type                = get_ttype<T>().template as<Type>();
+            configs.generalized.add_op                    = op_add.template as<OpBinary>();
+            configs.generalized.multiply_op               = op_multiply.template as<OpBinary>();
+            configs.generalized.additive_identity         = additive_identity;
+
+            configs.to_csr.threads           = 256u;
+            configs.to_csr.index_bits        = 32u;
+            configs.to_csr.value_type        = get_ttype<T>().template as<Type>();
+            configs.to_csr.direct_value_type = get_ttype<T>().template as<Type>();
+
+            return configs;
+        }
+
+        template<typename T>
+        static inline std::vector<T> cl_mxm_read(cl::CommandQueue& queue,
+                                                 const cl::Buffer& buffer,
+                                                 std::size_t       count) {
+            std::vector<T> result(count);
+            if (count == 0u) {
+                return result;
+            }
+            const auto bytes = count * sizeof(T);
+            cl::Buffer staging(queue.getInfo<CL_QUEUE_CONTEXT>(),
+                               CL_MEM_READ_ONLY | CL_MEM_HOST_READ_ONLY | CL_MEM_ALLOC_HOST_PTR,
+                               bytes);
+            queue.enqueueCopyBuffer(buffer, staging, 0u, 0u, bytes);
+            queue.enqueueReadBuffer(staging, CL_TRUE, 0u, bytes, result.data());
+            return result;
+        }
+
+        template<typename T>
+        static inline void cl_mxm_write(cl::CommandQueue&     queue,
+                                        cl::Buffer&           buffer,
+                                        const std::vector<T>& values) {
+            if (values.empty()) {
+                return;
+            }
+            const auto bytes = values.size() * sizeof(T);
+            cl::Buffer staging(queue.getInfo<CL_QUEUE_CONTEXT>(),
+                               CL_MEM_WRITE_ONLY | CL_MEM_HOST_WRITE_ONLY | CL_MEM_ALLOC_HOST_PTR,
+                               bytes);
+            queue.enqueueWriteBuffer(staging, CL_TRUE, 0u, bytes, values.data());
+            queue.enqueueCopyBuffer(staging, buffer, 0u, 0u, bytes);
+        }
+
+        template<typename T>
+        static inline T cl_mxm_read_scalar(cl::CommandQueue& queue,
+                                           const cl::Buffer& buffer) {
+            return cl_mxm_read<T>(queue, buffer, 1u)[0u];
+        }
+
+        template<typename T>
+        static inline void cl_mxm_write_scalar(cl::CommandQueue& queue,
+                                               cl::Buffer&       buffer,
+                                               const T&          value) {
+            cl_mxm_write<T>(queue, buffer, std::vector<T>{value});
+        }
+
+        template<typename T>
+        static inline cl::Buffer cl_mxm_buffer(CLAlloc&          allocator,
+                                               cl::CommandQueue& queue,
+                                               std::size_t       slots,
+                                               const T&          value = T{}) {
+            cl::Buffer buffer;
+            if (slots == 0u) {
+                return buffer;
+            }
+            buffer = allocator.alloc(slots * sizeof(T));
+            queue.enqueueFillBuffer(buffer, value, 0u, slots * sizeof(T));
+            return buffer;
+        }
+
+        template<typename T>
+        static inline void cl_mxm_resize_csr(uint        rows,
+                                             std::size_t values,
+                                             CLCsr<T>&   storage) {
+            cl_csr_resize<T>(rows, std::max<std::size_t>(values, 1u), storage);
+            storage.values = values;
+        }
+
+        static inline cl::Buffer cl_mxm_sub_buffer(cl::Buffer  parent,
+                                                   std::size_t offset,
+                                                   std::size_t bytes) {
+            if (bytes == 0u) {
+                return cl::Buffer();
+            }
+            cl_buffer_region region{offset, bytes};
+            return parent.createSubBuffer(CL_MEM_READ_WRITE, CL_BUFFER_CREATE_TYPE_REGION, &region);
+        }
+
+        static inline cl::Buffer cl_mxm_grow(cl::CommandQueue& queue,
+                                             CLAlloc&          allocator,
+                                             const cl::Buffer& old,
+                                             std::size_t       old_bytes,
+                                             std::size_t       new_bytes) {
+            auto fresh = allocator.alloc(new_bytes);
+            if (old.get() != nullptr && old_bytes != 0u) {
+                queue.enqueueCopyBuffer(old, fresh, 0u, 0u, old_bytes);
+            }
+            return fresh;
+        }
+
+        static inline std::uint32_t cl_mxm_float_bits(float value) {
+            std::uint32_t bits = 0u;
+            static_assert(sizeof(bits) == sizeof(value));
+            std::memcpy(&bits, &value, sizeof(bits));
+            return bits;
+        }
+
+        struct ClMxmRestartState {
+            uint pool         = 0u;
+            uint pointers     = 0u;
+            uint chunk_bytes  = 0u;
+            uint pointer_cap  = 0u;
+            uint pointer_step = 0u;
+        };
+
+        static inline Status cl_mxm_handle_restart(cl::CommandQueue&        queue,
+                                                   CLAlloc&                 allocator,
+                                                   const ChunkPoolEstimate& estimate,
+                                                   uint                     flags,
+                                                   ClMxmRestartState&       restart,
+                                                   cl::Buffer&              chunks,
+                                                   cl::Buffer&              chunk_alloc,
+                                                   cl::Buffer&              pointers,
+                                                   cl::Buffer&              pointer_alloc,
+                                                   cl::Buffer&              pointer_position) {
+            if ((flags & CL_MXM_POOL_FAIL) != 0u) {
+                if (++restart.pool == CL_MXM_RESTART_LIMIT) {
+                    return Status::Error;
+                }
+                const auto old_bytes = static_cast<std::size_t>(restart.chunk_bytes);
+                const auto extra     = static_cast<std::size_t>(estimate.chunk_pool_bytes);
+                const auto new_bytes = old_bytes + extra;
+                if (new_bytes > static_cast<std::size_t>(std::numeric_limits<uint>::max())) {
+                    return Status::Error;
+                }
+                chunks              = cl_mxm_grow(queue, allocator, chunks, old_bytes, new_bytes);
+                restart.chunk_bytes = static_cast<uint>(new_bytes);
+                cl_mxm_write_scalar<uint>(queue, chunk_alloc, static_cast<uint>(old_bytes));
+            }
+            if ((flags & CL_MXM_POINTER_FAIL) != 0u) {
+                if (++restart.pointers == CL_MXM_RESTART_LIMIT) {
+                    return Status::Error;
+                }
+                uint position      = cl_mxm_read_scalar<uint>(queue, pointer_position);
+                position           = std::min(position, restart.pointer_cap);
+                const auto old_cap = static_cast<std::size_t>(restart.pointer_cap);
+                const auto new_cap = old_cap + static_cast<std::size_t>(restart.pointer_step);
+                if (new_cap > static_cast<std::size_t>(std::numeric_limits<uint>::max())) {
+                    return Status::Error;
+                }
+                pointers             = cl_mxm_grow(queue,
+                                                   allocator,
+                                                   pointers,
+                                                   old_cap * sizeof(std::uint64_t),
+                                                   new_cap * sizeof(std::uint64_t));
+                restart.pointer_cap  = static_cast<uint>(new_cap);
+                restart.pointer_step = std::min(restart.pointer_step * 2u,
+                                                static_cast<uint>(std::numeric_limits<uint>::max()));
+                cl_mxm_write_scalar<uint>(queue, pointer_alloc, position);
+            }
+            return Status::Ok;
+        }
+
+        template<typename T>
+        static inline Status cl_mxm_copy_row_counts(cl::CommandQueue& queue,
+                                                    const cl::Buffer& source,
+                                                    cl::Buffer&       target,
+                                                    uint              rows) {
+            if (rows == 0u) {
+                return Status::Ok;
+            }
+            queue.enqueueCopyBuffer(source, target, 0u, 0u, static_cast<std::size_t>(rows) * sizeof(uint));
+            auto tail = cl_mxm_sub_buffer(target, static_cast<std::size_t>(rows) * sizeof(uint), sizeof(uint));
+            cl_mxm_write_scalar<uint>(queue, tail, 0u);
+            return Status::Ok;
+        }
+
+        template<typename T>
+        static inline Status cl_mxm_prepare_empty(cl::CommandQueue& queue,
+                                                  CLAlloc&          allocator,
+                                                  CLCsr<T>&         result,
+                                                  uint              rows) {
+            const auto offsets = cl_mxm_buffer<uint>(allocator, queue, static_cast<std::size_t>(rows) + 1u, 0u);
+            cl_mxm_resize_csr<T>(rows, 0u, result);
+            if (rows != 0u) {
+                queue.enqueueCopyBuffer(offsets, result.Ap, 0u, 0u, (static_cast<std::size_t>(rows) + 1u) * sizeof(uint));
+            }
+            return Status::Ok;
+        }
+
+        template<typename T>
+        static inline bool cl_mxm_drop_identity(cl::CommandQueue& queue,
+                                                const CLCsr<T>&   source,
+                                                uint              rows,
+                                                const T&          additive_identity,
+                                                CLCsr<T>&         filtered) {
+            if (source.values == 0u) {
+                return false;
+            }
+
+            const auto values       = cl_mxm_read<T>(queue, source.Ax, source.values);
+            bool       has_identity = false;
+            for (const T& value : values) {
+                if (value == additive_identity) {
+                    has_identity = true;
+                    break;
+                }
+            }
+            if (!has_identity) {
+                return false;
+            }
+
+            const auto        offsets = cl_mxm_read<uint>(queue, source.Ap, static_cast<std::size_t>(rows) + 1u);
+            const auto        indices = cl_mxm_read<uint>(queue, source.Aj, source.values);
+            std::vector<uint> compact_offsets(static_cast<std::size_t>(rows) + 1u, 0u);
+            std::vector<uint> compact_indices;
+            std::vector<T>    compact_values;
+            for (uint row = 0u; row < rows; ++row) {
+                for (uint slot = offsets[row]; slot < offsets[row + 1u]; ++slot) {
+                    if (values[slot] == additive_identity) {
+                        continue;
+                    }
+                    compact_indices.push_back(indices[slot]);
+                    compact_values.push_back(values[slot]);
+                }
+                compact_offsets[row + 1u] = static_cast<uint>(compact_indices.size());
+            }
+            if (compact_indices.size() == source.values) {
+                return false;
+            }
+
+            cl_csr_init<T>(rows,
+                           compact_indices.size(),
+                           compact_offsets.data(),
+                           compact_indices.data(),
+                           compact_values.data(),
+                           filtered);
+            return true;
+        }
+
+        template<typename T>
+        static inline Status multiply_unfiltered(cl::CommandQueue&                  queue,
+                                                 const CLCsr<T>&                    A,
+                                                 const CLCsr<T>&                    B,
+                                                 CLCsr<T>&                          R,
+                                                 uint                               a_rows,
+                                                 uint                               a_cols,
+                                                 uint                               b_rows,
+                                                 uint                               b_cols,
+                                                 const ref_ptr<TOpBinary<T, T, T>>& op_multiply,
+                                                 const ref_ptr<TOpBinary<T, T, T>>& op_add,
+                                                 const std::string&                 additive_identity) {
+            auto* accelerator = get_acc_cl();
+            if (accelerator == nullptr) {
+                return Status::NoAcceleration;
+            }
+            if (a_cols != b_rows || a_rows >= static_cast<uint>(std::numeric_limits<int>::max())) {
+                return Status::InvalidArgument;
+            }
+
+            CLAllocGeneral allocator;
+            auto*          tmp_alloc = accelerator->get_alloc_tmp();
+            if (tmp_alloc == nullptr) {
+                return Status::NoAcceleration;
+            }
+            const auto temp_guard = ClMxmTempGuard(tmp_alloc);
+
+            const uint nnz_a = A.values;
+            const uint nnz_b = B.values;
+            if (a_rows == 0u || nnz_a == 0u || nnz_b == 0u || b_cols == 0u) {
+                return cl_mxm_prepare_empty<T>(queue, allocator, R, a_rows);
+            }
+
+            auto configs = cl_mxm_configs<T>(b_cols, op_multiply, op_add, additive_identity);
+
+            ChunkPoolInput pool_input;
+            pool_input.a_rows                  = a_rows;
+            pool_input.a_cols                  = a_cols;
+            pool_input.b_rows                  = b_rows;
+            pool_input.b_cols                  = b_cols;
+            pool_input.a_nnz                   = nnz_a;
+            pool_input.b_nnz                   = nnz_b;
+            pool_input.value_bytes             = sizeof(T);
+            pool_input.index_bytes             = sizeof(uint);
+            pool_input.device_global_mem_bytes = accelerator->get_device().getInfo<CL_DEVICE_GLOBAL_MEM_SIZE>();
+
+            ChunkPoolEstimate estimate;
+            Status            status = estimate_chunk_pool(pool_input, configs.pool_traits, estimate);
+            if (status != Status::Ok) {
+                return status;
+            }
+
+            ChunkPool pool;
+            status = allocate_chunk_pool(estimate, allocator, pool);
+            if (status != Status::Ok) {
+                return status;
+            }
+
+            const uint block_count = compute_spgemm_part_block_count(configs.compute, nnz_a);
+            if (block_count == 0u) {
+                return cl_mxm_prepare_empty<T>(queue, allocator, R, a_rows);
+            }
+
+            WorkSplitInput split_input;
+            split_input.offsets_a = A.Ap;
+            split_input.indices_a = A.Aj;
+            split_input.values_a  = A.Ax;
+            split_input.offsets_b = B.Ap;
+            split_input.indices_b = B.Aj;
+            split_input.values_b  = B.Ax;
+            split_input.a_rows    = a_rows;
+            split_input.a_cols    = a_cols;
+            split_input.b_rows    = b_rows;
+            split_input.b_cols    = b_cols;
+            split_input.nnz_a     = nnz_a;
+
+            const auto max_block_slots = static_cast<std::size_t>(std::max(block_count, a_rows)) + 2u;
+
+            WorkSplitState split;
+            split.output_row_list_head   = cl_mxm_buffer<std::uint64_t>(allocator, queue, a_rows, 0u);
+            split.output_row_chunk_count = cl_mxm_buffer<uint>(allocator, queue, a_rows, 0u);
+            split.output_row_offsets     = cl_mxm_buffer<uint>(allocator, queue, static_cast<std::size_t>(a_rows) + 1u, 0u);
+            split.completion_status      = cl_mxm_buffer<uint>(allocator, queue, max_block_slots, 0u);
+            split.chunk_alloc_flags      = cl_mxm_buffer<uint>(allocator, queue, configs.work_split.chunk_alloc_budget(), 0u);
+            split.shared_rows_handled    = cl_mxm_buffer<uint>(allocator, queue, configs.work_split.chunk_element_budget(0u), 0u);
+            split.restart_completion     = cl::Buffer();
+            split.chunk_counter          = cl_mxm_buffer<uint>(allocator, queue, max_block_slots, 0u);
+            split.chunk_element_info     = cl::Buffer();
+
+            status = determine_block_starts(queue, split_input, configs.work_split, split, &allocator);
+            if (status != Status::Ok) {
+                return status;
+            }
+
+            auto flags               = cl_mxm_buffer<uint>(allocator, queue, block_count, 0u);
+            auto chunk_alloc         = cl_mxm_buffer<uint>(allocator, queue, 1u, 0u);
+            auto chunk_worst_case    = cl_mxm_buffer<uint>(allocator, queue, 1u, 0u);
+            auto pointer_alloc       = cl_mxm_buffer<uint>(allocator, queue, 1u, 0u);
+            auto pointer_position    = cl_mxm_buffer<uint>(allocator, queue, 1u, 0u);
+            auto shared_rows_alloc   = cl_mxm_buffer<uint>(allocator, queue, 1u, 0u);
+            auto output_row_count    = cl_mxm_buffer<uint>(allocator, queue, a_rows, 0u);
+            auto shared_rows_tracker = cl_mxm_buffer<uint>(allocator, queue, a_rows, 0u);
+
+            const float overlap          = std::min(1.0f,
+                                                    (static_cast<float>(nnz_b) / static_cast<float>(b_rows)) /
+                                                            static_cast<float>(b_cols));
+            const float overlap_inv      = overlap > 0.0f ? 1.0f / overlap : 0.0f;
+            const auto  overlap_bits     = cl_mxm_float_bits(overlap);
+            const auto  overlap_inv_bits = cl_mxm_float_bits(overlap_inv);
+
+            auto expected_overlap     = cl_mxm_buffer<uint>(allocator, queue, a_rows, overlap_bits);
+            auto expected_overlap_inv = cl_mxm_buffer<uint>(allocator, queue, a_rows, overlap_inv_bits);
+
+            auto nnz_buffer = cl_mxm_buffer<uint>(allocator, queue, block_count, nnz_a);
+
+            ComputeSpgemmPartBuffers compute_buffers;
+            compute_buffers.values_a                 = A.Ax;
+            compute_buffers.indices_a                = A.Aj;
+            compute_buffers.offsets_a                = A.Ap;
+            compute_buffers.values_b                 = B.Ax;
+            compute_buffers.indices_b                = B.Aj;
+            compute_buffers.offsets_b                = B.Ap;
+            compute_buffers.starting_ids             = split.block_starts;
+            compute_buffers.nnz                      = nnz_buffer;
+            compute_buffers.chunks                   = pool.chunk_storage;
+            compute_buffers.chunk_alloc              = chunk_alloc;
+            compute_buffers.chunk_worst_case         = chunk_worst_case;
+            compute_buffers.chunks_pointers          = pool.chunk_pointers;
+            compute_buffers.chunk_pointer_alloc      = pointer_alloc;
+            compute_buffers.output_row_count         = output_row_count;
+            compute_buffers.output_row_list_heads    = split.output_row_list_head;
+            compute_buffers.output_row_chunk_count   = split.output_row_chunk_count;
+            compute_buffers.shared_rows_tracker      = shared_rows_tracker;
+            compute_buffers.shared_rows_alloc        = shared_rows_alloc;
+            compute_buffers.expected_row_overlap     = expected_overlap;
+            compute_buffers.expected_row_overlap_inv = expected_overlap_inv;
+            compute_buffers.run_flags                = flags;
+            compute_buffers.completion_status        = split.completion_status;
+            compute_buffers.chunk_counter            = split.chunk_counter;
+            compute_buffers.chunk_pointer_position   = pointer_position;
+            compute_buffers.direct_indices_base      = B.Aj;
+            compute_buffers.direct_values_base       = B.Ax;
+            compute_buffers.nnz_count                = nnz_a;
+            compute_buffers.nnz_b_count              = nnz_b;
+            compute_buffers.rows                     = a_rows;
+            compute_buffers.cols                     = b_cols;
+            compute_buffers.row_slots                = a_rows;
+            compute_buffers.shared_row_capacity      = a_rows;
+            compute_buffers.chunk_size               = static_cast<uint>(estimate.chunk_pool_bytes);
+            compute_buffers.chunk_pointer_capacity   = static_cast<uint>(estimate.chunk_pointer_count);
+            compute_buffers.direct_indices_count     = nnz_b;
+            compute_buffers.direct_values_count      = nnz_b;
+            compute_buffers.cut_off                  = 0u;
+
+            ClMxmRestartState restart;
+            restart.chunk_bytes  = compute_buffers.chunk_size;
+            restart.pointer_cap  = compute_buffers.chunk_pointer_capacity;
+            restart.pointer_step = std::max(1u, restart.pointer_cap);
+
+            auto sync_restart_sizes = [&]() {
+                compute_buffers.chunk_size             = restart.chunk_bytes;
+                compute_buffers.chunk_pointer_capacity = restart.pointer_cap;
+            };
+
+            std::vector<uint> zero_flags(block_count, 0u);
+            for (;;) {
+                status = compute_spgemm_part(queue, configs.compute, compute_buffers);
+                if (status != Status::Ok) {
+                    return status;
+                }
+                const auto read_flags = cl_mxm_read<uint>(queue, flags, block_count);
+                uint       combined   = 0u;
+                for (uint flag : read_flags) {
+                    combined |= flag;
+                }
+                if (combined == 0u) {
+                    break;
+                }
+                status = cl_mxm_handle_restart(queue,
+                                               allocator,
+                                               estimate,
+                                               combined,
+                                               restart,
+                                               compute_buffers.chunks,
+                                               compute_buffers.chunk_alloc,
+                                               compute_buffers.chunks_pointers,
+                                               compute_buffers.chunk_pointer_alloc,
+                                               compute_buffers.chunk_pointer_position);
+                if (status != Status::Ok) {
+                    return status;
+                }
+                sync_restart_sizes();
+                cl_mxm_write<uint>(queue, flags, zero_flags);
+            }
+
+            status = cl_mxm_copy_row_counts<T>(queue, output_row_count, split.output_row_offsets, a_rows);
+            if (status != Status::Ok) {
+                return status;
+            }
+
+            const uint num_shared_rows   = cl_mxm_read_scalar<uint>(queue, shared_rows_alloc);
+            auto       range_out         = cl_mxm_buffer<uint>(allocator, queue, static_cast<std::size_t>(num_shared_rows) * 2u, 0u);
+            auto       per_block_offsets = cl_mxm_buffer<uint>(allocator, queue, static_cast<std::size_t>(num_shared_rows) * 4u + 2u, 0u);
+            auto       num_merge_blocks  = cl::Buffer(accelerator->get_context(), CL_MEM_READ_WRITE, 4u * sizeof(uint));
+            cl_mxm_write<uint>(queue, num_merge_blocks, std::vector<uint>(4u, 0u));
+
+            MergeCaseOffsets merge_offsets;
+            status = assign_combine_blocks(queue,
+                                           num_shared_rows,
+                                           range_out,
+                                           temp_mem_size_bytes(num_shared_rows),
+                                           shared_rows_tracker,
+                                           split.output_row_offsets,
+                                           split.output_row_chunk_count,
+                                           per_block_offsets,
+                                           num_merge_blocks,
+                                           tmp_alloc,
+                                           configs.assign,
+                                           merge_offsets);
+            if (status != Status::Ok) {
+                return status;
+            }
+
+            const uint restart_rows = merge_offsets.shared_rows_simple + merge_offsets.shared_rows_max_chunks +
+                                      merge_offsets.shared_rows_generalized;
+            const uint max_blocks      = std::max(block_count, a_rows) + 2u;
+            auto       dummy_offsets   = cl_mxm_buffer<uint>(allocator, queue, max_blocks, 0u);
+            auto       handled         = cl_mxm_buffer<uint>(allocator, queue, restart_rows, 0u);
+            auto       restart_state   = cl_mxm_buffer<uint>(allocator, queue, restart_rows, 0u);
+            auto       chunk_pre_alloc = cl_mxm_buffer<uint>(allocator, queue, 1u, 0u);
+
+            const std::size_t max_restart_slots = static_cast<std::size_t>(merge_offsets.shared_rows_max_chunks) *
+                                                  configs.max_chunks.max_chunks;
+            const std::size_t sample_slots = static_cast<std::size_t>(merge_offsets.shared_rows_generalized) *
+                                             configs.generalized.threads;
+            const std::size_t path_slots = static_cast<std::size_t>(merge_offsets.shared_rows_generalized) *
+                                           (configs.generalized.max_chunks + 4u);
+
+            auto restart_indices      = cl_mxm_buffer<std::uint64_t>(allocator, queue, max_restart_slots, 0u);
+            auto restart_indices_kind = cl_mxm_buffer<uint>(allocator, queue, max_restart_slots, 0u);
+            auto restart_values       = cl_mxm_buffer<std::uint64_t>(allocator, queue, max_restart_slots, 0u);
+            auto restart_values_kind  = cl_mxm_buffer<uint>(allocator, queue, max_restart_slots, 0u);
+            auto restart_multiplier   = cl_mxm_buffer<T>(allocator, queue, max_restart_slots, T{});
+            auto restart_counts       = cl_mxm_buffer<uint>(allocator, queue, max_restart_slots, 0u);
+            auto restart_num_chunks   = cl_mxm_buffer<uint>(allocator, queue, merge_offsets.shared_rows_max_chunks, 0u);
+            auto restart_samples      = cl_mxm_buffer<uint>(allocator, queue, sample_slots, 0u);
+            auto restart_paths        = cl_mxm_buffer<uint>(allocator, queue, path_slots, 0u);
+
+            auto simple_block_offsets    = cl_mxm_sub_buffer(per_block_offsets,
+                                                             static_cast<std::size_t>(num_shared_rows) * 3u * sizeof(uint),
+                                                             (static_cast<std::size_t>(merge_offsets.shared_rows_simple) + 1u) * sizeof(uint));
+            auto simple_shared_rows      = cl_mxm_sub_buffer(per_block_offsets,
+                                                             0u,
+                                                             static_cast<std::size_t>(merge_offsets.shared_rows_simple_rows) * sizeof(uint));
+            auto max_shared_rows         = cl_mxm_sub_buffer(per_block_offsets,
+                                                             static_cast<std::size_t>(num_shared_rows) * sizeof(uint),
+                                                             static_cast<std::size_t>(merge_offsets.shared_rows_max_chunks) * sizeof(uint));
+            auto generalized_shared_rows = cl_mxm_sub_buffer(per_block_offsets,
+                                                             static_cast<std::size_t>(num_shared_rows) * 2u * sizeof(uint),
+                                                             static_cast<std::size_t>(merge_offsets.shared_rows_generalized) * sizeof(uint));
+
+            if (restart_rows != 0u) {
+                cl_mxm_write<uint>(queue, flags, std::vector<uint>(block_count, 0u));
+            }
+
+            for (;;) {
+                if (merge_offsets.shared_rows_simple != 0u) {
+                    MergeSimpleBuffers buffers;
+                    buffers.block_offsets          = simple_block_offsets;
+                    buffers.shared_rows            = simple_shared_rows;
+                    buffers.output_row_list_heads  = split.output_row_list_head;
+                    buffers.output_row_count       = output_row_count;
+                    buffers.chunks                 = compute_buffers.chunks;
+                    buffers.chunk_alloc            = compute_buffers.chunk_alloc;
+                    buffers.chunks_pointers        = compute_buffers.chunks_pointers;
+                    buffers.chunk_pointer_alloc    = compute_buffers.chunk_pointer_alloc;
+                    buffers.run_flag               = flags;
+                    buffers.shared_rows_handled    = handled;
+                    buffers.chunk_pointer_pos      = compute_buffers.chunk_pointer_position;
+                    buffers.block_count            = merge_offsets.shared_rows_simple;
+                    buffers.shared_row_count       = merge_offsets.shared_rows_simple_rows;
+                    buffers.row_slots              = a_rows;
+                    buffers.chunk_size             = restart.chunk_bytes;
+                    buffers.chunk_pointer_capacity = restart.pointer_cap;
+                    buffers.restart_offset         = 0u;
+                    status                         = merge_simple(queue, configs.simple, buffers);
+                    if (status != Status::Ok) {
+                        return status;
+                    }
+                }
+                if (merge_offsets.shared_rows_max_chunks != 0u) {
+                    MergeMaxChunksBuffers buffers;
+                    buffers.block_offsets               = dummy_offsets;
+                    buffers.shared_rows                 = max_shared_rows;
+                    buffers.output_row_list_heads       = split.output_row_list_head;
+                    buffers.output_row_count            = output_row_count;
+                    buffers.chunks                      = compute_buffers.chunks;
+                    buffers.chunk_alloc                 = compute_buffers.chunk_alloc;
+                    buffers.chunks_pointers             = compute_buffers.chunks_pointers;
+                    buffers.chunk_pointer_alloc         = compute_buffers.chunk_pointer_alloc;
+                    buffers.run_flag                    = flags;
+                    buffers.restart_completion          = restart_state;
+                    buffers.shared_rows_handled         = handled;
+                    buffers.direct_indices_base         = B.Aj;
+                    buffers.direct_values_base          = B.Ax;
+                    buffers.restart_chunk_indices       = restart_indices;
+                    buffers.restart_chunk_indices_kind  = restart_indices_kind;
+                    buffers.restart_chunk_values        = restart_values;
+                    buffers.restart_chunk_values_kind   = restart_values_kind;
+                    buffers.restart_multiplier          = restart_multiplier;
+                    buffers.restart_chunk_element_count = restart_counts;
+                    buffers.restart_num_chunks          = restart_num_chunks;
+                    buffers.chunk_pointer_pos           = compute_buffers.chunk_pointer_position;
+                    buffers.block_count                 = merge_offsets.shared_rows_max_chunks;
+                    buffers.row_slots                   = a_rows;
+                    buffers.chunk_size                  = restart.chunk_bytes;
+                    buffers.chunk_pointer_capacity      = restart.pointer_cap;
+                    buffers.restart_offset              = merge_offsets.shared_rows_simple;
+                    buffers.direct_indices_count        = nnz_b;
+                    buffers.direct_values_count         = nnz_b;
+                    status                              = merge_max_chunks(queue, configs.max_chunks, buffers);
+                    if (status != Status::Ok) {
+                        return status;
+                    }
+                }
+                if (merge_offsets.shared_rows_generalized != 0u) {
+                    MergeGeneralizedBuffers buffers;
+                    buffers.block_offsets                            = dummy_offsets;
+                    buffers.shared_rows                              = generalized_shared_rows;
+                    buffers.output_row_list_heads                    = split.output_row_list_head;
+                    buffers.output_row_count                         = output_row_count;
+                    buffers.chunks                                   = compute_buffers.chunks;
+                    buffers.chunk_alloc                              = compute_buffers.chunk_alloc;
+                    buffers.chunk_pre_alloc                          = chunk_pre_alloc;
+                    buffers.direct_indices_base                      = B.Aj;
+                    buffers.direct_values_base                       = B.Ax;
+                    buffers.chunks_pointers                          = compute_buffers.chunks_pointers;
+                    buffers.chunk_pointer_alloc                      = compute_buffers.chunk_pointer_alloc;
+                    buffers.run_flag                                 = flags;
+                    buffers.restart_completion                       = restart_state;
+                    buffers.shared_rows_handled                      = handled;
+                    buffers.restart_sample_offsets                   = restart_samples;
+                    buffers.restart_chunk_elements_consumed_and_path = restart_paths;
+                    buffers.chunk_pointer_pos                        = compute_buffers.chunk_pointer_position;
+                    buffers.block_count                              = merge_offsets.shared_rows_generalized;
+                    buffers.row_slots                                = a_rows;
+                    buffers.chunk_size                               = restart.chunk_bytes;
+                    buffers.chunk_pointer_capacity                   = restart.pointer_cap;
+                    buffers.restart_offset                           = merge_offsets.shared_rows_simple +
+                                             merge_offsets.shared_rows_max_chunks;
+                    buffers.direct_indices_count         = nnz_b;
+                    buffers.direct_values_count          = nnz_b;
+                    buffers.restart_sample_offsets_count = static_cast<uint>(sample_slots);
+                    buffers.restart_path_count           = static_cast<uint>(path_slots);
+                    status                               = merge_generalized(queue, configs.generalized, buffers);
+                    if (status != Status::Ok) {
+                        return status;
+                    }
+                }
+
+                if (restart_rows == 0u) {
+                    break;
+                }
+                const uint flag = cl_mxm_read_scalar<uint>(queue, flags);
+                if (flag == 0u) {
+                    break;
+                }
+                status = cl_mxm_handle_restart(queue,
+                                               allocator,
+                                               estimate,
+                                               flag,
+                                               restart,
+                                               compute_buffers.chunks,
+                                               compute_buffers.chunk_alloc,
+                                               compute_buffers.chunks_pointers,
+                                               compute_buffers.chunk_pointer_alloc,
+                                               compute_buffers.chunk_pointer_position);
+                if (status != Status::Ok) {
+                    return status;
+                }
+                sync_restart_sizes();
+                cl_mxm_write<uint>(queue, flags, std::vector<uint>(block_count, 0u));
+            }
+
+            status = cl_mxm_copy_row_counts<T>(queue, output_row_count, split.output_row_offsets, a_rows);
+            if (status != Status::Ok) {
+                return status;
+            }
+            status = compute_row_offsets(queue, split.output_row_offsets, a_rows, tmp_alloc);
+            if (status != Status::Ok) {
+                return status;
+            }
+
+            const uint output_count = cl_mxm_read_scalar<uint>(queue,
+                                                               cl_mxm_sub_buffer(split.output_row_offsets,
+                                                                                 static_cast<std::size_t>(a_rows) * sizeof(uint),
+                                                                                 sizeof(uint)));
+            cl_mxm_resize_csr<T>(a_rows, output_count, R);
+            if (a_rows != 0u) {
+                queue.enqueueCopyBuffer(split.output_row_offsets,
+                                        R.Ap,
+                                        0u,
+                                        0u,
+                                        (static_cast<std::size_t>(a_rows) + 1u) * sizeof(uint));
+            }
+            if (output_count != 0u) {
+                ChunksToCsrBuffers buffers;
+                buffers.chunks                 = compute_buffers.chunks;
+                buffers.chunks_pointers        = compute_buffers.chunks_pointers;
+                buffers.chunk_pointer_alloc    = compute_buffers.chunk_pointer_alloc;
+                buffers.direct_indices_base    = B.Aj;
+                buffers.direct_values_base     = B.Ax;
+                buffers.value_out              = R.Ax;
+                buffers.index_out              = R.Aj;
+                buffers.result_offsets         = split.output_row_offsets;
+                buffers.chunk_size             = restart.chunk_bytes;
+                buffers.chunk_pointer_capacity = restart.pointer_cap;
+                buffers.row_slots              = a_rows;
+                buffers.output_count           = output_count;
+                buffers.direct_indices_count   = nnz_b;
+                buffers.direct_values_count    = nnz_b;
+                status                         = chunks_to_csr(queue, configs.to_csr, buffers, current_chunks_to_csr_limits());
+                if (status != Status::Ok) {
+                    return status;
+                }
+            }
+
+            return Status::Ok;
+        }
+
+        template<typename T>
+        static inline Status multiply(cl::CommandQueue&                  queue,
+                                      const CLCsr<T>&                    A,
+                                      const CLCsr<T>&                    B,
+                                      CLCsr<T>&                          R,
+                                      uint                               a_rows,
+                                      uint                               a_cols,
+                                      uint                               b_rows,
+                                      uint                               b_cols,
+                                      const ref_ptr<TOpBinary<T, T, T>>& op_multiply,
+                                      const ref_ptr<TOpBinary<T, T, T>>& op_add,
+                                      const std::string&                 additive_identity,
+                                      const T&                           additive_identity_value) {
+            if (get_acc_cl() == nullptr) {
+                return Status::NoAcceleration;
+            }
+
+            auto        filtered_a = CLCsr<T>();
+            auto        filtered_b = CLCsr<T>();
+            const bool  drop_a     = cl_mxm_drop_identity(queue, A, a_rows, additive_identity_value, filtered_a);
+            const bool  drop_b     = cl_mxm_drop_identity(queue, B, b_rows, additive_identity_value, filtered_b);
+            const auto& input_a    = drop_a ? filtered_a : A;
+            const auto& input_b    = drop_b ? filtered_b : B;
+            return multiply_unfiltered(queue,
+                                       input_a,
+                                       input_b,
+                                       R,
+                                       a_rows,
+                                       a_cols,
+                                       b_rows,
+                                       b_cols,
+                                       op_multiply,
+                                       op_add,
+                                       additive_identity);
+        }
+
+    }// namespace cl_mxm
+}// namespace spla
+
+#endif//SPLA_CL_MXM_PIPELINE_HPP

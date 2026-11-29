@@ -30,6 +30,8 @@
 
 #include <opencl/cl_formats.hpp>
 
+#include <algorithm>
+
 namespace spla {
 
     /**
@@ -48,8 +50,16 @@ namespace spla {
         const auto flags = CL_MEM_READ_WRITE | CL_MEM_HOST_NO_ACCESS | CL_MEM_COPY_HOST_PTR;
 
         cl::Buffer cl_Ap(ctx, flags, (n_rows + 1) * sizeof(uint), (void*) Ap);
-        cl::Buffer cl_Aj(ctx, flags, n_values * sizeof(uint), (void*) Aj);
-        cl::Buffer cl_Ax(ctx, flags, n_values * sizeof(T), (void*) Ax);
+        cl::Buffer cl_Aj;
+        cl::Buffer cl_Ax;
+        if (n_values == 0u) {
+            const auto empty_flags = CL_MEM_READ_WRITE | CL_MEM_HOST_NO_ACCESS;
+            cl_Aj                  = cl::Buffer(ctx, empty_flags, sizeof(uint));
+            cl_Ax                  = cl::Buffer(ctx, empty_flags, sizeof(T));
+        } else {
+            cl_Aj = cl::Buffer(ctx, flags, n_values * sizeof(uint), (void*) Aj);
+            cl_Ax = cl::Buffer(ctx, flags, n_values * sizeof(T), (void*) Ax);
+        }
 
         storage.Ap = std::move(cl_Ap);
         storage.Aj = std::move(cl_Aj);
@@ -66,8 +76,8 @@ namespace spla {
         const auto flags = CL_MEM_READ_WRITE | CL_MEM_HOST_NO_ACCESS;
 
         cl::Buffer cl_Ap(ctx, flags, (n_rows + 1) * sizeof(uint));
-        cl::Buffer cl_Aj(ctx, flags, n_values * sizeof(uint));
-        cl::Buffer cl_Ax(ctx, flags, n_values * sizeof(T));
+        cl::Buffer cl_Aj(ctx, flags, std::max<std::size_t>(n_values * sizeof(uint), sizeof(uint)));
+        cl::Buffer cl_Ax(ctx, flags, std::max<std::size_t>(n_values * sizeof(T), sizeof(T)));
 
         storage.Ap = std::move(cl_Ap);
         storage.Aj = std::move(cl_Aj);
@@ -90,9 +100,21 @@ namespace spla {
         const std::size_t buffer_size_Aj = n_values * sizeof(uint);
         const std::size_t buffer_size_Ax = n_values * sizeof(T);
 
-        cl::Buffer staging_Ap(get_acc_cl()->get_context(), staging_flags, buffer_size_Ap);
-        cl::Buffer staging_Aj(get_acc_cl()->get_context(), staging_flags, buffer_size_Aj);
-        cl::Buffer staging_Ax(get_acc_cl()->get_context(), staging_flags, buffer_size_Ax);
+        auto& context = get_acc_cl()->get_context();
+
+        if (n_values == 0u) {
+            if (buffer_size_Ap == 0u) {
+                return;
+            }
+            cl::Buffer staging_Ap(context, staging_flags, buffer_size_Ap);
+            queue.enqueueCopyBuffer(storage.Ap, staging_Ap, 0, 0, buffer_size_Ap);
+            queue.enqueueReadBuffer(staging_Ap, CL_TRUE, 0, buffer_size_Ap, Ap);
+            return;
+        }
+
+        cl::Buffer staging_Ap(context, staging_flags, buffer_size_Ap);
+        cl::Buffer staging_Aj(context, staging_flags, buffer_size_Aj);
+        cl::Buffer staging_Ax(context, staging_flags, buffer_size_Ax);
 
         queue.enqueueCopyBuffer(storage.Ap, staging_Ap, 0, 0, buffer_size_Ap);
         queue.enqueueCopyBuffer(storage.Aj, staging_Aj, 0, 0, buffer_size_Aj);
