@@ -60,6 +60,7 @@ namespace spla {
      *
      * @note Operation equivalent semantic is `R = AB`
      * @note Pass valid `task_hnd` to store as a task, rather then execute immediately.
+     * @note `init` is caller-provided and trusted to be the additive identity of `op_add`; it is not verified semantically, and a non-identity value silently produces incorrect results.
      *
      * @param R Matrix to store result of the operation
      * @param A Left matrix for product

@@ -527,11 +527,16 @@ namespace spla {
             compute_buffers.cols                     = b_cols;
             compute_buffers.row_slots                = a_rows;
             compute_buffers.shared_row_capacity      = a_rows;
-            compute_buffers.chunk_size               = static_cast<uint>(estimate.chunk_pool_bytes);
-            compute_buffers.chunk_pointer_capacity   = static_cast<uint>(estimate.chunk_pointer_count);
-            compute_buffers.direct_indices_count     = nnz_b;
-            compute_buffers.direct_values_count      = nnz_b;
-            compute_buffers.cut_off                  = 0u;
+            constexpr auto max_index                 = static_cast<std::size_t>(0x7fffffffu);
+            if (estimate.chunk_pool_bytes > max_index || estimate.chunk_pointer_count > max_index) {
+                return Status::NotImplemented;
+            }
+
+            compute_buffers.chunk_size             = static_cast<uint>(estimate.chunk_pool_bytes);
+            compute_buffers.chunk_pointer_capacity = static_cast<uint>(estimate.chunk_pointer_count);
+            compute_buffers.direct_indices_count   = nnz_b;
+            compute_buffers.direct_values_count    = nnz_b;
+            compute_buffers.cut_off                = 0u;
 
             ClMxmRestartState restart;
             restart.chunk_bytes  = compute_buffers.chunk_size;

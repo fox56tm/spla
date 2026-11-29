@@ -623,7 +623,7 @@ class Matrix(Object):
             Optional matrix to store result of product.
 
         :param init: optional: Scalar: default: 0.
-            Optional neutral init value for reduction.
+            Additive identity for `op_add`, caller-provided and trusted; not verified semantically, so a non-identity value silently produces incorrect results.
 
         :param desc: optional: Descriptor. default: None.
             Optional descriptor object to configure the execution.

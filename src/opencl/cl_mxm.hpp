@@ -56,6 +56,9 @@ namespace spla {
             TIME_PROFILE_SCOPE("opencl/mxm");
 
             auto t = ctx.task.template cast_safe<ScheduleTask_mxm>();
+            if (!t) {
+                return Status::InvalidArgument;
+            }
 
             auto R           = t->R.template cast_safe<TMatrix<T>>();
             auto A           = t->A.template cast_safe<TMatrix<T>>();
@@ -63,6 +66,15 @@ namespace spla {
             auto op_multiply = t->op_multiply.template cast_safe<TOpBinary<T, T, T>>();
             auto op_add      = t->op_add.template cast_safe<TOpBinary<T, T, T>>();
             auto init        = t->init.template cast_safe<TScalar<T>>();
+
+            if (!R || !A || !B || !op_multiply || !op_add || !init) {
+                return Status::InvalidArgument;
+            }
+
+            const auto additive_identity = cl_mxm_identity_literal(init->get_value());
+            if (additive_identity.empty()) {
+                return Status::InvalidArgument;
+            }
 
             if (R->get_n_rows() != A->get_n_rows() || R->get_n_cols() != B->get_n_cols() ||
                 A->get_n_cols() != B->get_n_rows()) {
@@ -93,7 +105,7 @@ namespace spla {
                                     B->get_n_cols(),
                                     op_multiply,
                                     op_add,
-                                    cl_mxm_identity_literal(init->get_value()),
+                                    additive_identity,
                                     init->get_value());
         }
     };

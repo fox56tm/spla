@@ -325,4 +325,4 @@ TEST(mxm_pipeline, multiplies_parity_pattern_with_explicit_zeros) {
     expect_dense_eq(actual, expected);
 }
 
-SPLA_GTEST_MAIN
+SPLA_GTEST_MAIN_WITH_FINALIZE
