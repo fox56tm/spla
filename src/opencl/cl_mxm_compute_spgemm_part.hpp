@@ -140,6 +140,10 @@ namespace spla {
             return static_cast<uint>(div_up(static_cast<std::size_t>(nnz), static_cast<std::size_t>(elements)));
         }
 
+        static inline uint csp_col_bits(uint cols) {
+            return std::max(1u, csp_bit_width(cols));
+        }
+
         static inline uint compute_spgemm_part_sort_type_mode(const ComputeSpgemmPartConfig& config,
                                                               uint                           rows,
                                                               uint                           cols,
@@ -147,10 +151,11 @@ namespace spla {
             if (config.sort_type_mode >= 0) {
                 return static_cast<uint>(config.sort_type_mode);
             }
-            if (rows < 0x10000u && cols < 0x10000u) {
+            const auto col_bits = csp_col_bits(cols);
+            if (rows < 0x10000u && csp_bit_width(rows) + col_bits <= 32u) {
                 return 0u;
             }
-            if (block_size != 0u &&
+            if (block_size != 0u && std::max(16u, csp_bit_width(block_size)) + col_bits <= 32u &&
                 static_cast<std::uint64_t>(cols) < ((std::uint64_t{1u} << csp_clz64(block_size)) - 1u)) {
                 return 1u;
             }
@@ -170,10 +175,6 @@ namespace spla {
             }
             static_cast<void>(config);
             return std::max(1u, csp_bit_width(rows));
-        }
-
-        static inline uint csp_col_bits(uint cols) {
-            return std::max(1u, csp_bit_width(cols));
         }
 
         static inline uint csp_cut_off(const ComputeSpgemmPartConfig& config, uint requested) {
