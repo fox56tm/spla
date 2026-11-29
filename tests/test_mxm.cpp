@@ -129,4 +129,48 @@ TEST(mxm, perf_zero) {
     }
 }
 
+TEST(mxm, opencl_exec_mxm) {
+    auto* library = spla::Library::get();
+    if (library->get_accelerator() == nullptr &&
+        library->set_accelerator(spla::AcceleratorType::OpenCL) != spla::Status::Ok) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    spla::uint M = 3, N = 4, K = 2;
+
+    auto R    = spla::Matrix::make(M, K, spla::FLOAT);
+    auto A    = spla::Matrix::make(M, N, spla::FLOAT);
+    auto B    = spla::Matrix::make(N, K, spla::FLOAT);
+    auto init = spla::Scalar::make_float(0.0);
+
+    A->set_float(0, 0, 1.0f);
+    A->set_float(0, 2, 2.0f);
+    A->set_float(1, 1, 3.0f);
+    A->set_float(1, 3, 4.0f);
+    A->set_float(2, 0, 5.0f);
+    A->set_float(2, 2, 6.0f);
+
+    B->set_float(0, 0, 7.0f);
+    B->set_float(0, 1, 1.0f);
+    B->set_float(1, 1, 1.0f);
+    B->set_float(2, 1, 1.0f);
+    B->set_float(3, 1, 1.0f);
+
+    spla::exec_mxm(R, A, B, spla::MULT_FLOAT, spla::PLUS_FLOAT, init);
+
+    float v;
+    R->get_float(0, 0, v);
+    EXPECT_FLOAT_EQ(v, 7.0f);
+    R->get_float(0, 1, v);
+    EXPECT_FLOAT_EQ(v, 3.0f);
+    R->get_float(1, 0, v);
+    EXPECT_FLOAT_EQ(v, 0.0f);
+    R->get_float(1, 1, v);
+    EXPECT_FLOAT_EQ(v, 7.0f);
+    R->get_float(2, 0, v);
+    EXPECT_FLOAT_EQ(v, 35.0f);
+    R->get_float(2, 1, v);
+    EXPECT_FLOAT_EQ(v, 11.0f);
+}
+
 SPLA_GTEST_MAIN
