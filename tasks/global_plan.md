@@ -28,6 +28,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T19 | #288 | OpenCL mxm: fix SAC sizing and direct compute checks | [done #288] |
 | T20 | #289 | OpenCL mxm: align direct OOM completion semantics with GALATIC | [done #289] |
 | T21 | #290 | OpenCL mxm: port Multiply.cuh and wire the public mxm path | [done #290] |
+| T22 | #291 | Fix OpenCL mxm sort-mode fallback, pinned staging and batched status readback | [done #291] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -50,6 +51,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T19 follows T16-T18; it aligns the compute kernel's SAC tile and host local-memory sizing with `CSP_COMBINE_ELEMENTS_PER_THREAD` and adds direct descriptor, tracker and case-bit checks.
 - T20 follows T16-T19; it removes direct OOM completion/chunk-counter publication so only run flags report direct allocation failure, matching GALATIC.
 - T21 follows T1-T20; it ports the GALATIC Multiply orchestrator as a private host pipeline and registers the resulting algorithm for public `mxm`.
+- T22 follows T21; it corrects the sort-mode bit accounting and replaces per-call staging and per-scalar blocking reads in the private `mxm` pipeline.
 
 ## Conflicts / overlapping changes
 - T2 touches `CMakeLists.txt` and `tests/CMakeLists.txt`, which T1 also touched; both changes are additive.
@@ -72,6 +74,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T19 modifies only the T16-T18 kernel, its generated source, the private host wrapper and the focused test binary; no CMake changes and no other mxm task behavior changes.
 - T20 modifies only the T16-T19 kernel, its generated source and the focused test binary; non-direct descriptor publication and all other mxm tasks are unchanged.
 - T21 adds a private host pipeline header, a public OpenCL algorithm header, a registry include/entry, and a focused test target; it also corrects the two retained-row copies in the T16 compute kernel and regenerated source and refreshes the merge generated headers left stale by T18, with no other private wrapper behavior changes.
+- T22 modifies only the T21 pipeline header, the T16/T17 wrapper's sort-mode derivation and the two focused test binaries; it adds no CMake targets and does not change kernel sources, generated sources or the public API.
 
 ## Shared infrastructure
 - T3 reuses the generated-kernel workflow, `CLProgramBuilder`, `CLAccelerator` limits, `LM_ADDR`/`LM_SIZE`, and `spla::Status` already used by T1 and T2; per-task reuse is recorded in `tasks/detailed_plan.md`.
@@ -93,12 +96,14 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T19 reuses `csp_combine_elements_per_thread()`, `csp_sort_config()`, `sac_exchange_slots()`, the generated-kernel workflow and the existing `make_buffers()` / `read_result()` test harness. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T20 reuses the existing direct OOM early-return path, `run_flags` status bits, generated-kernel workflow and the existing `read_result()` harness. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T21 reuses every private mxm wrapper, `WorkSplitConfig`, `ComputeSpgemmPartConfig`, merge configs, `ChunksToCsrConfig`, `CLAlloc`, `CLProgramBuilder`, `cl_csr_resize`, `compute_row_offsets`, the registry dispatch key, and the existing OpenCL test patterns. CUB `BlockScan`, `BlockRadixSort`, `DeviceScan` and warp reductions were inspected; SPLA's portable analogs are reused rather than naive scans or sorts. Per-task reuse is recorded in `tasks/detailed_plan.md`.
+- T22 reuses the T21 pipeline and its `CLAllocGeneral`-owned device buffers, the existing `cl_mxm_sub_buffer()` view helper, `csp_bit_width()` / `csp_col_bits()`, and the GALATIC combined flags+counters readback (`Multiply.cuh:569-571`) as the semantic reference for the single status snapshot. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 
 ## Reuse
 - Run the `reusing` checklist when authoring each task.
 
 ## Execution order
-- T1-T21 done → single final PR `mxm-opencl` → `main`.
+- T1-T22 done → single final PR `mxm-opencl` → `main`.
+- T22 was completed on `feature/291-opencl-mxm-status-readback` with `(291-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.
