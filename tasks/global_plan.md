@@ -25,7 +25,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T16 | #284 | OpenCL mxm: port acSpGEMM_SpGEMM.cuh computeSpgemmPart | [done #284] |
 | T17 | #286 | OpenCL mxm: fix computeSpgemmPart OOM, case bits and restart descriptors | [done #286] |
 | T18 | #287 | OpenCL mxm: fix computeSpgemmPart row bounds, key bits and restart masks | [done #287] |
-| T19 | #288 | OpenCL mxm: fix SAC sizing and direct compute checks | [in progress] |
+| T19 | #288 | OpenCL mxm: fix SAC sizing and direct compute checks | [done #288] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.

@@ -34,7 +34,7 @@ Task #288 fixes two review findings in the computeSpgemmPart port: the compute k
 - MAX/GENERALIZED assertions use `cut_off == 256`, `threads == 128`, `input_elements_per_thread == 2` and `merge_max_path_options == 1`, giving a threshold of `256`; B row length `256` selects MAX and `257` selects GENERALIZED.
 - Focused tests must pass with zero failures and zero skipped tests.
 
-**Finding:** descriptor assertions now decode the `0x80000000u` marker and low payload separately in both the ordinary restart test (`row 1`) and the encoded-row restart test (`row 2`). `DirectChunkPublishesPositiveSharedRowTracker` uses a direct chunk for A row `1`, so the stored tracker value must be nonzero. `DirectChunkCaseBitsForMaxAndGeneralized` uses B row lengths `256` and `257` at a `256` cut-off, directly producing `0x80000001u` and `0xC0000001u`; both cases also verify the positive tracker. The focused compute binary passes 30/30 tests and sort/combine passes 13/13.
+**Finding:** descriptor assertions now decode the `0x80000000u` marker and low payload separately in both the ordinary restart test (`row 1`) and the encoded-row restart test (`row 2`). `DirectChunkPublishesPositiveSharedRowTracker` uses a direct chunk for A row `1`, so the stored tracker value must be nonzero. `DirectChunkCaseBitsForMaxAndGeneralized` uses B row lengths `256` and `257` at a `256` cut-off, directly producing `0x80000001u` and `0xC0000001u`; both cases also verify the positive tracker. The focused compute binary passes 30/30 tests and sort/combine passes 13/13. S2 commit: `c4dbe53f`.
 
 ### Design notes
 
