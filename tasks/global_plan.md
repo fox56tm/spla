@@ -29,7 +29,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T20 | #289 | OpenCL mxm: align direct OOM completion semantics with GALATIC | [done #289] |
 | T21 | #290 | OpenCL mxm: port Multiply.cuh and wire the public mxm path | [done #290] |
 | T22 | #291 | Fix OpenCL mxm sort-mode fallback, pinned staging and batched status readback | [done #291] |
-| T23 | #292 | Align OpenCL mxm identity semantics with GALATIC | [pending #292] |
+| T23 | #292 | Align OpenCL mxm identity semantics with GALATIC | [done #292] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -108,7 +108,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 ## Execution order
 - T1-T23 done → single final PR `mxm-opencl` → `main`.
 - T22 was completed on `feature/291-opencl-mxm-status-readback` with `(291-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
-- T23 is executed on `feature/292-literal-galatic-identity` with `(292-S<n>)` subtask commits, then fast-forward merged into `mxm-opencl`.
+- T23 was completed on `feature/292-literal-galatic-identity` with `(292-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.
