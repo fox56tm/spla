@@ -59,7 +59,7 @@ Document the CUB ScanCounters algorithm, raking grid layout, and Kogge-Stone blo
 - Scratch memory size per thread decreases from 64 words to 40 words.
 - All existing sort and combine tests pass without regression.
 
-### S2: Add focused block radix sort unit tests for various thread and item configurations
+### S2: Add focused block radix sort unit tests for various thread and item configurations [done]
 
 **Code:**
 In `tests/test_opencl_sort_and_combine.cpp`:

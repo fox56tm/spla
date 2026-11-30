@@ -670,4 +670,77 @@ TEST(sort_and_combine, sort_large_tiles_preserve_radix_exchange) {
     }
 }
 
+TEST(sort_and_combine, radix_sort_scancounters_various_thread_counts) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const std::vector<SortAndCombineConfig> configs{
+            make_sort_config(32, 4u, 4u, 16u),
+            make_sort_config(32, 16u, 4u, 16u),
+            make_sort_config(32, 32u, 4u, 16u),
+            make_sort_config(32, 64u, 4u, 16u),
+            make_sort_config(32, 128u, 4u, 16u),
+            make_sort_config(32, 16u, 8u, 16u),
+            make_sort_config(32, 64u, 8u, 16u)};
+
+    for (const auto& config : configs) {
+        const auto                 slots = sac_tile_slots(config);
+        std::vector<std::uint32_t> keys(slots);
+        std::vector<std::int32_t>  values(slots);
+        for (std::size_t i = 0; i < slots; ++i) {
+            keys[i]   = static_cast<std::uint32_t>((slots - i) * 31u + 7u);
+            values[i] = static_cast<std::int32_t>(i);
+        }
+        expect_sort_result(config, keys, values, run_sort_case<std::uint32_t, std::int32_t>(config, keys, values));
+    }
+}
+
+TEST(sort_and_combine, radix_sort_scancounters_all_identical_digits) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const auto                 config = make_sort_config(32, 64u, 4u, 16u);
+    const auto                 slots  = sac_tile_slots(config);
+    std::vector<std::uint32_t> keys(slots, 0xaaaa0000u);
+    std::vector<std::int32_t>  values(slots);
+    for (std::size_t i = 0; i < slots; ++i) {
+        values[i] = static_cast<std::int32_t>(i + 1u);
+    }
+    expect_sort_result(config, keys, values, run_sort_case<std::uint32_t, std::int32_t>(config, keys, values));
+}
+
+TEST(sort_and_combine, radix_sort_scancounters_full_16_digits_distribution) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const auto                 config = make_sort_config(32, 32u, 4u, 8u);
+    const auto                 slots  = sac_tile_slots(config);
+    std::vector<std::uint32_t> keys(slots);
+    std::vector<std::int32_t>  values(slots);
+    for (std::size_t i = 0; i < slots; ++i) {
+        keys[i]   = static_cast<std::uint32_t>((i % 16u) | ((15u - (i % 16u)) << 4u));
+        values[i] = static_cast<std::int32_t>(i);
+    }
+    expect_sort_result(config, keys, values, run_sort_case<std::uint32_t, std::int32_t>(config, keys, values));
+}
+
+TEST(sort_and_combine, radix_sort_scancounters_64bit_keys) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const auto                 config = make_sort_config(64, 32u, 4u, 32u);
+    const auto                 slots  = sac_tile_slots(config);
+    std::vector<std::uint64_t> keys(slots);
+    std::vector<std::int32_t>  values(slots);
+    for (std::size_t i = 0; i < slots; ++i) {
+        keys[i]   = (static_cast<std::uint64_t>(slots - i) << 16u) ^ static_cast<std::uint64_t>(i * 13u);
+        values[i] = static_cast<std::int32_t>(i);
+    }
+    expect_sort_result(config, keys, values, run_sort_case<std::uint64_t, std::int32_t>(config, keys, values));
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE
