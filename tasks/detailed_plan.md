@@ -79,7 +79,7 @@ Record newly added test scenarios in `tasks/detailed_plan.md`.
 **Spec:**
 - Comprehensive coverage of block radix sort across multiple block thread counts and key distributions.
 
-### S3: Run quality gates, whole-repo code review, and finalize task #296
+### S3: Run quality gates, whole-repo code review, and finalize task #296 [done]
 
 **Code:**
 - Check style with `clang-format`.
