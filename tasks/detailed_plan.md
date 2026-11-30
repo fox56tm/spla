@@ -19,7 +19,7 @@ Task: "I think in cl_mxm_pipeline: the OpenCL pipeline replaces GALATIC’s sing
 - `completion_status`, `chunk_counter`, chunk and pointer counters keep their existing per-block or scalar shapes.
 - All existing compute correctness, restart and OOM coverage stays enabled with assertions adapted to the shared word.
 
-### S2: Shrink the pipeline status snapshot to constant size [pending]
+### S2: Shrink the pipeline status snapshot to constant size
 
 **Code:** in `src/opencl/cl_mxm_pipeline.hpp`, change `ClMxmStatus` from `block_count` flag slots to one flag slot at offset 0, expose a `flag_slot()` accessor as the single source of truth for the flag index, and make `total_slots()`, `cl_mxm_alloc_status()` and `reset_flags()` use the single slot. In `multiply_unfiltered()`, replace the host OR loop after each compute and merge snapshot by reading `compute_snapshot[status_layout.flag_slot()]` / `merge_snapshot[status_layout.flag_slot()]`. Reuse `cl_mxm_sub_buffer()`, `cl_mxm_buffer()`, `ClMxmStaging`, `ClMxmRestartState` and the existing snapshot calls; change no restart growth logic, merge buffers, public adapter or CSR assembly.
 
@@ -60,6 +60,10 @@ Task: "I think in cl_mxm_pipeline: the OpenCL pipeline replaces GALATIC’s sing
 ### Shared run flag observability
 
 With one shared word, `BothOomBitsTogether` can no longer observe which block set which bit: a block that sees the first failure exits before reaching its own allocation failure, matching GALATIC's `*run_flag` early exit (`acSpGEMM_SpGEMM.cuh:188-199`). The test now asserts one recorded restart position, a nonzero flag containing only the two defined failure bits, and the unchanged allocation counters instead of a scheduling-dependent per-block bit distribution. Single-bit failure coverage remains in the dedicated pool and pointer restart cases.
+
+### Constant-size status snapshot
+
+`ClMxmStatus` now has one flag slot at offset 0 followed by the six scalar counters, so `total_slots()` is always 7. Each compute attempt and each merge attempt still takes exactly one pinned snapshot, but the read is now constant-size; the host no longer OR-reduces a flag prefix. `reset_flags()` fills only the one flag word. The flag word is read directly for restart decisions and `CL_MXM_CHUNK_FAIL`, matching GALATIC's single `flagsAndListAllocCounters` readback.
 
 ### Reuse
 

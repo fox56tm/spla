@@ -256,7 +256,6 @@ namespace spla {
         }
 
         struct ClMxmStatus {
-            uint       block_count = 0u;
             cl::Buffer storage;
             cl::Buffer flags;
             cl::Buffer chunk_alloc;
@@ -266,12 +265,16 @@ namespace spla {
             cl::Buffer shared_rows_alloc;
             cl::Buffer output_count;
 
+            std::size_t flag_slot() const {
+                return 0u;
+            }
+
             std::size_t total_slots() const {
-                return static_cast<std::size_t>(block_count) + 6u;
+                return output_count_slot() + 1u;
             }
 
             std::size_t chunk_alloc_slot() const {
-                return static_cast<std::size_t>(block_count);
+                return flag_slot() + 1u;
             }
 
             std::size_t chunk_worst_case_slot() const {
@@ -300,17 +303,14 @@ namespace spla {
 
             void reset_flags(cl::CommandQueue& queue) const {
                 const uint pattern = 0u;
-                queue.enqueueFillBuffer(flags, pattern, 0u, static_cast<std::size_t>(block_count) * sizeof(uint));
+                queue.enqueueFillBuffer(flags, pattern, flag_slot() * sizeof(uint), sizeof(uint));
             }
         };
 
-        static inline ClMxmStatus cl_mxm_alloc_status(CLAlloc&          allocator,
-                                                      cl::CommandQueue& queue,
-                                                      uint              block_count) {
+        static inline ClMxmStatus cl_mxm_alloc_status(CLAlloc& allocator, cl::CommandQueue& queue) {
             ClMxmStatus status_layout;
-            status_layout.block_count = block_count;
             status_layout.storage     = cl_mxm_buffer<uint>(allocator, queue, status_layout.total_slots(), 0u);
-            status_layout.flags       = cl_mxm_sub_buffer(status_layout.storage, 0u, static_cast<std::size_t>(block_count) * sizeof(uint));
+            status_layout.flags       = cl_mxm_sub_buffer(status_layout.storage, status_layout.flag_slot() * sizeof(uint), sizeof(uint));
             status_layout.chunk_alloc = cl_mxm_sub_buffer(status_layout.storage, status_layout.chunk_alloc_slot() * sizeof(uint), sizeof(uint));
             status_layout.chunk_worst_case =
                     cl_mxm_sub_buffer(status_layout.storage, status_layout.chunk_worst_case_slot() * sizeof(uint), sizeof(uint));
@@ -524,7 +524,7 @@ namespace spla {
                 return status;
             }
 
-            auto status_layout       = cl_mxm_alloc_status(allocator, queue, block_count);
+            auto status_layout       = cl_mxm_alloc_status(allocator, queue);
             auto output_row_count    = cl_mxm_buffer<uint>(allocator, queue, a_rows, 0u);
             auto shared_rows_tracker = cl_mxm_buffer<uint>(allocator, queue, a_rows, 0u);
 
@@ -600,11 +600,8 @@ namespace spla {
                 if (status != Status::Ok) {
                     return status;
                 }
-                compute_snapshot = status_layout.snapshot(queue, staging);
-                uint combined    = 0u;
-                for (std::size_t i = 0u; i < static_cast<std::size_t>(block_count); ++i) {
-                    combined |= compute_snapshot[i];
-                }
+                compute_snapshot    = status_layout.snapshot(queue, staging);
+                const uint combined = compute_snapshot[status_layout.flag_slot()];
                 if (combined == 0u) {
                     break;
                 }
@@ -803,10 +800,7 @@ namespace spla {
                                         0u,
                                         sizeof(uint));
                 const auto merge_snapshot = status_layout.snapshot(queue, staging);
-                uint       merge_flags    = 0u;
-                for (std::size_t i = 0u; i < static_cast<std::size_t>(block_count); ++i) {
-                    merge_flags |= merge_snapshot[i];
-                }
+                const uint merge_flags    = merge_snapshot[status_layout.flag_slot()];
                 if ((merge_flags & CL_MXM_CHUNK_FAIL) != 0u) {
                     return Status::NotImplemented;
                 }
