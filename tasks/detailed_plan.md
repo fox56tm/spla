@@ -21,7 +21,7 @@ The current merge stage launches all three merge kernels on the single pipeline 
 - `make_source_wait()` blocks every later pipeline-queue command until all three recorded completion events are done.
 - No merge wrapper signature, kernel source, generated header or allocation path changes.
 
-### S2: Enqueue all merge kernels on the three queues and join before the final scan [done PENDING]
+### S2: Enqueue all merge kernels on the three queues and join before the final scan [done 2f06ba36]
 
 **Code:** in `multiply_unfiltered()`, instantiate `ClMxmMergeQueues` once before the merge restart loop. At the top of each restart iteration call `wait_for_source(queue)` after `reset_flags()`. Enqueue `merge_simple` on the simple queue, `merge_max_chunks` on the max-chunks queue and `merge_generalized` on the generalized queue. Replace the existing single-queue operation with `mark_done()` followed by `make_source_wait(queue)` immediately before `cl_mxm_copy_row_counts()`, so `compute_row_offsets()`, the output-count copy, `status_layout.snapshot()` and later CSR assembly observe all three paths. Keep the restart decision, growth, flag reset, buffer sets and case offsets unchanged.
 
@@ -72,4 +72,4 @@ The pipeline queue barrier is placed immediately before `cl_mxm_copy_row_counts(
 
 ## Verification
 
-Focused build and `mxm_pipeline.*` tests after each code-bearing subtask. One commit per subtask, with the `(294-S<n>)` subject format. S1 focused build passed and `mxm_pipeline.overlaps_three_merge_queues` passed. S2 focused build passed and all 10 `mxm_pipeline.*` tests passed. Whole-task review and final gate result are recorded at the end of this plan before integration.
+Focused build and `mxm_pipeline.*` tests after each code-bearing subtask. One commit per subtask, with the `(294-S<n>)` subject format. S1 focused build passed and `mxm_pipeline.overlaps_three_merge_queues` passed. S2 focused build passed and all 10 `mxm_pipeline.*` tests passed. Review finding `(294-R1)`: the S2 heading still carried the placeholder commit hash after its implementation commit; it now records `2f06ba36`. Whole-task review otherwise found no findings. Final gate result is recorded at the end of this plan before integration.
