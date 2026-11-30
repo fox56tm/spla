@@ -240,8 +240,8 @@ namespace spla {
             const auto work_slots = stage_slots;
             const auto scan_slots = local_memory_slots(512u, limits.mem_banks);
 
-            const auto mode = compute_spgemm_part_sort_type_mode(config, rows, cols,
-                                                                 csp_nnz_per_block(config));
+            const auto mode           = compute_spgemm_part_sort_type_mode(config, rows, cols,
+                                                                           csp_nnz_per_block(config));
             const auto index_bytes    = csp_index_bytes(config);
             const auto reference_bits = std::max(16u, csp_bit_width(csp_nnz_per_block(config)));
             const auto reference_bytes =
@@ -254,8 +254,8 @@ namespace spla {
                                                         csp_type_bytes(config.left_type));
 
             const auto comb_current_bytes = current_row_slots * (encoded_row_bytes + index_bytes +
-                                                                csp_type_bytes(config.value_type) +
-                                                                sizeof(std::uint32_t));
+                                                                 csp_type_bytes(config.value_type) +
+                                                                 sizeof(std::uint32_t));
             const auto comb_setup_bytes   = nnz_slots * 2u * sizeof(std::uint32_t);
             const auto comb_bytes         = std::max(comb_current_bytes, comb_setup_bytes);
 

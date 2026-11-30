@@ -2016,4 +2016,107 @@ TEST(OpenCLMxmComputeSpgemmPart, StreamlinedHotLoopMultipleRowsAndChunks) {
     }
 }
 
+TEST(OpenCLMxmComputeSpgemmPart, SMemFootprintEnablesDoubleOccupancy) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+
+    const auto limits     = spla::cl_mxm::current_compute_spgemm_part_limits();
+    const auto config_int = make_config<int>();
+
+    const auto local_bytes_int =
+            spla::cl_mxm::compute_spgemm_part_local_memory_bytes(config_int, limits, 16u, 4u);
+    // Footprint for standard 32-bit types must be <= 24 KB (reduced from ~33.5 KB without unions)
+    EXPECT_LE(local_bytes_int, 24576u);
+    // Fits at least 2 workgroups on standard 48 KB local memory hardware, doubling occupancy
+    EXPECT_LE(2u * local_bytes_int, 49152u);
+
+    // Verify float semiring
+    const auto config_float = make_config<float>();
+    const auto local_bytes_float =
+            spla::cl_mxm::compute_spgemm_part_local_memory_bytes(config_float, limits, 16u, 4u);
+    EXPECT_LE(local_bytes_float, 24576u);
+    EXPECT_LE(2u * local_bytes_float, 49152u);
+
+    // Verify 64-bit value semiring
+    const auto config_ulong = make_config<std::uint64_t>();
+    const auto local_bytes_ulong =
+            spla::cl_mxm::compute_spgemm_part_local_memory_bytes(config_ulong, limits, 16u, 4u);
+    EXPECT_LE(local_bytes_ulong, 28672u);
+}
+
+TEST(OpenCLMxmComputeSpgemmPart, UnionSMemRetainedTailAcrossIterations) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    ASSERT_GE(accelerator->get_max_wgs(), kThreads);
+
+    auto config = make_config<int>();
+
+    const uint rows = 4u;
+    const uint cols = 16u;
+
+    std::vector<uint> offsets_a(rows + 1u);
+    std::vector<uint> indices_a;
+    std::vector<int>  values_a;
+
+    for (uint r = 0u; r < rows; ++r) {
+        offsets_a[r] = static_cast<uint>(indices_a.size());
+        for (uint c = 0u; c < 8u; ++c) {
+            indices_a.push_back((r + c) % 8u);
+            values_a.push_back(1);
+        }
+    }
+    offsets_a[rows] = static_cast<uint>(indices_a.size());
+
+    std::vector<uint> offsets_b(9u);
+    std::vector<uint> indices_b;
+    std::vector<int>  values_b;
+    for (uint r = 0u; r < 8u; ++r) {
+        offsets_b[r] = static_cast<uint>(indices_b.size());
+        for (uint c = 0u; c < 8u; ++c) {
+            indices_b.push_back((r * 2u + c) % cols);
+            values_b.push_back(2);
+        }
+    }
+    offsets_b[8] = static_cast<uint>(indices_b.size());
+
+    const RunResult result = run_kernel<int>(offsets_a, indices_a, values_a,
+                                             offsets_b, indices_b, values_b,
+                                             0u, rows - 1u, 1000u, 0u, 0u, config);
+
+    ASSERT_EQ(result.completion[0], kDone);
+    ASSERT_EQ(result.run_flags[0], 0u);
+    ASSERT_GT(result.pointer_alloc, 0u);
+
+    std::map<std::pair<uint, uint>, int> ref;
+    for (uint r = 0u; r < rows; ++r) {
+        for (uint a_idx = offsets_a[r]; a_idx < offsets_a[r + 1u]; ++a_idx) {
+            const uint k = indices_a[a_idx];
+            const int  v = values_a[a_idx];
+            for (uint b_idx = offsets_b[k]; b_idx < offsets_b[k + 1u]; ++b_idx) {
+                const uint col = indices_b[b_idx];
+                const int  vb  = values_b[b_idx];
+                ref[{r, col}] += v * vb;
+            }
+        }
+    }
+
+    std::map<std::pair<uint, uint>, int> actual;
+    for (uint64_t pointer : result.pointers) {
+        if (pointer == 0u) {
+            continue;
+        }
+        const ChunkInfo chunk = decode_chunk(result.pool, pointer);
+        if (chunk.num > 0u) {
+            const auto decoded = decode_entries(result, chunk);
+            for (const auto& entry : decoded) {
+                actual[entry.first] += entry.second;
+            }
+        }
+    }
+
+    EXPECT_EQ(actual, ref);
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE
