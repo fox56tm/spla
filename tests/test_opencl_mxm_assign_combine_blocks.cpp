@@ -422,4 +422,52 @@ TEST(OpenClAssignCombineBlocks, InvalidArguments) {
               spla::Status::InvalidArgument);
 }
 
+TEST(OpenClAssignCombineBlocks, ExactNRangeBufferEvenN) {
+    ASSERT_TRUE(ensure_opencl());
+    auto*                     accelerator = spla::get_acc_cl();
+    auto&                     queue       = accelerator->get_queue_default();
+    spla::CLAllocLinear       allocator(32u * 1024u * 1024u);
+    const AssignCombineConfig config;
+
+    const uint        n           = 200u;// even n
+    const std::size_t exact_bytes = static_cast<std::size_t>(n) * 2u * sizeof(uint);
+    const std::size_t range_bytes = temp_mem_size_bytes(n);
+    EXPECT_EQ(exact_bytes, range_bytes);
+
+    std::vector<uint> row_ids(n);
+    std::vector<uint> max_per_row(n);
+    std::vector<uint> chunk_counter(n);
+    for (uint i = 0u; i < n; ++i) {
+        row_ids[i]       = (i * 37u) % n;
+        max_per_row[i]   = 1u + (i * 11u) % 63u;
+        chunk_counter[i] = (i % 3u == 0u) ? 2u : (1u + (i % config.merge_max_chunks));
+    }
+
+    auto       rows         = make_buffer(accelerator->get_context(), row_ids);
+    auto       max_rows     = make_buffer(accelerator->get_context(), max_per_row);
+    auto       chunk_buffer = make_buffer(accelerator->get_context(), chunk_counter);
+    cl::Buffer offsets(accelerator->get_context(), CL_MEM_READ_WRITE,
+                       (static_cast<std::size_t>(3u) * n + 1u + n + 1u) * sizeof(uint));
+    cl::Buffer counters(accelerator->get_context(), CL_MEM_READ_WRITE, 4u * sizeof(uint));
+    cl::Buffer ranges(accelerator->get_context(), CL_MEM_READ_WRITE, exact_bytes);
+    const uint fill = 0xffffffffu;
+    queue.enqueueFillBuffer(offsets, fill, 0u, (static_cast<std::size_t>(3u) * n + 2u + n) * sizeof(uint));
+
+    MergeCaseOffsets result;
+    ASSERT_EQ(assign_combine_blocks(queue,
+                                    n,
+                                    ranges,
+                                    range_bytes,
+                                    rows,
+                                    max_rows,
+                                    chunk_buffer,
+                                    offsets,
+                                    counters,
+                                    &allocator,
+                                    config,
+                                    result),
+              spla::Status::Ok);
+    EXPECT_GT(result.shared_rows_simple + result.shared_rows_max_chunks + result.shared_rows_generalized, 0u);
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE

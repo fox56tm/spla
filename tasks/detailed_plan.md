@@ -54,26 +54,26 @@ Task: "Fix range_out buffer off-by-one failure in assign_combine_blocks:
 
 ---
 
-### S2: Add unit tests for exact-n ranges buffer in scan and pipeline assign_combine_blocks [in_progress]
+### S2: Add unit tests for exact-n ranges buffer in scan and pipeline assign_combine_blocks [done]
 
 **Code:**
 - In `spla/tests/test_opencl_mxm_assign_combine_scan.cpp`:
-  - Add test verifying `scan_block_marker_pairs` and `scan_block_markers` with a `ranges` buffer of exact size `n` (without `+ 1u` padding).
+  - Added unit test `OpenClAssignCombineScan.ExactSizeRangesBuffer` verifying `scan_block_marker_pairs` and `scan_block_markers` with a `ranges` buffer of exact size `n` (without `+ 1u` padding).
 - In `spla/tests/test_opencl_mxm_assign_combine_blocks.cpp`:
-  - Add test verifying `assign_combine_blocks` with exact size buffer and even `n`.
+  - Added unit test `OpenClAssignCombineBlocks.ExactNRangeBufferEvenN` verifying `assign_combine_blocks` with exact size buffer and even `n`.
 
 **Tests:**
-- Run `test_opencl_mxm_assign_combine_scan` and `test_opencl_mxm_assign_combine_blocks`.
+- Ran `test_opencl_mxm_assign_combine_scan` and `test_opencl_mxm_assign_combine_blocks` (all tests passed).
 
 **Docs:**
-- Update `tasks/detailed_plan.md`.
+- Updated `tasks/detailed_plan.md`.
 
 **Spec:**
 - Unit tests verify that scan and assign-combine operations succeed when `ranges` buffer is sized to exactly `n` slots.
 
 ---
 
-### S3: Final quality checks, review, and integration [pending]
+### S3: Final quality checks, review, and integration [in_progress]
 
 **Code:**
 - Run clang-format v21 check over all C/C++ sources (`find include src tests examples ... -print0 | xargs -0 clang-format --dry-run -Werror`).

@@ -423,4 +423,42 @@ TEST(OpenClAssignCombineScan, CarryAcrossWorkgroups) {
     EXPECT_EQ(device_values, expected);
 }
 
+TEST(OpenClAssignCombineScan, ExactSizeRangesBuffer) {
+    ASSERT_TRUE(ensure_opencl());
+    auto*               accelerator = spla::get_acc_cl();
+    auto&               queue       = accelerator->get_queue_default();
+    spla::CLAllocLinear allocator(8u * 1024u * 1024u);
+
+    const uint             n = 256u;
+    const AssignScanConfig config;
+    std::vector<uint>      row_ids(n);
+    std::vector<uint>      counts(n);
+    for (uint i = 0u; i < n; ++i) {
+        row_ids[i] = (i * 17u) % n;
+        counts[i]  = 1u + (i % 7u);
+    }
+
+    auto rows          = make_buffer(accelerator->get_context(), row_ids);
+    auto counts_buffer = make_buffer(accelerator->get_context(), counts);
+
+    // Exact size n without + 1u padding
+    cl::Buffer ranges(accelerator->get_context(), CL_MEM_READ_WRITE,
+                      static_cast<std::size_t>(n) * sizeof(AssignRange));
+    ASSERT_EQ(scan_block_ranges(queue, n, rows, counts_buffer, rows, ranges, config, &allocator), spla::Status::Ok);
+
+    cl::Buffer block_offsets(accelerator->get_context(), CL_MEM_READ_WRITE,
+                             (static_cast<std::size_t>(n) + 1u) * sizeof(uint));
+    cl::Buffer counters(accelerator->get_context(), CL_MEM_READ_WRITE, 4u * sizeof(uint));
+    ASSERT_EQ(scan_block_markers(queue, n, rows, rows, ranges, block_offsets, counters, config, &allocator),
+              spla::Status::Ok);
+
+    // Exact size n without + 1u padding for range_pairs (2u * sizeof(uint))
+    cl::Buffer range_pairs(accelerator->get_context(), CL_MEM_READ_WRITE,
+                           static_cast<std::size_t>(n) * 2u * sizeof(uint));
+    ASSERT_EQ(scan_block_range_pairs(queue, n, rows, counts_buffer, rows, range_pairs, config, &allocator),
+              spla::Status::Ok);
+    ASSERT_EQ(scan_block_marker_pairs(queue, n, rows, rows, range_pairs, block_offsets, counters, config, &allocator),
+              spla::Status::Ok);
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE
