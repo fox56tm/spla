@@ -6,6 +6,7 @@
 #include <opencl/cl_mxm_pipeline.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -270,6 +271,43 @@ TEST(mxm_pipeline, packs_status_slots) {
     fill_view(status.flags, 0xA5A5A5A5u, 1u);
     status.reset_flags(queue);
     EXPECT_EQ(status.snapshot(queue, staging)[status.flag_slot()], 0u);
+}
+
+TEST(mxm_pipeline, overlaps_three_merge_queues) {
+    ASSERT_TRUE(ensure_opencl());
+    auto& queue = spla::get_acc_cl()->get_queue_default();
+    auto  merge = spla::cl_mxm::ClMxmMergeQueues(queue);
+
+    EXPECT_EQ(merge.size(), spla::cl_mxm::CL_MXM_MERGE_QUEUE_COUNT);
+    EXPECT_NE(merge.simple().get(), merge.max_chunks().get());
+    EXPECT_NE(merge.simple().get(), merge.generalized().get());
+    EXPECT_NE(merge.max_chunks().get(), merge.generalized().get());
+
+    auto       allocator = spla::CLAllocGeneral();
+    auto       staging   = spla::cl_mxm::ClMxmStaging(spla::get_acc_cl()->get_context());
+    const auto source    = spla::cl_mxm::cl_mxm_buffer<uint>(allocator, queue, 1u, 0u);
+    queue.enqueueFillBuffer(source, 17u, 0u, sizeof(uint));
+    merge.wait_for_source(queue);
+
+    std::array<cl::CommandQueue*, 3u> merge_queues{&merge.simple(), &merge.max_chunks(), &merge.generalized()};
+    for (auto* merge_queue : merge_queues) {
+        EXPECT_EQ(spla::cl_mxm::cl_mxm_read<uint>(*merge_queue, staging, source, 1u),
+                  std::vector<uint>{17u});
+    }
+
+    std::array<cl::Buffer, 3u> outputs;
+    for (uint i = 0u; i < spla::cl_mxm::CL_MXM_MERGE_QUEUE_COUNT; ++i) {
+        const uint pattern = 20u + i;
+        outputs[i]         = spla::cl_mxm::cl_mxm_buffer<uint>(allocator, queue, 1u, 0u);
+        merge_queues[i]->enqueueFillBuffer(outputs[i], pattern, 0u, sizeof(uint));
+    }
+    merge.mark_done();
+    merge.make_source_wait(queue);
+
+    for (uint i = 0u; i < spla::cl_mxm::CL_MXM_MERGE_QUEUE_COUNT; ++i) {
+        EXPECT_EQ(spla::cl_mxm::cl_mxm_read<uint>(queue, staging, outputs[i], 1u),
+                  std::vector<uint>{20u + i});
+    }
 }
 
 TEST(mxm_pipeline, multiplies_small_matrices) {

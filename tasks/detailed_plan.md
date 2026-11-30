@@ -1,74 +1,71 @@
-# Detailed plan: align OpenCL mxm run-flag readback with GALATIC (task #293)
+# Detailed plan: overlap OpenCL mxm merge paths on three queues (task #294)
 
-Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/293-single-run-flag`, created from `mxm-opencl`.
+Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/294-three-merge-queues`, created from `mxm-opencl`.
 
-Task: "I think in cl_mxm_pipeline: the OpenCL pipeline replaces GALATIC’s single per-restart flag word with per-compute-block flags, forcing an O(block_count) device-to-host readback, host-side OR reduction, and fill-buffer reset on every restart instead of a constant-size read." The confirmed divergence is in the compute stage: `mxm_compute_spgemm_part.cl` indexes `run_flags[group]` (`GALATIC/include/device/acSpGEMM_SpGEMM.cuh:188` reads the one shared `*run_flag`), while `ClMxmStatus` allocates `block_count` flag slots, reads `block_count + 6` words per stage and OR-reduces the flag prefix on the host (`cl_mxm_pipeline.hpp:269,297,603-607,805-809`). The merge kernels already consume one flag word. The port will use one shared flag word for compute and merge, making every status read a constant 7 words.
+Task: "in cl_mxm_pipeline.hpp:697-790, enqueue the simple, max-chunks and generalized merge kernels on three separate OpenCL queues so they can overlap like GALATIC’s three CUDA streams, with events making all three wait for compute/assign and the final scan/status read wait for all three."
 
-### S1: Use one shared run flag in the compute kernel and wrapper
+The current merge stage launches all three merge kernels on the single pipeline queue, so they serialize. GALATIC creates three merge streams (`GALATIC/source/device/Multiply.cuh:207-215`) and launches SIMPLE on stream 0 (`:465-508`), MAX_CHUNKS on stream 1 (`:511-536`) and GENERALIZED on stream 2 (`:539-566`). The port will mirror that with three in-order OpenCL queues and explicit events: one marker on the pipeline queue after compute/assign, a wait barrier on each merge queue before its kernel, one completion marker per merge queue, and one barrier on the pipeline queue before the row-count copy, scan and status read.
 
-**Code:** in `src/opencl/kernels/mxm_compute_spgemm_part.cl`, replace every `run_flags + group` / `run_flags[group]` access with the single shared word (the `status_mask` injection, the chunk-allocation and pointer-allocation failure bits in `csp_emit_chunk_range()` and the kernel, and the initial run-flag read). Regenerate `src/opencl/generated/auto_mxm_compute_spgemm_part.hpp` with `python ./generate.py` after editing the `.cl` source; never edit the generated header by hand. In `src/opencl/cl_mxm_compute_spgemm_part.hpp`, change `validate_compute_spgemm_part_buffers()` to require one scalar slot for `run_flags` instead of `block_count` slots; keep the per-block `completion_status` and `chunk_counter` buffers unchanged because they carry per-block restart progress. Reuse the existing `atomic_or`, `cl::Buffer` binding and generated-kernel workflow; introduce no new kernel, allocator or host type.
+### S1: Add a reusable three-queue merge group with event barriers
 
-**Tests:** in `tests/test_opencl_compute_spgemm_part.cpp`, reuse the existing `make_buffers()` / `read_result()` / `run_kernel()` harness with a one-word run-flag buffer; change multi-block assertions that indexed `result.run_flags[block]` to the shared word, make the multi-block OOM test assert both failure bits in the shared word rather than a per-block distribution, and remove the redundant one-word-flag validation case that the generic buffer-clearing loop already covers. Keep `StatusMaskStopsBeforeAnyWork` as a multi-block shared-flag regression: a single injected bit must stop every block, leave all per-block completion statuses untouched for a later retry and publish no output.
+**Code:** in `src/opencl/cl_mxm_pipeline.hpp`, add a private `ClMxmMergeQueues` helper next to `ClMxmStaging`. Construct three `cl::CommandQueue` objects from the source queue's context, device and properties, mirroring `CLAccelerator::set_queues_count()`; expose accessors for the simple, max-chunks and generalized queues. Provide `wait_for_source()` (record a marker on the source queue and enqueue a barrier with that event on all three merge queues), `mark_done()` (record one completion marker on each merge queue) and `make_source_wait()` (enqueue a barrier on the source queue with all three completion events). Add a `CL_MXM_MERGE_QUEUE_COUNT` constant as the single source of truth for the queue/event count. Reuse OpenCL 1.2 markers/barriers already available through `CL/opencl.hpp`; do not add wrapper parameters, new kernels, generated sources, CMake targets or public APIs.
 
-**Docs:** record in this plan that the compute run flag is one shared word, matching GALATIC's `currentFlag`, and that no public C/C++ or Python API changes (kernel and private wrapper only, so no Doxygen/pdoc action).
+**Tests:** in `tests/test_opencl_mxm_pipeline.cpp`, add a focused `mxm_pipeline.overlaps_three_merge_queues` case that constructs the helper from the default queue, asserts three distinct queue handles, asserts `wait_for_source()` orders a source-queue fill ahead of reads from all three merge queues, and asserts `mark_done()` plus `make_source_wait()` orders writes from all three merge queues ahead of the source-queue status read via the existing pinned staging helper. Keep the case host-only apart from its OpenCL buffers.
 
-**Spec:**
-- Every block reads the same flag word at kernel entry; a nonzero word means GALATIC's `0xFFFFFFFF` skip state for that block.
-- Failure bits from any block are atomic-ORed into the one word; no block writes run flags by plain store.
-- `validate_compute_spgemm_part_buffers()` accepts a one-word `run_flags` buffer for any block count and still rejects a missing buffer.
-- `completion_status`, `chunk_counter`, chunk and pointer counters keep their existing per-block or scalar shapes.
-- All existing compute correctness, restart and OOM coverage stays enabled with assertions adapted to the shared word.
-
-### S2: Shrink the pipeline status snapshot to constant size
-
-**Code:** in `src/opencl/cl_mxm_pipeline.hpp`, change `ClMxmStatus` from `block_count` flag slots to one flag slot at offset 0, expose a `flag_slot()` accessor as the single source of truth for the flag index, and make `total_slots()`, `cl_mxm_alloc_status()` and `reset_flags()` use the single slot. In `multiply_unfiltered()`, replace the host OR loop after each compute and merge snapshot by reading `compute_snapshot[status_layout.flag_slot()]` / `merge_snapshot[status_layout.flag_slot()]`. Reuse `cl_mxm_sub_buffer()`, `cl_mxm_buffer()`, `ClMxmStaging`, `ClMxmRestartState` and the existing snapshot calls; change no restart growth logic, merge buffers, public adapter or CSR assembly.
-
-**Tests:** in `tests/test_opencl_mxm_pipeline.cpp`, update `packs_status_slots` to assert 7 total slots for any block count, the exact slot indices, a one-word `flags` view, a snapshot of seven words and a `reset_flags()` poison-clearing check. Keep all existing product, cancellation, direct-chunk, empty-input and identity-valued-output cases unchanged so the end-to-end result is checked against the reference.
-
-**Docs:** record in this plan that each compute/merge stage now performs one constant-size pinned status read and one one-word device fill instead of an O(block_count) read, host OR reduction and fill.
+**Docs:** record in this plan that the helper mirrors GALATIC's three merge streams and that no public C/C++ or Python API changes occur (private pipeline header and focused test only).
 
 **Spec:**
-- `ClMxmStatus::total_slots()` is 7 regardless of `block_count`; `flags` is a one-word sub-buffer at slot 0 and all other slot indices shift by `1 - block_count`.
-- The status snapshot is read exactly once per compute attempt and once per merge attempt, as before, but carries seven words.
-- No host-side OR reduction remains; the flag word is used directly for restart decisions and for `CL_MXM_CHUNK_FAIL`.
-- `reset_flags()` fills one word; merge kernels keep receiving the same one-word view.
-- Final CSR dimensions and values are unchanged from the pre-change pipeline.
+- Exactly three distinct in-order queues are created with the same properties as the pipeline queue.
+- `wait_for_source()` makes every merge queue wait for all work previously enqueued on the pipeline queue, including compute and assign.
+- `mark_done()` captures completion of all commands previously enqueued on each merge queue.
+- `make_source_wait()` blocks every later pipeline-queue command until all three recorded completion events are done.
+- No merge wrapper signature, kernel source, generated header or allocation path changes.
+
+### S2: Enqueue all merge kernels on the three queues and join before the final scan
+
+**Code:** in `multiply_unfiltered()`, instantiate `ClMxmMergeQueues` once before the merge restart loop. At the top of each restart iteration call `wait_for_source(queue)` after `reset_flags()`. Enqueue `merge_simple` on the simple queue, `merge_max_chunks` on the max-chunks queue and `merge_generalized` on the generalized queue. Replace the existing single-queue operation with `mark_done()` followed by `make_source_wait(queue)` immediately before `cl_mxm_copy_row_counts()`, so `compute_row_offsets()`, the output-count copy, `status_layout.snapshot()` and later CSR assembly observe all three paths. Keep the restart decision, growth, flag reset, buffer sets and case offsets unchanged.
+
+**Tests:** keep all existing `mxm_pipeline.*` product, cancellation, direct-chunk, empty-input, identity-valued-output and overflow cases enabled unchanged; add no new product case. The new S1 case plus the unchanged end-to-end cases verify queue identities, event ordering and final results.
+
+**Docs:** record in this plan that the final pinned status read is the join point for all three merge queues, matching GALATIC's implicit default-stream synchronization after its merge streams.
+
+**Spec:**
+- All three merge wrappers are called with their own `cl::CommandQueue&` inside each restart iteration.
+- Each restart iteration records three completion events even when a category has zero rows.
+- The pipeline queue does not proceed to row-count copy, scan or status snapshot until all three completion events are satisfied.
+- The restart flags, counters, chunk ownership and output CSR values are unchanged from the pre-change pipeline.
 
 ### S3: Review, final gate and task completion
 
-**Code:** update `tasks/global_plan.md` with T24 and mark it `[done #293]` only after this final subtask is integrated. No production code change in this subtask.
+**Code:** update `tasks/global_plan.md` with T25 and mark it `[done #294]` only after this final subtask is integrated. No production code change in this subtask.
 
 **Tests:** after all code-bearing subtasks are committed, perform whole-repo review against `mxm-opencl` until zero findings, then run the full quality gate from `DEVELOPMENT.md`: Release build, full `python ./run_tests.py --build-dir=build`, clang-format v21 dry-run over `include/ src/ tests/ examples/`, `doxygen Doxyfile` and `SPLA_DOCS=true pdoc -o pydocs python/pyspla`.
 
-**Docs:** record the review and gate result in this plan, mirror the final detailed plan to issue #293 and the final global plan to hub #251, and keep `Algorithm Semantics.md` unchanged because this is a readback/parity fix, not a semantics change.
+**Docs:** record the review and gate result in this plan, mirror the final detailed plan to issue #294 and the final global plan to hub #251, and keep `Algorithm Semantics.md` unchanged because this is an execution/queue parity fix, not a semantics change.
 
 **Spec:**
-- The final `(293-S3)` commit carries standalone `Closes #293`; it does not close hub #251 because other tasks of the batch remain open.
-- After the review and gate pass, fast-forward the feature branch into `mxm-opencl`, push the stacked integration branch and delete the feature branch.
+- The final `(294-S3)` commit carries standalone `Closes #294`; it does not close hub #251 because other tasks of the batch remain open.
+- After the review and gate pass, fast-forward the feature branch into `mxm-opencl` and delete the feature branch.
 - No pull request to `main` is opened.
 
 ## Design notes
 
 ### User decisions (verbatim)
 
-- "Align as new task (Recommended)"
+- The task was logged as a separate task in the existing `mxm-opencl` hub following the established per-fix workflow.
 
-### GALATIC run-flag semantics
+### GALATIC stream semantics
 
-`GALATIC/source/device/Multiply.cuh:374-376` points every block at the same `currentFlag` word for a restart, launches all blocks with that pointer (`:399-444`), copies back the constant-size flags+counters array once per attempt (`:569-571`) and tests only `flagsAndListAllocCounters[run + chunk_pointer_restart_run]`. In the kernel, `GALATIC/include/device/acSpGEMM_SpGEMM.cuh:188` reads `*run_flag` and treats any nonzero value as `0xFFFFFFFF` (stop this block); failure paths OR bits into that same word. Per-block restart progress stays in `completion_status[blockIdx.x]`. The port keeps that split: one shared run flag plus per-block completion status.
+GALATIC uses the default stream for block-start estimation, SpGEMM compute and assignment, then launches the three merge cases on three non-default streams (`Multiply.cuh:204-215,465-566`). Its subsequent `cudaMemcpy` of `flagsAndListAllocCounters` (`:569-571`) and `computeRowOffsets` on the default stream (`:712`) observe all merge work because the legacy default stream synchronizes with other blocking streams. OpenCL has no such implicit cross-queue ordering, so the port uses explicit marker/barrier events.
 
-### Shared run flag observability
+### Event placement
 
-With one shared word, `BothOomBitsTogether` can no longer observe which block set which bit, so it asserts the exact combined failure word, one recorded restart position and the unchanged allocation counters instead of a scheduling-dependent per-block bit distribution. A block that stops because another block set the shared flag returns without writing `completion_status`, matching GALATIC's `*run_flag` early return (`acSpGEMM_SpGEMM.cuh:188-199`); otherwise a stopped block would publish `0xFFFFFFFF` and skip its work forever after the host clears the flag for a retry. `StatusMaskStopsBeforeAnyWork` uses two blocks to assert that no completion status is overwritten by a global stop. Single-bit failure coverage remains in the dedicated pool and pointer restart cases.
-
-### Constant-size status snapshot
-
-`ClMxmStatus` now has one flag slot at offset 0 followed by the six scalar counters, so `total_slots()` is always 7. Each compute attempt and each merge attempt still takes exactly one pinned snapshot, but the read is now constant-size; the host no longer OR-reduces a flag prefix. `reset_flags()` fills only the one flag word. The flag word is read directly for restart decisions and `CL_MXM_CHUNK_FAIL`, matching GALATIC's single `flagsAndListAllocCounters` readback.
+One marker on the pipeline queue after `reset_flags()` is enough to cover compute and assign because that queue is in-order. Each merge queue gets a barrier waiting on that marker before its kernel and a marker after its kernel. The pipeline queue gets a barrier waiting on all three completion markers before `cl_mxm_copy_row_counts()`; from that point its in-order execution covers the scan, status snapshot and CSR assembly. Recording completion markers even for empty merge categories keeps the join shape constant, matching the always-created GALATIC streams.
 
 ### Reuse
 
-- Reuse the existing `atomic_or` OpenCL primitive (direct analog of GALATIC's `atomicOr`), the existing `cl_mxm_sub_buffer()`, `cl_mxm_buffer()` and `ClMxmStaging` helpers, the existing focused-test harnesses, and `generate.py` for embedded kernel sources. No CUB primitive is involved in this readback path; no naive replacement is introduced.
+- Reuse the three existing merge wrappers unchanged, the queue construction pattern from `CLAccelerator::set_queues_count()`, OpenCL 1.2 marker/barrier primitives from `CL/opencl.hpp`, the existing `ClMxmStaging`, `ClMxmStatus::snapshot()` and focused test harness. No CUB primitive is involved in this queue path; no naive replacement is introduced.
 
 ## Verification
 
-Focused build and `OpenCLMxmComputeSpgemmPart.*` / `mxm_pipeline.*` tests after each code-bearing subtask. One commit per subtask, with the `(293-S<n>)` subject format. Whole-task review found two issues: `(293-R1)` made `reset_flags()` fill the one-word view from its own origin instead of offsetting by the slot index again, and `(293-R2)` stopped a globally-halted block from publishing `0xFFFFFFFF` into its completion status, added a multi-block stop assertion and strengthened the both-OOM assertion to both bits. Re-review reached zero findings. Final gate from `DEVELOPMENT.md`: `python ./build.py --build-dir=build --build-type=Release --tests=YES`, `python ./run_tests.py --build-dir=build`, clang-format v21 dry-run over `include/ src/ tests/ examples/`, `doxygen Doxyfile`, and `SPLA_DOCS=true pdoc -o pydocs python/pyspla`. Final gate result: build exit 0, 29 suites / 388 tests passed with 0 `FAILED` and 0 skipped, clang-format v21.1.0 clean, Doxygen and pdoc exit 0. After the gate, fast-forward the task into `mxm-opencl` and mark T24 `[done #293]` in `tasks/global_plan.md`.
+Focused build and `mxm_pipeline.*` tests after each code-bearing subtask. One commit per subtask, with the `(294-S<n>)` subject format. S1 focused build passed and `mxm_pipeline.overlaps_three_merge_queues` passed. Whole-task review and final gate result are recorded at the end of this plan before integration.

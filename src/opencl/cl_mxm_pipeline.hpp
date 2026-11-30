@@ -25,6 +25,7 @@
 #include <spla/config.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -43,10 +44,12 @@ namespace spla {
         static constexpr uint CL_MXM_MAX_CHUNKS                 = 16u;
         static constexpr uint CL_MXM_MAX_CHUNKS_GENERALIZED     = 256u;
         static constexpr uint CL_MXM_PATH_OPTIONS               = 8u;
+        static constexpr uint CL_MXM_MERGE_QUEUE_COUNT          = 3u;
         static constexpr uint CL_MXM_RESTART_LIMIT              = 128u;
-        static constexpr uint CL_MXM_POOL_FAIL                  = 0x1u;
-        static constexpr uint CL_MXM_POINTER_FAIL               = 0x2u;
-        static constexpr uint CL_MXM_CHUNK_FAIL                 = 0x4u;
+
+        static constexpr uint CL_MXM_POOL_FAIL    = 0x1u;
+        static constexpr uint CL_MXM_POINTER_FAIL = 0x2u;
+        static constexpr uint CL_MXM_CHUNK_FAIL   = 0x4u;
 
         static inline uint cl_mxm_bit_width(uint value) {
             uint bits = 0u;
@@ -205,6 +208,61 @@ namespace spla {
             cl::Context context;
             cl::Buffer  buffer;
             std::size_t bytes = 0u;
+        };
+
+        class ClMxmMergeQueues {
+        public:
+            explicit ClMxmMergeQueues(cl::CommandQueue& source) {
+                const auto context    = source.getInfo<CL_QUEUE_CONTEXT>();
+                const auto device     = source.getInfo<CL_QUEUE_DEVICE>();
+                const auto properties = source.getInfo<CL_QUEUE_PROPERTIES>();
+                for (auto& queue : queues) {
+                    queue = cl::CommandQueue(context, device, properties);
+                }
+            }
+
+            cl::CommandQueue& simple() {
+                return queues[0u];
+            }
+
+            cl::CommandQueue& max_chunks() {
+                return queues[1u];
+            }
+
+            cl::CommandQueue& generalized() {
+                return queues[2u];
+            }
+
+            void wait_for_source(cl::CommandQueue& source) {
+                cl::Event ready;
+                source.enqueueMarkerWithWaitList(nullptr, &ready);
+                const std::vector<cl::Event> wait_for{ready};
+                for (auto& queue : queues) {
+                    queue.enqueueBarrierWithWaitList(&wait_for, nullptr);
+                }
+            }
+
+            void mark_done() {
+                done.clear();
+                done.reserve(queues.size());
+                for (auto& queue : queues) {
+                    cl::Event event;
+                    queue.enqueueMarkerWithWaitList(nullptr, &event);
+                    done.push_back(event);
+                }
+            }
+
+            void make_source_wait(cl::CommandQueue& source) {
+                source.enqueueBarrierWithWaitList(&done, nullptr);
+            }
+
+            std::size_t size() const {
+                return queues.size();
+            }
+
+        private:
+            std::array<cl::CommandQueue, CL_MXM_MERGE_QUEUE_COUNT> queues;
+            std::vector<cl::Event>                                 done;
         };
 
         template<typename T>
