@@ -190,7 +190,8 @@ __kernel void spla_chunk_complete_test_kernel(__global uint*   g_chunk_alloc,
                                               __global uint*   g_status,
                                               __global uint*   g_results,
                                               __global int*    g_remaining,
-                                              const uint       pool_bytes) {
+                                              const uint       pool_bytes,
+                                              const uint       segment) {
     const uint lid = get_global_id(0);
     int        remaining = 1000;
     const uint result = spla_chunk_complete_alloc(1u,
@@ -202,7 +203,8 @@ __kernel void spla_chunk_complete_test_kernel(__global uint*   g_chunk_alloc,
                                                   pool_bytes,
                                                   &remaining,
                                                   g_status,
-                                                  1);
+                                                  1,
+                                                  segment);
     g_results[lid]   = result;
     g_remaining[lid] = remaining;
 }
@@ -541,7 +543,7 @@ __kernel void spla_chunk_shared_row_concurrent_kernel(__global uchar* g_pool,
         uint                       chunk_alloc;
     };
 
-    CompleteCaseResult run_complete_case(const uint capacity, const uint pool_bytes, const uint work_items) {
+    CompleteCaseResult run_complete_case(const uint capacity, const uint pool_bytes, const uint work_items, const uint segment = 0u) {
         auto&                            queue  = spla::get_acc_cl()->get_queue_default();
         const auto                       config = make_chunk_config();
         const std::vector<uint>          zero_u(1u, 0u);
@@ -564,6 +566,7 @@ __kernel void spla_chunk_shared_row_concurrent_kernel(__global uchar* g_pool,
         kernel.setArg(6, results);
         kernel.setArg(7, remaining);
         kernel.setArg(8, pool_bytes);
+        kernel.setArg(9, segment);
         queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(work_items), cl::NDRange(1u));
 
         CompleteCaseResult result;
@@ -841,6 +844,21 @@ TEST(chunk, complete_alloc_pool_overflow) {
     EXPECT_EQ(result.status, 0x1u);
     EXPECT_EQ(result.remaining, (std::vector<int>{1000 - static_cast<int>(size)}));
     EXPECT_EQ(result.chunk_alloc, size);
+}
+
+TEST(chunk, complete_alloc_packs_segment_and_offset) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+    const auto result = run_complete_case(2u, 512u, 1u, 5u);
+
+    EXPECT_EQ(result.results, (std::vector<uint>{16u}));
+    const std::uint64_t expected_ptr = (5ull << 32) | 16ull;
+    EXPECT_EQ(result.pointers[0], expected_ptr);
+    EXPECT_EQ(result.pointers[1], 0u);
+    EXPECT_EQ(result.pointer_alloc, 1u);
+    EXPECT_EQ(result.pointer_pos, 0u);
+    EXPECT_EQ(result.status, 0u);
 }
 
 TEST(chunk, direct_alloc_success) {

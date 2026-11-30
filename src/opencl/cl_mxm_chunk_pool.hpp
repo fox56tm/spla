@@ -4,20 +4,25 @@
 #include <opencl/cl_alloc.hpp>
 #include <opencl/cl_mxm_chunk_estimate.hpp>
 
+#include <vector>
+
 namespace spla {
     namespace cl_mxm {
 
         struct ChunkPool {
-            cl::Buffer        chunk_storage;
-            cl::Buffer        chunk_pointers;
-            ChunkPoolEstimate estimate;
+            std::vector<cl::Buffer> chunk_storage;
+            cl::Buffer              chunk_pointers;
+            ChunkPoolEstimate       estimate;
         };
 
         static inline void free_chunk_pool(ChunkPool& pool, CLAlloc& allocator) {
-            if (pool.chunk_storage.get() != nullptr) {
-                allocator.free(pool.chunk_storage);
-                pool.chunk_storage = cl::Buffer();
+            for (auto& buffer : pool.chunk_storage) {
+                if (buffer.get() != nullptr) {
+                    allocator.free(buffer);
+                    buffer = cl::Buffer();
+                }
             }
+            pool.chunk_storage.clear();
             if (pool.chunk_pointers.get() != nullptr) {
                 allocator.free(pool.chunk_pointers);
                 pool.chunk_pointers = cl::Buffer();
@@ -38,7 +43,7 @@ namespace spla {
             try {
 #endif
                 if (estimate.chunk_pool_bytes != 0) {
-                    pool.chunk_storage = allocator.alloc(estimate.chunk_pool_bytes);
+                    pool.chunk_storage.push_back(allocator.alloc(estimate.chunk_pool_bytes));
                 }
                 if (estimate.chunk_pointer_bytes != 0) {
                     pool.chunk_pointers = allocator.alloc(estimate.chunk_pointer_bytes);

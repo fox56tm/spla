@@ -369,7 +369,8 @@ static int csp_emit_chunk_range(volatile __local CspCommon* common,
                                                                capacity,
                                                                &worstcase_rem,
                                                                 run_flags,
-                                                                1);
+                                                                1,
+                                                                0u);
         if (common->chunk_start_offset == CHUNK_INVALID_OFFSET) {
             completion_status[group] = runflag;
             chunk_counter[group]     = common->chunk_counter;

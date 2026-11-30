@@ -103,18 +103,50 @@ TEST(pool, allocates_estimated_sizes) {
     ChunkPool     pool;
     ASSERT_EQ(allocate_chunk_pool(estimate, counting, pool), spla::Status::Ok);
 
-    ASSERT_NE(pool.chunk_storage.get(), nullptr);
+    ASSERT_FALSE(pool.chunk_storage.empty());
+    ASSERT_NE(pool.chunk_storage.front().get(), nullptr);
     ASSERT_NE(pool.chunk_pointers.get(), nullptr);
-    EXPECT_EQ(pool.chunk_storage.getInfo<CL_MEM_SIZE>(), estimate.chunk_pool_bytes);
+    EXPECT_EQ(pool.chunk_storage.front().getInfo<CL_MEM_SIZE>(), estimate.chunk_pool_bytes);
     EXPECT_EQ(pool.chunk_pointers.getInfo<CL_MEM_SIZE>(), estimate.chunk_pointer_bytes);
     EXPECT_EQ(pool.estimate.expected_nnz, 10000000u);
 
     free_chunk_pool(pool, counting);
-    EXPECT_EQ(pool.chunk_storage.get(), nullptr);
+    EXPECT_TRUE(pool.chunk_storage.empty());
     EXPECT_EQ(pool.chunk_pointers.get(), nullptr);
     EXPECT_EQ(counting.free_calls(), 2);
     free_chunk_pool(pool, counting);
     EXPECT_EQ(counting.free_calls(), 2);
+    allocator->free_all();
+}
+
+TEST(pool, multi_segment_storage_and_free) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    auto* acc       = spla::get_acc_cl();
+    auto* allocator = acc->get_alloc_tmp();
+    auto  input     = make_input(3, 4, 4, 2, 6, 5, 4, 4, device_global_bytes(acc));
+
+    ChunkPoolEstimate estimate;
+    ASSERT_EQ(estimate_chunk_pool(input, ChunkPoolTraits{}, estimate), spla::Status::Ok);
+    ASSERT_FALSE(estimate.is_zero);
+
+    CountingAlloc counting(*allocator);
+    ChunkPool     pool;
+    ASSERT_EQ(allocate_chunk_pool(estimate, counting, pool), spla::Status::Ok);
+    ASSERT_EQ(pool.chunk_storage.size(), 1u);
+
+    // Simulate appending two more segments on restart
+    pool.chunk_storage.push_back(counting.alloc(estimate.chunk_pool_bytes));
+    pool.chunk_storage.push_back(counting.alloc(estimate.chunk_pool_bytes));
+    EXPECT_EQ(pool.chunk_storage.size(), 3u);
+
+    free_chunk_pool(pool, counting);
+    EXPECT_TRUE(pool.chunk_storage.empty());
+    EXPECT_EQ(pool.chunk_pointers.get(), nullptr);
+    // 3 chunk segments + 1 pointer buffer freed = 4 free calls
+    EXPECT_EQ(counting.free_calls(), 4);
     allocator->free_all();
 }
 
@@ -133,7 +165,7 @@ TEST(pool, zero_plan_allocates_nothing) {
 
     ChunkPool pool;
     ASSERT_EQ(allocate_chunk_pool(estimate, *allocator, pool), spla::Status::Ok);
-    EXPECT_EQ(pool.chunk_storage.get(), nullptr);
+    EXPECT_TRUE(pool.chunk_storage.empty());
     EXPECT_EQ(pool.chunk_pointers.get(), nullptr);
     EXPECT_TRUE(pool.estimate.is_zero);
 

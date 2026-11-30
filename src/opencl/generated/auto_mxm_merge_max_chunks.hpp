@@ -763,6 +763,18 @@ static inline bool spla_chunk_alloc(const uint          count,
     return *chunk_offset + size <= pool_bytes;
 }
 
+static inline ulong spla_chunk_pack_pointer(const uint segment, const uint offset) {
+    return (((ulong) segment) << 32) | (ulong) offset;
+}
+
+static inline uint spla_chunk_pointer_segment(const ulong ptr) {
+    return (uint) (ptr >> 32);
+}
+
+static inline uint spla_chunk_pointer_offset(const ulong ptr) {
+    return (uint) ptr;
+}
+
 static inline uint spla_chunk_complete_alloc(const uint       count,
                                              __global uint*   chunk_alloc,
                                              __global uint*   chunk_pointer_alloc,
@@ -772,7 +784,8 @@ static inline uint spla_chunk_complete_alloc(const uint       count,
                                              const uint       pool_bytes,
                                              __private int*   worstcase_rem,
                                              __global uint*   status,
-                                             const int        next_pointers) {
+                                             const int        next_pointers,
+                                             const uint       segment) {
     uint offset = CHUNK_INVALID_OFFSET;
     if (!spla_chunk_alloc(count, chunk_alloc, pool_bytes, &offset, worstcase_rem, next_pointers)) {
         atomic_or(status, CHUNK_FAIL_POOL);
@@ -788,7 +801,7 @@ static inline uint spla_chunk_complete_alloc(const uint       count,
         return CHUNK_INVALID_OFFSET;
     }
 
-    chunk_pointers[position] = (ulong)offset;
+    chunk_pointers[position] = spla_chunk_pack_pointer(segment, offset);
     return offset;
 }
 

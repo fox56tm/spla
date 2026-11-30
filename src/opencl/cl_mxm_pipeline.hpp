@@ -607,7 +607,7 @@ namespace spla {
             compute_buffers.offsets_b                = B.Ap;
             compute_buffers.starting_ids             = split.block_starts;
             compute_buffers.nnz                      = nnz_buffer;
-            compute_buffers.chunks                   = pool.chunk_storage;
+            compute_buffers.chunks                   = pool.chunk_storage.empty() ? cl::Buffer() : pool.chunk_storage.front();
             compute_buffers.chunk_alloc              = status_layout.chunk_alloc;
             compute_buffers.chunk_worst_case         = status_layout.chunk_worst_case;
             compute_buffers.chunks_pointers          = pool.chunk_pointers;
