@@ -34,7 +34,7 @@ Task: "I think in cl_mxm_pipeline: the OpenCL pipeline replaces GALATIC’s sing
 - `reset_flags()` fills one word; merge kernels keep receiving the same one-word view.
 - Final CSR dimensions and values are unchanged from the pre-change pipeline.
 
-### S3: Review, final gate and task completion [pending]
+### S3: Review, final gate and task completion
 
 **Code:** update `tasks/global_plan.md` with T24 and mark it `[done #293]` only after this final subtask is integrated. No production code change in this subtask.
 
@@ -71,4 +71,4 @@ With one shared word, `BothOomBitsTogether` can no longer observe which block se
 
 ## Verification
 
-Focused build and `OpenCLMxmComputeSpgemmPart.*` / `mxm_pipeline.*` tests after each code-bearing subtask. One commit per subtask, with the `(293-S<n>)` subject format. Final gate: `python ./build.py --build-dir=build --build-type=Release --nt=4 --tests=YES --examples=YES`, `python ./run_tests.py --build-dir=build`, clang-format v21 dry-run over `include/ src/ tests/ examples/`, `doxygen Doxyfile`, and `SPLA_DOCS=true pdoc -o pydocs python/pyspla`.
+Focused build and `OpenCLMxmComputeSpgemmPart.*` / `mxm_pipeline.*` tests after each code-bearing subtask. One commit per subtask, with the `(293-S<n>)` subject format. Whole-task review found two issues: `(293-R1)` made `reset_flags()` fill the one-word view from its own origin instead of offsetting by the slot index again, and `(293-R2)` stopped a globally-halted block from publishing `0xFFFFFFFF` into its completion status, added a multi-block stop assertion and strengthened the both-OOM assertion to both bits. Re-review reached zero findings. Final gate from `DEVELOPMENT.md`: `python ./build.py --build-dir=build --build-type=Release --tests=YES`, `python ./run_tests.py --build-dir=build`, clang-format v21 dry-run over `include/ src/ tests/ examples/`, `doxygen Doxyfile`, and `SPLA_DOCS=true pdoc -o pydocs python/pyspla`. Final gate result: build exit 0, 29 suites / 388 tests passed with 0 `FAILED` and 0 skipped, clang-format v21.1.0 clean, Doxygen and pdoc exit 0. After the gate, fast-forward the task into `mxm-opencl` and mark T24 `[done #293]` in `tasks/global_plan.md`.
