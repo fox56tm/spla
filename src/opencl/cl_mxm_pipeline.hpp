@@ -303,7 +303,7 @@ namespace spla {
 
             void reset_flags(cl::CommandQueue& queue) const {
                 const uint pattern = 0u;
-                queue.enqueueFillBuffer(flags, pattern, flag_slot() * sizeof(uint), sizeof(uint));
+                queue.enqueueFillBuffer(flags, pattern, 0u, sizeof(uint));
             }
         };
 
