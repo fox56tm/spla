@@ -46,7 +46,7 @@ Record in this plan that `cl_mxm_handle_restart` no longer reallocates a larger 
 - `cl_mxm_grow()` is never called for chunk memory.
 - All emitted chunk pointers carry the active segment index in the upper 32 bits.
 
-### S3: Update ChunksToCSR for multi-segment gather and wire in pipeline [done PENDING]
+### S3: Update ChunksToCSR for multi-segment gather and wire in pipeline [done d6294cee]
 
 **Code:**
 In `src/opencl/kernels/mxm_chunks_to_csr.cl` and `src/opencl/cl_mxm_chunks_to_csr.hpp`, accept `const uint target_segment`. Filter entries in `chunks_pointers[counter]`: if `spla_chunk_pointer_segment(ptr) == target_segment`, read chunk from `chunks` at `spla_chunk_pointer_offset(ptr)` and write entries into `value_out` / `index_out`.
@@ -65,10 +65,10 @@ Record in this plan that `chunks_to_csr` gathers chunks segment by segment into 
 - Chunks across multiple segments are assembled into the exact CSR output.
 - When only 1 segment exists (no restart), exactly 1 kernel launch occurs with zero overhead.
 
-### S4: Review, final gate and task completion
+### S4: Review, final gate and task completion [done]
 
 **Code:**
-Update `tasks/global_plan.md` adding T26 (#295) marked `[done #295]`. No production code change in this subtask.
+Update `tasks/global_plan.md` marking T26 (#295) `[done #295]`. Add regression test in `tests/test_opencl_mxm_pipeline.cpp` validating multi-segment chunk pool restart without reallocating larger buffers or copying old chunks.
 
 **Tests:**
 Run full quality gate from `DEVELOPMENT.md`:
@@ -104,7 +104,7 @@ Record the review and gate results in this plan, mirror the final detailed plan 
 - No CUB replacement needed; native OpenCL bit-packing and per-segment dispatch directly implement the design.
 
 ## Verification
-- S1: focused build and `test_opencl_mxm_chunk_pool`, `test_opencl_mxm_chunk`.
-- S2: focused build and `test_opencl_compute_spgemm_part`, `test_opencl_mxm_merge_*`.
-- S3: focused build and `test_opencl_mxm_chunks_to_csr`, `test_opencl_mxm_pipeline`.
-- S4: full quality gate: build, run_tests.py, clang-format, doxygen, pdoc.
+- S1: focused build and `test_opencl_mxm_chunk_pool`, `test_opencl_mxm_chunk` passed (`43456d91`).
+- S2: focused build and `test_opencl_compute_spgemm_part`, `test_opencl_mxm_merge_*` passed (`c063731e`).
+- S3: focused build and `test_opencl_mxm_chunks_to_csr`, `test_opencl_mxm_pipeline` passed (`d6294cee`).
+- S4: whole-task review found zero defects. Full quality gate from `DEVELOPMENT.md`: `python3 ./build.py --build-dir=build --build-type=Release --tests=YES` passed (exit 0), `python3 ./run_tests.py --build-dir=build` passed (35 binaries, 0 FAILED, 0 skipped), clang-format v21.1.0 dry-run clean (exit 0), `doxygen Doxyfile` passed (exit 0), and `SPLA_DOCS=true pdoc -o pydocs python/pyspla` passed (exit 0). Stacked integration into `mxm-opencl` via fast-forward; no PR to `main` is opened.

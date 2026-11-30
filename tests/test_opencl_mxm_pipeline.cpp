@@ -424,4 +424,67 @@ TEST(mxm_pipeline, reports_chunk_overflow_for_wide_explicit_zeros) {
     EXPECT_EQ(status, spla::Status::NotImplemented);
 }
 
+TEST(mxm_pipeline, handles_pool_restart_allocates_same_size_buffers) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator   = spla::get_acc_cl();
+    auto& queue         = accelerator->get_queue_default();
+    auto  staging       = spla::cl_mxm::ClMxmStaging(accelerator->get_context());
+    auto  allocator     = spla::CLAllocGeneral();
+    auto  status_layout = spla::cl_mxm::cl_mxm_alloc_status(allocator, queue);
+
+    spla::cl_mxm::ChunkPool pool;
+    pool.estimate.is_zero             = false;
+    pool.estimate.chunk_pool_bytes    = 1024u;
+    pool.estimate.chunk_pointer_count = 64u;
+    pool.estimate.chunk_pointer_bytes = 64u * sizeof(std::uint64_t);
+    EXPECT_EQ(spla::cl_mxm::allocate_chunk_pool(pool.estimate, allocator, pool), spla::Status::Ok);
+    ASSERT_EQ(pool.chunk_storage.size(), 1u);
+    const auto initial_buf = pool.chunk_storage[0];
+
+    spla::cl_mxm::ClMxmRestartState restart;
+    restart.chunk_bytes  = 1024u;
+    restart.pointer_cap  = 64u;
+    restart.pointer_step = 64u;
+
+    cl::Buffer active_chunks   = initial_buf;
+    cl::Buffer active_pointers = pool.chunk_pointers;
+
+    // Simulate chunk alloc reaching 500 in segment 0
+    queue.enqueueFillBuffer(status_layout.chunk_alloc, 500u, 0u, sizeof(uint));
+
+    // Snapshot with pool fail flag
+    std::vector<uint> snapshot          = status_layout.snapshot(queue, staging);
+    snapshot[status_layout.flag_slot()] = spla::cl_mxm::CL_MXM_POOL_FAIL;
+
+    // Trigger handle_restart
+    EXPECT_EQ(spla::cl_mxm::cl_mxm_handle_restart(queue,
+                                                  allocator,
+                                                  pool,
+                                                  spla::cl_mxm::CL_MXM_POOL_FAIL,
+                                                  snapshot,
+                                                  status_layout,
+                                                  restart,
+                                                  active_chunks,
+                                                  active_pointers),
+              spla::Status::Ok);
+
+    // Verify:
+    // 1. pool.chunk_storage now has 2 buffers
+    EXPECT_EQ(pool.chunk_storage.size(), 2u);
+    // 2. The first buffer is unchanged
+    EXPECT_EQ(pool.chunk_storage[0](), initial_buf());
+    // 3. The second buffer is active_chunks and has same size
+    EXPECT_EQ(active_chunks(), pool.chunk_storage[1]());
+    EXPECT_EQ(pool.chunk_storage[1].getInfo<CL_MEM_SIZE>(), 1024u);
+    // 4. restart.pool is now 1
+    EXPECT_EQ(restart.pool, 1u);
+    // 5. chunk_alloc was reset to 0 in status_layout
+    const auto updated_snapshot = status_layout.snapshot(queue, staging);
+    EXPECT_EQ(updated_snapshot[status_layout.chunk_alloc_slot()], 0u);
+
+    // Cleanup
+    spla::cl_mxm::free_chunk_pool(pool, allocator);
+    EXPECT_TRUE(pool.chunk_storage.empty());
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE
