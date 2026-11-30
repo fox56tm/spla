@@ -94,6 +94,18 @@ namespace spla {
             return chunk_size_fits_uint(config, 0u) ? Status::Ok : Status::InvalidArgument;
         }
 
+        static inline std::uint64_t spla_chunk_pack_pointer(const uint segment, const uint offset) {
+            return (static_cast<std::uint64_t>(segment) << 32) | static_cast<std::uint64_t>(offset);
+        }
+
+        static inline uint spla_chunk_pointer_segment(const std::uint64_t pointer) {
+            return static_cast<uint>(pointer >> 32);
+        }
+
+        static inline uint spla_chunk_pointer_offset(const std::uint64_t pointer) {
+            return static_cast<uint>(pointer & 0xffffffffull);
+        }
+
     }// namespace cl_mxm
 }// namespace spla
 

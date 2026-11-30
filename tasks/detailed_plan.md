@@ -25,7 +25,7 @@ Record in this plan the `(segment, offset)` packing scheme and `std::vector<cl::
 - `spla_chunk_pack_pointer()` packs `segment` into bits [63:32] and `offset` into bits [31:0].
 - No regression in existing single-segment chunk allocation tests.
 
-### S2: Thread segment through compute and merge kernels, and update cl_mxm_handle_restart [done PENDING]
+### S2: Thread segment through compute and merge kernels, and update cl_mxm_handle_restart [done c063731e]
 
 **Code:**
 In `src/opencl/kernels/mxm_compute_spgemm_part.cl` and `src/opencl/cl_mxm_compute_spgemm_part.hpp`, pass `segment` as a kernel argument, pass it to `spla_chunk_complete_alloc()`, and encode direct chunks using `spla_chunk_pack_pointer(common.segment, direct_offsets[i])`.
@@ -46,7 +46,7 @@ Record in this plan that `cl_mxm_handle_restart` no longer reallocates a larger 
 - `cl_mxm_grow()` is never called for chunk memory.
 - All emitted chunk pointers carry the active segment index in the upper 32 bits.
 
-### S3: Update ChunksToCSR for multi-segment gather and wire in pipeline
+### S3: Update ChunksToCSR for multi-segment gather and wire in pipeline [done PENDING]
 
 **Code:**
 In `src/opencl/kernels/mxm_chunks_to_csr.cl` and `src/opencl/cl_mxm_chunks_to_csr.hpp`, accept `const uint target_segment`. Filter entries in `chunks_pointers[counter]`: if `spla_chunk_pointer_segment(ptr) == target_segment`, read chunk from `chunks` at `spla_chunk_pointer_offset(ptr)` and write entries into `value_out` / `index_out`.

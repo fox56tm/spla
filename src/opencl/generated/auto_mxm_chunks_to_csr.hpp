@@ -456,7 +456,8 @@ __kernel void spla_mxm_chunks_to_csr_kernel(__global const uchar*               
                                              __global const CTC_DIRECT_VALUE_TYPE*   direct_values_base,
                                              __global CTC_VALUE_TYPE*                value_out,
                                              __global CtcIndex*                      index_out,
-                                             __global const uint*                    result_offsets) {
+                                             __global const uint*                    result_offsets,
+                                             const uint                              target_segment) {
     __local MxmChunksToCsrShared smem;
     const uint                  lid = (uint) get_local_id(0);
     const uint                  bid = (uint) get_group_id(0);
@@ -464,44 +465,50 @@ __kernel void spla_mxm_chunks_to_csr_kernel(__global const uchar*               
 
     for (uint counter = bid; counter < *chunk_pointer_alloc; counter += groups) {
         if (lid == 0u) {
-            const ulong              offset     = chunks_pointers[counter];
-            __global const uchar*    header     = spla_chunk_const_header(chunks, (uint) offset);
-            uint                     chunksize  = spla_chunk_num_entries(header);
-            CtcIndex                 firstrow   = (CtcIndex) spla_chunk_firstrow(header);
-            const uint               starting   = spla_chunk_startingoffset(header);
-            const int                direct     = spla_chunk_is_direct(header);
-            __global const CTC_VALUE_TYPE*       in_values        = spla_chunk_const_values(header, chunksize);
-            __global const CTC_DIRECT_VALUE_TYPE* in_direct_values = 0;
-            __global const CtcIndex*              in_indices       = spla_chunk_const_indices(header, chunksize);
+            const ulong pointer = chunks_pointers[counter];
+            const uint  segment = spla_chunk_pointer_segment(pointer);
+            if (segment != target_segment) {
+                smem.chunksize = 0u;
+            } else {
+                const uint               offset     = spla_chunk_pointer_offset(pointer);
+                __global const uchar*    header     = spla_chunk_const_header(chunks, offset);
+                uint                     chunksize  = spla_chunk_num_entries(header);
+                CtcIndex                 firstrow   = (CtcIndex) spla_chunk_firstrow(header);
+                const uint               starting   = spla_chunk_startingoffset(header);
+                const int                direct     = spla_chunk_is_direct(header);
+                __global const CTC_VALUE_TYPE*       in_values        = spla_chunk_const_values(header, chunksize);
+                __global const CTC_DIRECT_VALUE_TYPE* in_direct_values = 0;
+                __global const CtcIndex*              in_indices       = spla_chunk_const_indices(header, chunksize);
 
-            if (direct != 0) {
-                in_indices       = spla_direct_const_indices(header, direct_indices_base);
-                in_direct_values = spla_direct_const_values(header, direct_values_base);
-            }
+                if (direct != 0) {
+                    in_indices       = spla_direct_const_indices(header, direct_indices_base);
+                    in_direct_values = spla_direct_const_values(header, direct_values_base);
+                }
 
-            if (starting == 0u) {
-                if (spla_chunk_first_consumed(header) != 0) {
-                    const uint firstoffset = spla_chunk_first_count_cleared(header);
-                    chunksize -= firstoffset;
-                    if (direct != 0) {
-                        in_direct_values += firstoffset;
-                    } else {
-                        in_values += firstoffset;
+                if (starting == 0u) {
+                    if (spla_chunk_first_consumed(header) != 0) {
+                        const uint firstoffset = spla_chunk_first_count_cleared(header);
+                        chunksize -= firstoffset;
+                        if (direct != 0) {
+                            in_direct_values += firstoffset;
+                        } else {
+                            in_values += firstoffset;
+                        }
+                        in_indices += firstoffset;
+                        firstrow = (CtcIndex) ((ulong) firstrow + 1ul);
                     }
-                    in_indices += firstoffset;
-                    firstrow = (CtcIndex) ((ulong) firstrow + 1ul);
+                    if (spla_chunk_last_consumed(header) != 0 && direct == 0) {
+                        chunksize -= spla_chunk_last_count_cleared(header);
+                    }
                 }
-                if (spla_chunk_last_consumed(header) != 0 && direct == 0) {
-                    chunksize -= spla_chunk_last_count_cleared(header);
-                }
-            }
 
-            smem.chunksize       = chunksize;
-            smem.writeoffset     = starting + result_offsets[(uint) firstrow];
-            smem.direct          = direct;
-            smem.in_values       = in_values;
-            smem.in_direct_values = in_direct_values;
-            smem.in_indices      = in_indices;
+                smem.chunksize       = chunksize;
+                smem.writeoffset     = starting + result_offsets[(uint) firstrow];
+                smem.direct          = direct;
+                smem.in_values       = in_values;
+                smem.in_direct_values = in_direct_values;
+                smem.in_indices      = in_indices;
+            }
         }
         barrier(CLK_LOCAL_MEM_FENCE);
 

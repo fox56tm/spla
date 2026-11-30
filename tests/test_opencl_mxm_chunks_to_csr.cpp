@@ -718,6 +718,86 @@ namespace {
         expect_case(spec);
     }
 
+    TEST(OpenClMxmChunksToCsrKernel, MultiSegmentGather) {
+        ASSERT_TRUE(ensure_opencl());
+        auto* accelerator = spla::get_acc_cl();
+        auto& queue       = accelerator->get_queue_default();
+
+        CaseSpec spec0;
+        spec0.result_offsets = {0u, 10u, 20u};
+        spec0.pointer_alloc  = 2u;
+        spec0.chunks.push_back(ordinary(0u, {1u, 2u}, {10.0, 20.0}));
+
+        CaseSpec spec1;
+        spec1.result_offsets = {0u, 10u, 20u};
+        spec1.pointer_alloc  = 2u;
+        spec1.chunks.push_back(ordinary(1u, {3u, 4u}, {30.0, 40.0}));
+
+        const PreparedCase prep0 = prepare(spec0);
+        const PreparedCase prep1 = prepare(spec1);
+
+        const auto seg0_offset = static_cast<uint>(prep0.pointers[0]);
+        const auto seg1_offset = static_cast<uint>(prep1.pointers[0]);
+
+        const std::vector<std::uint64_t> packed_pointers = {
+                spla::cl_mxm::spla_chunk_pack_pointer(0u, seg0_offset),
+                spla::cl_mxm::spla_chunk_pack_pointer(1u, seg1_offset)};
+
+        const auto config = make_config(spec0);
+        const auto limits = make_limits(spec0);
+
+        std::vector<std::int32_t> initial_values(kOutputSlots, static_cast<std::int32_t>(value_sentinel(ValueKind::Int)));
+        std::vector<uint>         initial_indices(kOutputSlots, static_cast<uint>(kIndexSentinel));
+
+        auto buf_seg0             = make_initial_buffer<unsigned char>(queue, prep0.pool);
+        auto buf_seg1             = make_initial_buffer<unsigned char>(queue, prep1.pool);
+        auto buf_ptrs             = make_initial_buffer<std::uint64_t>(queue, packed_pointers);
+        auto buf_alloc            = make_initial_buffer<uint>(queue, std::vector<uint>{2u});
+        auto buf_val              = make_initial_buffer<std::int32_t>(queue, initial_values);
+        auto buf_idx              = make_initial_buffer<uint>(queue, initial_indices);
+        auto buf_offsets          = make_initial_buffer<uint>(queue, spec0.result_offsets);
+        auto buf_dummy_direct_idx = make_byte_buffer(queue, {});
+        auto buf_dummy_direct_val = make_byte_buffer(queue, {});
+
+        spla::cl_mxm::ChunksToCsrBuffers buffers;
+        buffers.chunks_pointers        = buf_ptrs;
+        buffers.chunk_pointer_alloc    = buf_alloc;
+        buffers.direct_indices_base    = buf_dummy_direct_idx;
+        buffers.direct_values_base     = buf_dummy_direct_val;
+        buffers.value_out              = buf_val;
+        buffers.index_out              = buf_idx;
+        buffers.result_offsets         = buf_offsets;
+        buffers.chunk_size             = static_cast<uint>(kPoolBytes);
+        buffers.chunk_pointer_capacity = 2u;
+        buffers.row_slots              = static_cast<uint>(spec0.result_offsets.size() - 1u);
+        buffers.output_count           = static_cast<uint>(kOutputSlots);
+
+        // First pass: segment 0
+        buffers.chunks  = buf_seg0;
+        buffers.segment = 0u;
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr(queue, config, buffers, limits), spla::Status::Ok);
+
+        // Second pass: segment 1
+        buffers.chunks  = buf_seg1;
+        buffers.segment = 1u;
+        EXPECT_EQ(spla::cl_mxm::chunks_to_csr(queue, config, buffers, limits), spla::Status::Ok);
+
+        const auto result_values  = read_buffer<std::int32_t>(queue, buf_val, kOutputSlots);
+        const auto result_indices = read_indices(queue, buf_idx, IndexKind::I32);
+
+        // Row 0 starts at offset 0: chunk from segment 0
+        EXPECT_EQ(result_values[0], 10);
+        EXPECT_EQ(result_values[1], 20);
+        EXPECT_EQ(result_indices[0], 1u);
+        EXPECT_EQ(result_indices[1], 2u);
+
+        // Row 1 starts at offset 10: chunk from segment 1
+        EXPECT_EQ(result_values[10], 30);
+        EXPECT_EQ(result_values[11], 40);
+        EXPECT_EQ(result_indices[10], 3u);
+        EXPECT_EQ(result_indices[11], 4u);
+    }
+
     TEST(OpenClMxmChunksToCsrWrapper, ValidatesConfig) {
         const spla::cl_mxm::ChunksToCsrLimits limits{4u, 256u};
         auto                                  config = make_validation_config();

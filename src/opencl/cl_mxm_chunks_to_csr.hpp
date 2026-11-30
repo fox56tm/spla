@@ -46,6 +46,7 @@ namespace spla {
             uint       output_count           = 0u;
             uint       direct_indices_count   = 0u;
             uint       direct_values_count    = 0u;
+            uint       segment                = 0u;
         };
 
         static inline ChunksToCsrLimits current_chunks_to_csr_limits() {
@@ -191,6 +192,7 @@ namespace spla {
             kernel.setArg(5, buffers.value_out);
             kernel.setArg(6, buffers.index_out);
             kernel.setArg(7, buffers.result_offsets);
+            kernel.setArg(8, buffers.segment);
 #ifdef CL_HPP_ENABLE_EXCEPTIONS
             try {
                 queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(global), cl::NDRange(local));
