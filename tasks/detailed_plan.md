@@ -1,91 +1,100 @@
-# Detailed plan: Fix range_out buffer off-by-one failure in assign_combine_blocks (task #299)
+# Detailed plan: Fix chunk_counter clearing & remove bogus last_shared_rows check (task #300)
 
-Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/299-fix-range-out-buffer-assign-combine`, created from `mxm-opencl`.
+Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/300-fix-chunk-counter-clearing`, created from `mxm-opencl`.
 
-Task: "Fix range_out buffer off-by-one failure in assign_combine_blocks:
-• Allocate range_out with + 1u slot and validate against n instead of n + 1u in scan checks.
-• Refs: Multiply.cuh:618-628, cl_mxm_pipeline.hpp:688, cl_mxm_assign_combine_scan.hpp:259."
+Task: "Fix chunk_counter clearing & remove bogus last_shared_rows check:
+• Zero chunk_counter across completion_count (blocks) instead of shared_rows, and drop last_shared_rows > required_blocks + 2 guard.
+• Refs: Multiply.cuh:320-323, acSpGEMM_DetermineBlockStarts.cuh:86-91, cl_mxm_work_split.hpp:106, mxm_work_split.cl:78."
 
 ### Analysis & Architectural Decisions
 
-1. **GALATIC Reference (`Multiply.cuh:618-628`)**:
-   In GALATIC, `combineBlockOffsets` (used for merge block assignments) is allocated with `numSharedRows + 1` headroom:
-   `if (combineBlockOffsetsSize < 4 * (numSharedRows + 1)) ... combineBlockOffsetsSize = 4 * (numSharedRows + 1024);`.
-   In SPLA's OpenCL pipeline (`cl_mxm_pipeline.hpp:688`), `range_out` was allocated as:
-   `auto range_out = cl_mxm_buffer<uint>(allocator, queue, static_cast<std::size_t>(num_shared_rows) * 2u, 0u);`
-   Allocating with `+ 1u` slot requires:
-   `auto range_out = cl_mxm_buffer<uint>(allocator, queue, (static_cast<std::size_t>(num_shared_rows) + 1u) * 2u, 0u);`
-
-2. **Scan Range Validation Bug (`cl_mxm_assign_combine_scan.hpp:257-260`)**:
-   In `detail::assign_scan_run`, buffer validation for `load_kind == 2` and `load_kind == 4` checked:
+1. **GALATIC Reference (`Multiply.cuh:320-323`, `acSpGEMM_DetermineBlockStarts.cuh:86-91`)**:
+   In GALATIC, `chunk_counter` is allocated with `(requiredBlocks + 2) * sizeof(uint32_t)` (per-block allocation, sized to completion blocks):
    ```cpp
-   (load_kind == 2 && !assign_scan_buffer_ok(ranges, static_cast<std::size_t>(n) + 1u, sizeof(AssignRange))) ||
-   (load_kind == 4 && !assign_scan_buffer_ok(ranges, static_cast<std::size_t>(n) + 1u, 2u * sizeof(uint)))
+   chunk_counter_cptr.assure((requiredBlocks + 2) * sizeof(uint32_t));
+   chunk_counter = chunk_counter_cptr.get<uint32_t>();
    ```
-   However, in `mxm_assign_combine_blocks.cl:163-178` (`load_value`):
-   When `id >= active_rows - 1u`, the kernel returns `(SCAN_TYPE) 0x80000001u` without reading `id + 1u`.
-   Therefore, elements at index `>= n` are NEVER read; the buffer only needs `n` entries.
-   Checking against `static_cast<std::size_t>(n) + 1u` caused spurious `InvalidArgument` failures whenever a buffer with exactly `n` slots (such as even `n` where `temp_mem_size_bytes(n)` aligns to `n * 8` bytes) was passed.
-   Validating against `static_cast<std::size_t>(n)` resolves the off-by-one check failure.
+   In `cl_mxm_work_split.hpp:138`, `state.chunk_counter` is checked against `block_slots` (`required_blocks + 2`).
+   However, in `mxm_work_split.cl:75-79`, `g_chunk_counter` was previously zeroed inside the `shared_rows` loop:
+   ```c
+   for (int i = id; i < shared_rows; i += num_other) {
+       g_shared_rows_handled[i] = 0;
+       g_restart_completion[i] = 0;
+       g_chunk_counter[i] = 0;
+   }
+   ```
+   Because `g_chunk_counter` is indexed per-block (by `block_idx`), zeroing it across `shared_rows` failed to clear block slots when `shared_rows < completion_count`, or caused out-of-bounds writes when `shared_rows > completion_count`.
+   Zeroing `g_chunk_counter` must occur across `completion_count` (blocks):
+   ```c
+   for (int i = id; i < completion_count; i += num_other) {
+       g_completion_status[i] = 0;
+       g_chunk_counter[i] = 0;
+   }
+   ```
+
+2. **Bogus `last_shared_rows` Guard Removal (`cl_mxm_work_split.hpp:106`)**:
+   In `cl_mxm_work_split.hpp:106`:
+   ```cpp
+   if (state.last_shared_rows > required_blocks + 2 || ...) return Status::InvalidArgument;
+   ```
+   `last_shared_rows` is the number of shared rows from the previous iteration (bounded by matrix rows, not compute blocks). Tying `last_shared_rows` to `required_blocks + 2` is bogus and caused premature `InvalidArgument` failures whenever `last_shared_rows > required_blocks + 2`.
+   Dropping `state.last_shared_rows > required_blocks + 2` restores proper GALATIC work split semantics.
 
 ---
 
-### S1: Fix range_out allocation in pipeline and validate against n in scan checks [done]
+### S1: Zero chunk_counter across completion_count and drop bogus last_shared_rows check [done]
 
 **Code:**
-- In `spla/src/opencl/cl_mxm_pipeline.hpp`:
-  - Allocate `range_out` with `(static_cast<std::size_t>(num_shared_rows) + 1u) * 2u` slots (+1u slot).
-- In `spla/src/opencl/cl_mxm_assign_combine_scan.hpp`:
-  - Validate `ranges` against `static_cast<std::size_t>(n)` instead of `static_cast<std::size_t>(n) + 1u` for `load_kind == 2` and `load_kind == 4`.
+- In `spla/src/opencl/kernels/mxm_work_split.cl`:
+  - Zeroed `g_chunk_counter[i] = 0;` in the `completion_count` loop instead of `shared_rows` loop.
+- In `spla/src/opencl/cl_mxm_work_split.hpp`:
+  - Dropped `state.last_shared_rows > required_blocks + 2` guard.
+- Ran `python generate.py` to regenerate `spla/src/opencl/generated/auto_mxm_work_split.hpp`.
 
 **Tests:**
-- Built and ran existing tests:
-  `test_opencl_mxm_assign_combine_blocks`
-  `test_opencl_mxm_assign_combine_scan`
-  `test_opencl_mxm_pipeline`
+- Built Release with unit tests enabled.
 
 **Docs:**
 - Updated `tasks/detailed_plan.md` and `tasks/global_plan.md`.
 
 **Spec:**
-- `range_out` allocated with `+ 1u` slot headroom matching GALATIC.
-- `assign_scan_run` validates `ranges` buffer against `n` rather than `n + 1u`.
-- No regressions in pipeline or assign-combine tests.
+- `chunk_counter` zeroed across `completion_count` blocks.
+- `last_shared_rows` guard `> required_blocks + 2` removed.
+- Generated OpenCL headers in sync.
 
 ---
 
-### S2: Add unit tests for exact-n ranges buffer in scan and pipeline assign_combine_blocks [done]
+### S2: Update work-split reference and unit tests for completion_count chunk_counter clearing and unconstrained last_shared_rows [in_progress]
 
 **Code:**
-- In `spla/tests/test_opencl_mxm_assign_combine_scan.cpp`:
-  - Added unit test `OpenClAssignCombineScan.ExactSizeRangesBuffer` verifying `scan_block_marker_pairs` and `scan_block_markers` with a `ranges` buffer of exact size `n` (without `+ 1u` padding).
-- In `spla/tests/test_opencl_mxm_assign_combine_blocks.cpp`:
-  - Added unit test `OpenClAssignCombineBlocks.ExactNRangeBufferEvenN` verifying `assign_combine_blocks` with exact size buffer and even `n`.
+- In `spla/tests/test_opencl_mxm_work_split.cpp`:
+  - In `reference_state`, zero `expected.counter` in the `blocks` loop (`completion_count`) instead of `last_shared_rows`.
+  - Update `TEST(state, chunk_counter_boundary)` to verify that `last_shared_rows > required_blocks + 2` succeeds with `Status::Ok` and clears `chunk_counter` across `blocks`.
 
 **Tests:**
-- Ran `test_opencl_mxm_assign_combine_scan` and `test_opencl_mxm_assign_combine_blocks` (all tests passed).
+- Run `test_opencl_mxm_work_split`.
 
 **Docs:**
-- Updated `tasks/detailed_plan.md`.
+- Update `tasks/detailed_plan.md`.
 
 **Spec:**
-- Unit tests verify that scan and assign-combine operations succeed when `ranges` buffer is sized to exactly `n` slots.
+- Work-split test suite verifies per-block zeroing of `chunk_counter` and successful execution when `last_shared_rows > required_blocks + 2`.
 
 ---
 
-### S3: Final quality checks, review, and integration [done]
+### S3: Final quality checks, review, and integration [pending]
 
 **Code:**
-- Ran clang-format v21 check over all C/C++ sources (`find include src tests examples ... -print0 | xargs -0 clang-format --dry-run -Werror`).
+- Run clang-format v21 check over all C/C++ sources (`find include src tests examples ... -print0 | xargs -0 clang-format --dry-run -Werror`).
 - Verified Doxygen and Python documentation generation (`doxygen Doxyfile && SPLA_DOCS=true pdoc -o pydocs python/pyspla`).
 - Built Release with unit tests enabled.
 
 **Tests:**
-- Ran full unit-test suite via `python ./run_tests.py --build-dir=build` (all 35 test suites passed).
+- Run full unit-test suite via `python ./run_tests.py --build-dir=build`.
 
 **Docs:**
-- Marked all subtasks `[done]` in `tasks/detailed_plan.md` and `tasks/global_plan.md`.
-- Mirrored updated plan to issue #299 and hub #251.
+- Mark all subtasks `[done]` in `tasks/detailed_plan.md` and `tasks/global_plan.md`.
+- Mirror updated plan to issue #300 and hub #251.
 
 **Spec:**
 - Full quality gate passes.

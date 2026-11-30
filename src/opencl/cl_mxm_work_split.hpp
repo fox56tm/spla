@@ -103,8 +103,7 @@ namespace spla {
             const auto chunk_alloc_budget   = config.chunk_alloc_budget();
             const auto chunk_element_budget = config.chunk_element_budget(state.last_shared_rows);
             const auto max_int64            = static_cast<std::uint64_t>(max_int);
-            if (state.last_shared_rows > required_blocks + 2 ||
-                state.last_shared_rows > static_cast<uint>(max_int) ||
+            if (state.last_shared_rows > static_cast<uint>(max_int) ||
                 chunk_alloc_budget > max_int64 || chunk_element_budget > max_int64) {
                 return Status::InvalidArgument;
             }

@@ -37,7 +37,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T28 | #297 | Prune redundant workgroup barriers, eliminate integer division in LM_ADDR, and streamline computeSpGemmPart | [done #297] |
 | T29 | #298 | Overlap Local Memory via union SMem to Double GPU Occupancy | [done #298] |
 | T30 | #299 | Fix range_out buffer off-by-one failure in assign_combine_blocks | [done #299] |
-| T31 | #300 | Fix chunk_counter clearing & remove bogus last_shared_rows check | [pending] |
+| T31 | #300 | Fix chunk_counter clearing & remove bogus last_shared_rows check | [in_progress #300] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.

@@ -50,6 +50,7 @@ __kernel void determine_block_starts(const int          num_other,
 
     for (int i = id; i < completion_count; i += num_other) {
         g_completion_status[i] = 0;
+        g_chunk_counter[i] = 0;
     }
     for (int i = id; i < chunk_alloc_budget; i += num_other) {
         g_chunk_alloc_flags[i] = 0;
@@ -57,7 +58,6 @@ __kernel void determine_block_starts(const int          num_other,
     for (int i = id; i < shared_rows; i += num_other) {
         g_shared_rows_handled[i] = 0;
         g_restart_completion[i] = 0;
-        g_chunk_counter[i] = 0;
     }
     for (int i = id; i < chunk_element_budget; i += num_other) {
         g_chunk_element_info[i] = 0;
