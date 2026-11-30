@@ -6,7 +6,7 @@ Task: "in cl_mxm_pipeline.hpp:697-790, enqueue the simple, max-chunks and genera
 
 The current merge stage launches all three merge kernels on the single pipeline queue, so they serialize. GALATIC creates three merge streams (`GALATIC/source/device/Multiply.cuh:207-215`) and launches SIMPLE on stream 0 (`:465-508`), MAX_CHUNKS on stream 1 (`:511-536`) and GENERALIZED on stream 2 (`:539-566`). The port will mirror that with three in-order OpenCL queues and explicit events: one marker on the pipeline queue after compute/assign, a wait barrier on each merge queue before its kernel, one completion marker per merge queue, and one barrier on the pipeline queue before the row-count copy, scan and status read.
 
-### S1: Add a reusable three-queue merge group with event barriers
+### S1: Add a reusable three-queue merge group with event barriers [done 58ba40a3]
 
 **Code:** in `src/opencl/cl_mxm_pipeline.hpp`, add a private `ClMxmMergeQueues` helper next to `ClMxmStaging`. Construct three `cl::CommandQueue` objects from the source queue's context, device and properties, mirroring `CLAccelerator::set_queues_count()`; expose accessors for the simple, max-chunks and generalized queues. Provide `wait_for_source()` (record a marker on the source queue and enqueue a barrier with that event on all three merge queues), `mark_done()` (record one completion marker on each merge queue) and `make_source_wait()` (enqueue a barrier on the source queue with all three completion events). Add a `CL_MXM_MERGE_QUEUE_COUNT` constant as the single source of truth for the queue/event count. Reuse OpenCL 1.2 markers/barriers already available through `CL/opencl.hpp`; do not add wrapper parameters, new kernels, generated sources, CMake targets or public APIs.
 
@@ -21,7 +21,7 @@ The current merge stage launches all three merge kernels on the single pipeline 
 - `make_source_wait()` blocks every later pipeline-queue command until all three recorded completion events are done.
 - No merge wrapper signature, kernel source, generated header or allocation path changes.
 
-### S2: Enqueue all merge kernels on the three queues and join before the final scan
+### S2: Enqueue all merge kernels on the three queues and join before the final scan [done PENDING]
 
 **Code:** in `multiply_unfiltered()`, instantiate `ClMxmMergeQueues` once before the merge restart loop. At the top of each restart iteration call `wait_for_source(queue)` after `reset_flags()`. Enqueue `merge_simple` on the simple queue, `merge_max_chunks` on the max-chunks queue and `merge_generalized` on the generalized queue. Replace the existing single-queue operation with `mark_done()` followed by `make_source_wait(queue)` immediately before `cl_mxm_copy_row_counts()`, so `compute_row_offsets()`, the output-count copy, `status_layout.snapshot()` and later CSR assembly observe all three paths. Keep the restart decision, growth, flag reset, buffer sets and case offsets unchanged.
 
@@ -62,10 +62,14 @@ GALATIC uses the default stream for block-start estimation, SpGEMM compute and a
 
 One marker on the pipeline queue after `reset_flags()` is enough to cover compute and assign because that queue is in-order. Each merge queue gets a barrier waiting on that marker before its kernel and a marker after its kernel. The pipeline queue gets a barrier waiting on all three completion markers before `cl_mxm_copy_row_counts()`; from that point its in-order execution covers the scan, status snapshot and CSR assembly. Recording completion markers even for empty merge categories keeps the join shape constant, matching the always-created GALATIC streams.
 
+### Pipeline join point
+
+The pipeline queue barrier is placed immediately before `cl_mxm_copy_row_counts()`; from there its in-order execution covers `compute_row_offsets()`, the output-count copy, `status_layout.snapshot()` and CSR assembly. Completion markers are recorded on all three merge queues on every restart iteration, including empty categories, so the join shape is constant like GALATIC's always-created streams.
+
 ### Reuse
 
 - Reuse the three existing merge wrappers unchanged, the queue construction pattern from `CLAccelerator::set_queues_count()`, OpenCL 1.2 marker/barrier primitives from `CL/opencl.hpp`, the existing `ClMxmStaging`, `ClMxmStatus::snapshot()` and focused test harness. No CUB primitive is involved in this queue path; no naive replacement is introduced.
 
 ## Verification
 
-Focused build and `mxm_pipeline.*` tests after each code-bearing subtask. One commit per subtask, with the `(294-S<n>)` subject format. S1 focused build passed and `mxm_pipeline.overlaps_three_merge_queues` passed. Whole-task review and final gate result are recorded at the end of this plan before integration.
+Focused build and `mxm_pipeline.*` tests after each code-bearing subtask. One commit per subtask, with the `(294-S<n>)` subject format. S1 focused build passed and `mxm_pipeline.overlaps_three_merge_queues` passed. S2 focused build passed and all 10 `mxm_pipeline.*` tests passed. Whole-task review and final gate result are recorded at the end of this plan before integration.

@@ -747,9 +747,11 @@ namespace spla {
                                                              static_cast<std::size_t>(merge_offsets.shared_rows_generalized) * sizeof(uint));
 
             status_layout.reset_flags(queue);
-            uint output_count = 0u;
+            ClMxmMergeQueues merge_queues(queue);
+            uint             output_count = 0u;
 
             for (;;) {
+                merge_queues.wait_for_source(queue);
                 if (merge_offsets.shared_rows_simple != 0u) {
                     MergeSimpleBuffers buffers;
                     buffers.block_offsets          = simple_block_offsets;
@@ -769,7 +771,7 @@ namespace spla {
                     buffers.chunk_size             = restart.chunk_bytes;
                     buffers.chunk_pointer_capacity = restart.pointer_cap;
                     buffers.restart_offset         = 0u;
-                    status                         = merge_simple(queue, configs.simple, buffers);
+                    status                         = merge_simple(merge_queues.simple(), configs.simple, buffers);
                     if (status != Status::Ok) {
                         return status;
                     }
@@ -804,7 +806,7 @@ namespace spla {
                     buffers.restart_offset              = merge_offsets.shared_rows_simple;
                     buffers.direct_indices_count        = nnz_b;
                     buffers.direct_values_count         = nnz_b;
-                    status                              = merge_max_chunks(queue, configs.max_chunks, buffers);
+                    status                              = merge_max_chunks(merge_queues.max_chunks(), configs.max_chunks, buffers);
                     if (status != Status::Ok) {
                         return status;
                     }
@@ -838,12 +840,14 @@ namespace spla {
                     buffers.direct_values_count          = nnz_b;
                     buffers.restart_sample_offsets_count = static_cast<uint>(sample_slots);
                     buffers.restart_path_count           = static_cast<uint>(path_slots);
-                    status                               = merge_generalized(queue, configs.generalized, buffers);
+                    status                               = merge_generalized(merge_queues.generalized(), configs.generalized, buffers);
                     if (status != Status::Ok) {
                         return status;
                     }
                 }
 
+                merge_queues.mark_done();
+                merge_queues.make_source_wait(queue);
                 status = cl_mxm_copy_row_counts<T>(queue, output_row_count, split.output_row_offsets, a_rows);
                 if (status != Status::Ok) {
                     return status;
