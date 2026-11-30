@@ -36,6 +36,8 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T27 | #296 | Optimize Block Radix Sort via CUB ScanCounters | [done #296] |
 | T28 | #297 | Prune redundant workgroup barriers, eliminate integer division in LM_ADDR, and streamline computeSpGemmPart | [done #297] |
 | T29 | #298 | Overlap Local Memory via union SMem to Double GPU Occupancy | [done #298] |
+| T30 | #299 | Fix range_out buffer off-by-one failure in assign_combine_blocks | [in_progress #299] |
+| T31 | #300 | Fix chunk_counter clearing & remove bogus last_shared_rows check | [pending] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -66,6 +68,8 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T27 follows T3, T11-T13, T16; it replaces the O(N * DIGITS) sequential counter accumulation in block radix sort with CUB's parallel ScanCounters algorithm.
 - T28 follows T16, T27; it prunes redundant workgroup barriers and thread 0 serial loops in computeSpGemmPart and replaces integer division with bit shift in LM_ADDR.
 - T29 follows T16, T28; it overlaps computeSpGemmPart local memory by aliasing mutually exclusive phase buffers into a union matching GALATIC's SMem layout, doubling GPU occupancy.
+- T30 follows T7, T21, T29; it fixes range_out allocation sizing in cl_mxm_pipeline.hpp and corrects range validation in cl_mxm_assign_combine_scan.hpp.
+- T31 follows T1, T21, T30; it clears chunk_counter across completion_count blocks in mxm_work_split.cl and removes the bogus last_shared_rows guard in cl_mxm_work_split.hpp.
 
 ## Conflicts / overlapping changes
 - T2 touches `CMakeLists.txt` and `tests/CMakeLists.txt`, which T1 also touched; both changes are additive.
@@ -96,6 +100,8 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T27 modifies `block_radix_sort.cl` and generated OpenCL headers; it keeps the same macro API and caller interfaces for sort/combine and merge kernels. No new CMake targets or public API changes.
 - T28 modifies `common_def.cl`, `common_func.cl`, `mxm_compute_spgemm_part.cl`, generated OpenCL headers, and tests. No new CMake targets or public API changes.
 - T29 modifies `mxm_compute_spgemm_part.cl`, `cl_mxm_compute_spgemm_part.hpp`, generated OpenCL headers, and `test_opencl_compute_spgemm_part.cpp`. No new CMake targets or public API changes.
+- T30 modifies `cl_mxm_pipeline.hpp`, `cl_mxm_assign_combine_scan.hpp`, and tests. No new CMake targets or public API changes.
+- T31 modifies `mxm_work_split.cl`, `cl_mxm_work_split.hpp`, generated OpenCL headers, and tests. No new CMake targets or public API changes.
 
 ## Shared infrastructure
 - T3 reuses the generated-kernel workflow, `CLProgramBuilder`, `CLAccelerator` limits, `LM_ADDR`/`LM_SIZE`, and `spla::Status` already used by T1 and T2; per-task reuse is recorded in `tasks/detailed_plan.md`.
@@ -125,12 +131,14 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T27 reuses CUB's `BlockRadixRank::ScanCounters` algorithm from `cub/block/block_radix_rank.cuh`, the existing `SPLA_DEFINE_BLOCK_RADIX_SORT_SCRATCH` / `SPLA_DEFINE_BLOCK_RADIX_SORT` signatures, generated-kernel workflow via `generate.py`, and existing OpenCL test suites. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T28 reuses `generate.py` code-generation workflow, `LM_ADDR` macro convention, `spla_sac_sort_and_combine_entries_with_col_bits`, `spla_block_scan_sum_uint`, `test_opencl_compute_spgemm_part.cpp`, and `test_opencl_mxm_pipeline.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T29 reuses GALATIC's `SMem` layout from `GALATIC/include/device/acSpGEMM_SpGEMM.cuh`, `generate.py` code-generation workflow, `LM_ADDR`/`LM_SIZE` conventions, `cl_mxm_compute_spgemm_part.hpp`, `test_opencl_compute_spgemm_part.cpp`, and `test_opencl_mxm_pipeline.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
+- T30 reuses `cl_mxm_buffer`, `assign_combine_blocks`, `assign_scan_buffer_ok`, `test_opencl_mxm_pipeline.cpp`, and `test_opencl_assign_combine_blocks.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
+- T31 reuses `determine_block_starts`, `cl_mxm_work_split.hpp`, `test_opencl_work_split.cpp`, and `generate.py`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 
 ## Reuse
 - Run the `reusing` checklist when authoring each task.
 
 ## Execution order
-- T1-T28 done; T29 in progress → single final PR `mxm-opencl` → `main`.
+- T1-T29 done; T30 in progress → single final PR `mxm-opencl` → `main`.
 - T22 was completed on `feature/291-opencl-mxm-status-readback` with `(291-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T23 was completed on `feature/292-literal-galatic-identity` with `(292-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T24 was completed on `feature/293-single-run-flag` with `(293-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
@@ -138,7 +146,9 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T26 was completed on `feature/295-multi-segment-chunk-pool` with `(295-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T27 was completed on `feature/296-optimize-block-radix-sort-cub-scancounters` with `(296-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T28 was completed on `feature/297-prune-barriers-streamline-computespgemmpart` with `(297-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
-- T29 is in progress on `feature/298-overlap-local-memory-union-smem`.
+- T29 was completed on `feature/298-overlap-local-memory-union-smem` with `(298-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
+- T30 is in progress on `feature/299-fix-range-out-buffer-assign-combine`.
+- T31 is pending on `feature/300-fix-chunk-counter-clearing`.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.

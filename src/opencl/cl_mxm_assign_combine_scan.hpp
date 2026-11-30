@@ -254,9 +254,9 @@ namespace spla {
                     (load_kind == 1 && (!assign_scan_buffer_ok(shared_rows, n, sizeof(uint)) ||
                                         !assign_scan_buffer_ok(max_per_row, n, sizeof(uint)) ||
                                         !assign_scan_buffer_ok(chunk_counter, n, sizeof(uint)))) ||
-                    (load_kind == 2 && !assign_scan_buffer_ok(ranges, static_cast<std::size_t>(n) + 1u,
+                    (load_kind == 2 && !assign_scan_buffer_ok(ranges, static_cast<std::size_t>(n),
                                                               sizeof(AssignRange))) ||
-                    (load_kind == 4 && !assign_scan_buffer_ok(ranges, static_cast<std::size_t>(n) + 1u,
+                    (load_kind == 4 && !assign_scan_buffer_ok(ranges, static_cast<std::size_t>(n),
                                                               2u * sizeof(uint))) ||
                     (load_kind == 3 && !assign_scan_buffer_ok(source, n, value_bytes)) ||
 

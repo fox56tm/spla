@@ -685,7 +685,7 @@ namespace spla {
             }
 
             const uint num_shared_rows   = compute_snapshot[status_layout.shared_rows_alloc_slot()];
-            auto       range_out         = cl_mxm_buffer<uint>(allocator, queue, static_cast<std::size_t>(num_shared_rows) * 2u, 0u);
+            auto       range_out         = cl_mxm_buffer<uint>(allocator, queue, (static_cast<std::size_t>(num_shared_rows) + 1u) * 2u, 0u);
             auto       per_block_offsets = cl_mxm_buffer<uint>(allocator, queue, static_cast<std::size_t>(num_shared_rows) * 4u + 2u, 0u);
             auto       num_merge_blocks  = cl::Buffer(accelerator->get_context(), CL_MEM_READ_WRITE, 4u * sizeof(uint));
             const uint zero_pattern      = 0u;
