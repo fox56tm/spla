@@ -1,65 +1,63 @@
-# Detailed plan: Prune redundant workgroup barriers, eliminate integer division in LM_ADDR, and streamline computeSpGemmPart (task #297)
+# Detailed plan: Overlap Local Memory via union SMem to Double GPU Occupancy (task #298)
 
-Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/297-prune-barriers-streamline-computespgemmpart`, created from `mxm-opencl`.
+Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/298-overlap-local-memory-union-smem`, created from `mxm-opencl`.
 
-Task: "Now you need to prune redundant workgroup barriers, eliminate integer division in local memory padding, and streamline hot-loop execution in computeSpGemmPart. e.g.  mxm_compute_spgemm_part.cl:
-      • Lines 802–810: Back-to-back barriers around thread 0 bit-width calculation (key_col_bits, key_row_bits).
-      • Lines 832, 843, 860, 876: Clustered barriers during row-count staging and chunk boundary decisions.
-      • Audit remaining barriers across the while-loop to eliminate redundant synchronization points.
-  • spla/src/opencl/kernels/common_def.cl (and relevant headers):
-      • Macro LM_ADDR(address): replace integer division / LM_NUM_MEM_BANKS with bit shift >> 5u."
+Task: "Overlap Local Memory via union SMem to Double GPU Occupancy. Reduce computeSpGemmPart local memory usage by aliasing mutually exclusive phase buffers into a union, matching GALATIC's SMem layout."
 
 ### Analysis & Architectural Decisions
 
-1. **`LM_ADDR` Macro Optimization**:
-   Currently, `common_func.cl` defines:
-   ```c
-   #define LM_ADDR(address) (address + ((address) / LM_NUM_MEM_BANKS))
-   ```
-   Integer division by 32 on GPU involves software emulated division or multi-cycle division operations.
-   Since `LM_NUM_MEM_BANKS` is 32, `address / 32` is equivalent to `address >> 5u`.
-   We update `common_def.cl` and `common_func.cl` to define `LM_ADDR(address)` as `((address) + ((address) >> 5u))` and run `python3 ./generate.py` to regenerate all generated OpenCL kernel headers in `src/opencl/generated/`.
+1. **GALATIC SMem Reference (`GALATIC/include/device/acSpGEMM_SpGEMM.cuh:108-166`)**:
+   GALATIC organizes local memory into a single `SMem` structure with distinct union components:
+   - **Persistent across iterations**:
+     - Flattened A data: `chunk_pointer_position`, `chunk_counter`, `A_row_ids`, `A_col_ids`, `A_indata`.
+     - Work distribution state: `workdistributionMem` (`work_sum`).
+     - Reduction and range scalars: `minCol`, `maxCol`, `minRow`, `maxRow`, `runflag`, etc.
+   - **Union 1: `comb` data**:
+     Aliases `current_col_ids`, `current_row_ids`, `current_output` (retained items between iterations) with setup storage `temp_work_storage_single` (used only before loop entry for direct chunk filtering/compacting).
+   - **Union 2: `temp mem`**:
+     Aliases mutually exclusive execution phases:
+     1. Setup scans (`directChunkScanTempMem`, `nonDirectChunkScanTempMem`).
+     2. Work distribution temporary buffers (`workdistributionTempMem`, `workdistributionTempMemOutFull`).
+     3. Sort and combine scratch (`sAndCMem`).
+     4. Chunk breaks scan (`intScanTempMem`) and emit staging / `rowCounts`.
 
-2. **computeSpGemmPart Barrier Pruning**:
-   - **Lines 802-810 (Bit-width calculation)**:
-     Line 802 barrier synchronizes `csp_update_min/max` into `common.min_col`, `common.max_col`, `common.min_row`, `common.max_row`.
-     Instead of having thread 0 calculate `key_col_bits` and `key_row_bits` into shared memory followed by a second barrier at line 810, all threads independently compute `key_col_bits` and `key_row_bits` into private registers directly from `common.min/max`. Thread 0 also stores them to `common` if needed. Barrier at line 810 is eliminated.
-   - **Lines 832, 843, 860, 876 (Row-count staging & boundary decisions)**:
-     Previously:
-     - Barrier 832 followed `spla_sac_sort_and_combine_entries_with_col_bits`.
-     - Thread 0 serially looped over `0..temp_data` zeroing `current_counts` and `staged_counts`.
-     - Barrier 843 followed thread 0's zeroing loop.
-     - Threads wrote staged row/col/value/counts.
-     - Barrier 860 followed threads' writes.
-     - Thread 0 serially looped over `0..temp_data` checking row ends, zeroing non-row-end counts, and computing `last_row_count`.
-     - Barrier 876 followed thread 0's fixup loop.
-     Optimization:
-     Every combined entry `write = spla_sac_memoffset(state)` uniquely and densely covers `0..temp_data - 1`. Each thread directly writes `common.staged_counts[LM_ADDR(write)] = is_row_end ? (state >> CSP_SAC_ROW_COUNT_SHIFT) : 0u;` and `common.current_counts[LM_ADDR(write)] = is_row_end;`. The owning thread where `is_row_end && write + 1u == temp_data` writes `common.last_row_count = row_cnt;` directly. Thread 0 initializes `common.last_row_count = 0u` when `temp_data == 0u`. Thread 0 initializes `common.split_mode = 0u;` and `common.total_breaks = 0u;`.
-     A single barrier (retained at line 860) synchronizes all staged arrays, `last_row_count`, `split_mode`, and `total_breaks`.
-     Barriers 832, 843, and 876 and both thread 0 serial loops are eliminated.
-   - **Barrier 896 & 915 (Chunk boundary decisions)**:
-     Since `split_mode` is reset and synchronized before barrier 860, and threads checking direct chunks do not read thread 0's `emit_count`/`alloc_data`, barrier 896 is eliminated. Barrier 910 synchronizes both thread 0's chunk state and `atomic_or(&common.split_mode, local_split)`.
-     Barrier 915 after `csp_collect_chunk_breaks` is eliminated because `csp_collect_chunk_breaks` already concludes with an internal barrier (line 331).
-   - **While-loop synchronization points**:
-     - Barrier 744 at the start of the while loop is eliminated by resetting `common.min_col/max_col/min_row/max_row` before loop entry and at the end of each iteration before line 1035 barrier.
-     - Barrier 449 in `csp_emit_chunk_range` is eliminated because line 990 barrier immediately follows after thread 0 assigns `runflag`.
-     - Barrier 325 (in `csp_collect_chunk_breaks`) and barrier 705 (in kernel setup) immediately follow `spla_block_scan_sum_uint`, which already ends with a barrier; both redundant barriers are eliminated.
+2. **Previous SPLA Implementation Inefficiencies**:
+   Previously, SPLA allocated three separate local structures:
+   ```c
+   __local CspCommon      common;
+   __local CspScratch     scratch;
+   __local CspWorkScratch work_scratch;
+   ```
+   - `CspCommon` contained ~17.5 KB of arrays: both `staged_*` (384 slots each) and `current_*` (384 slots each), plus `a_work` and `direct_flags` (256 slots each).
+   - `CspScratch` contained ~6.5 KB (`SacScratch` / `compact`).
+   - `CspWorkScratch` contained ~9.5 KB (`work_sum`, `scan_sum`, `work_offsets`, `scan_max`, `direct_scan`, `nondirect_scan`, `break_positions`).
+   Total local memory usage exceeded **33.5 KB**. On standard GPUs with 32 KB, 48 KB, or 64 KB shared memory per compute unit / SM, this restricted occupancy to at most **1 workgroup per CU**.
+
+3. **New SMem Layout with Overlapped Unions**:
+   - `CspCombData`: Union of `current` (retained items across iterations, sized to `CSP_RETAIN_SLOTS` = `max(CSP_TEMP_ITEMS_PER_BLOCK, CSP_THREADS + 1u)`) and `setup` (`a_work` and `direct_flags`). Size: ~2.1 KB.
+   - `CspTempMem`: Union of:
+     - `setup`: `direct_scan`, `nondirect_scan`, and `compact` (`columns`, `values`, `rows`, `work`).
+     - `work_dist`: `scan_sum`, `work_offsets`, `scan_max`.
+     - `sac`: `SacScratch sac`.
+     - `emit`: `break_positions`, `scan`, `staged_row_ids`, `staged_col_ids`, `staged_values`, `staged_counts`, `staged_row_ends`.
+     Size: ~8.8 KB.
+   - Total `SMem` footprint drops to **~16.4 KB** (a ~51% reduction), enabling **2 workgroups per SM** on 32-48 KB limit hardware and doubling occupancy.
 
 ---
 
-### S1: Prune redundant barriers in computeSpGemmPart and optimize LM_ADDR with bit shift [done]
+### S1: Alias computeSpGemmPart local memory into SMem union [done]
 
 **Code:**
-- In `spla/src/opencl/kernels/common_def.cl` and `spla/src/opencl/kernels/common_func.cl`:
-  - Define `LM_ADDR(address)` using bit shift: `((address) + ((address) >> 5u))` instead of `/ LM_NUM_MEM_BANKS`.
 - In `spla/src/opencl/kernels/mxm_compute_spgemm_part.cl`:
-  - Remove redundant barrier 705 after `spla_block_scan_sum_uint`.
-  - Remove redundant barrier 325 inside `csp_collect_chunk_breaks` after `spla_block_scan_sum_uint`.
-  - Remove redundant barrier 449 inside `csp_emit_chunk_range`.
-  - Move `min_col/max_col/min_row/max_row` reset before while loop and before line 1035 barrier; eliminate barrier 744.
-  - Eliminate barrier 810: threads compute `key_col_bits` and `key_row_bits` privately from synchronized `min/max`.
-  - Eliminate barriers 832, 843, 876 and thread 0 serial loops; threads directly populate `staged_counts`, `current_counts`, and `last_row_count`.
-  - Eliminate barrier 896 and barrier 915.
+  - Define `CSP_RETAIN_SLOTS` as `(CSP_TEMP_ITEMS_PER_BLOCK < (CSP_THREADS + 1u) ? (CSP_THREADS + 1u) : CSP_TEMP_ITEMS_PER_BLOCK)`.
+  - Define `CspCombData` union for `current` and `setup`.
+  - Define `CspTempMem` union for `setup`, `work_dist`, `sac`, and `emit`.
+  - Update `CspCommon` (aliased as `CspSMem`) to contain flattened A data, `comb`, `temp`, `work_sum`, and scalars.
+  - In `spla_mxm_compute_spgemm_part_kernel`, declare only single `__local CspCommon common;`.
+  - Update helper functions `csp_collect_chunk_breaks`, `csp_emit_chunk_range`, `csp_last_row_count` to use the union buffers within `common`.
+  - Update references across setup, work distribution, SAC, chunk emission, and retained item copy.
+- In `spla/src/opencl/cl_mxm_compute_spgemm_part.hpp`:
+  - Update `compute_spgemm_part_local_memory_bytes` to compute the SMem size according to the union layout.
 - Regenerate embedded OpenCL headers via `python3 ./generate.py`.
 
 **Tests:**
@@ -74,23 +72,22 @@ Task: "Now you need to prune redundant workgroup barriers, eliminate integer div
   `test_opencl_work_distribution`
 
 **Docs:**
-- Update `tasks/detailed_plan.md` documenting the exact barrier audit and pruning rationale.
+- Update `tasks/detailed_plan.md` documenting the SMem union layout and memory analysis.
 
 **Spec:**
-- `LM_ADDR` uses bit shift `>> 5u` without integer division.
-- Back-to-back barriers around bit-width calculation reduced to single barrier.
-- Four-barrier cluster in row-count staging reduced to single barrier; thread 0 O(N) loops eliminated.
-- Redundant barriers in chunk split and scan boundaries eliminated.
-- All existing OpenCL mxm and compute tests pass without regression.
+- Mutually exclusive phase buffers aliased into `comb` and `temp` unions matching GALATIC `SMem`.
+- Only a single `__local` variable allocated in the compute kernel.
+- Host local memory calculation matches device kernel allocation.
+- All existing tests pass without regressions.
 
 ---
 
-### S2: Add unit tests for LM_ADDR and stress computeSpGemmPart boundary paths [done]
+### S2: Add unit tests for SMem footprint and stress computeSpGemmPart boundary paths
 
 **Code:**
 - In `spla/tests/test_opencl_compute_spgemm_part.cpp`:
-  - Add explicit test case validating `LM_ADDR` equivalence with `addr + (addr >> 5u)` across powers of 2 and non-powers of 2 up to memory buffer limits.
-  - Add test cases covering single-chunk emission, multi-chunk breaks with direct rows, and varying row counts.
+  - Add unit test verifying that `compute_spgemm_part_local_memory_bytes` for standard configs is <= 20 KB (a reduction of >45-50% compared to unaliased layout) allowing at least 2 workgroups per SM on standard 32 KB/48 KB GPU limits.
+  - Add stress test cases for boundary cases: multiple iterations with retained rows, direct chunk breaks, empty rows, ensuring memory aliasing does not corrupt retained state across iterations.
 
 **Tests:**
 - Build and run `test_opencl_compute_spgemm_part` and `test_opencl_mxm_pipeline`.
@@ -99,25 +96,25 @@ Task: "Now you need to prune redundant workgroup barriers, eliminate integer div
 - Document newly added test cases in `tasks/detailed_plan.md`.
 
 **Spec:**
-- Unit test coverage for `LM_ADDR` arithmetic correctness.
-- Successful verification across various matrix shapes and chunk break paths.
+- SMem size regression test verifies < 20 KB footprint and 2x occupancy potential.
+- Stress tests pass with zero discrepancies.
 
 ---
 
-### S3: Run quality gates, whole-repo code review, and finalize task #297 [done]
+### S3: Final quality checks, review, and integration
 
 **Code:**
-- Run `clang-format` on changed files.
-- Perform whole-repo code review.
+- Run clang-format v21 check over C/C++ sources.
+- Build Release with unit tests enabled.
 
 **Tests:**
-- Run full test suite via `python3 ./run_tests.py --build-dir=build`.
+- Run full unit-test suite via `python ./run_tests.py --build-dir=build`.
 
 **Docs:**
-- Run documentation build (`doxygen Doxyfile` and `pdoc`).
-- Update `tasks/global_plan.md` marking T28 as `[done #297]`.
-- Update hub issue comment mirror.
+- Mark all subtasks `[done]` in `tasks/detailed_plan.md` and `tasks/global_plan.md`.
+- Mirror updated plan to issue #298 and hub #251.
 
 **Spec:**
-- Quality gates pass (PASS).
-- Commit message follows `(297-S3): ...` and carries `Closes #297`.
+- Full quality gate passes.
+- Feature branch rebased and fast-forward merged into `mxm-opencl`.
+- Issue #298 closed in final commit.

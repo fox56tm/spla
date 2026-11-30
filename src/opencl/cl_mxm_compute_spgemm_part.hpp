@@ -219,75 +219,74 @@ namespace spla {
             return Status::Ok;
         }
 
-        static inline std::size_t csp_common_local_bytes(const ComputeSpgemmPartConfig& config,
-                                                         const ComputeSpgemmPartLimits& limits,
-                                                         uint                           rows,
-                                                         uint                           cols) {
-            const auto nnz_slots = local_memory_slots(csp_nnz_per_block(config), limits.mem_banks);
-
-            const auto stage_slots       = local_memory_slots(static_cast<std::size_t>(config.threads) *
-                                                                      csp_combine_elements_per_thread(config),
-                                                              limits.mem_banks);
-            const auto current_row_slots = std::max(stage_slots,
-                                                    local_memory_slots(static_cast<std::size_t>(config.threads) + 1u,
-                                                                       limits.mem_banks));
-            const auto mode              = compute_spgemm_part_sort_type_mode(config, rows, cols,
-                                                                              csp_nnz_per_block(config));
-            const auto index_bytes       = csp_index_bytes(config);
-            const auto reference_bits    = std::max(16u, csp_bit_width(csp_nnz_per_block(config)));
-            const auto reference_bytes   = mode == 1u
-                                                   ? (reference_bits <= 16u ? sizeof(std::uint16_t)
-                                                                            : sizeof(std::uint32_t))
-                                                   : index_bytes;
-            const auto encoded_row_bytes = mode == 1u ? sizeof(std::uint32_t) : index_bytes;
-            const auto scalar_bytes      = 23u * sizeof(std::uint32_t) + 2u * encoded_row_bytes +
-                                      sizeof(std::uint64_t) + 4u * index_bytes;
-
-            std::size_t bytes = csp_align_up(scalar_bytes, sizeof(std::uint64_t));
-            bytes += nnz_slots * (2u * index_bytes + csp_type_bytes(config.left_type) +
-                                  2u * sizeof(std::uint32_t));
-            bytes += nnz_slots * reference_bytes;
-            bytes += stage_slots * (encoded_row_bytes + index_bytes + csp_type_bytes(config.value_type) +
-                                    2u * sizeof(std::uint32_t));
-            bytes += current_row_slots * encoded_row_bytes;
-            bytes += stage_slots * (index_bytes + csp_type_bytes(config.value_type) + sizeof(std::uint32_t));
-            return csp_align_up(bytes, sizeof(std::uint64_t));
-        }
-
-        static inline std::size_t csp_scratch_local_bytes(const ComputeSpgemmPartConfig& config,
-                                                          const ComputeSpgemmPartLimits& limits,
-                                                          uint                           rows,
-                                                          uint                           cols) {
-            SortAndCombineConfig sort_config;
-            if (csp_sort_config(config, rows, cols, sort_config) != Status::Ok) {
-                return 0u;
-            }
-            const auto nnz_slots     = local_memory_slots(csp_nnz_per_block(config), limits.mem_banks);
-            const auto work_slots    = local_memory_slots(static_cast<std::size_t>(config.threads) *
-                                                                  csp_combine_elements_per_thread(config),
-                                                          limits.mem_banks);
-            const auto scan_slots    = local_memory_slots(512u, limits.mem_banks);
-            const auto mode          = compute_spgemm_part_sort_type_mode(config, rows, cols,
-                                                                          csp_nnz_per_block(config));
-            const auto encoded_bytes = mode == 1u ? sizeof(std::uint32_t) : csp_index_bytes(config);
-            const auto compact       = nnz_slots * (csp_index_bytes(config) + encoded_bytes +
-                                              csp_type_bytes(config.left_type) + sizeof(std::uint32_t));
-            const auto sac           = sac_local_memory_bytes(sort_config, limits.mem_banks);
-            const auto scratch       = std::max(sac, compact);
-            const auto work          = (local_memory_slots(static_cast<std::size_t>(csp_nnz_per_block(config)) + 1u,
-                                                           limits.mem_banks) +
-                               3u * nnz_slots + 2u * work_slots + scan_slots) *
-                              sizeof(std::uint32_t);
-
-            return csp_align_up(scratch + work, sizeof(std::uint64_t));
-        }
-
         static inline std::size_t compute_spgemm_part_local_memory_bytes(const ComputeSpgemmPartConfig& config,
                                                                          const ComputeSpgemmPartLimits& limits,
                                                                          uint                           rows,
                                                                          uint                           cols) {
-            return csp_common_local_bytes(config, limits, rows, cols) +
-                   csp_scratch_local_bytes(config, limits, rows, cols);
+            SortAndCombineConfig sort_config;
+            if (csp_sort_config(config, rows, cols, sort_config) != Status::Ok) {
+                return 0u;
+            }
+
+            const auto nnz_slots = local_memory_slots(csp_nnz_per_block(config), limits.mem_banks);
+            const auto stage_slots =
+                    local_memory_slots(static_cast<std::size_t>(config.threads) *
+                                               csp_combine_elements_per_thread(config),
+                                       limits.mem_banks);
+            const auto current_row_slots =
+                    std::max(stage_slots,
+                             local_memory_slots(static_cast<std::size_t>(config.threads) + 1u,
+                                                limits.mem_banks));
+            const auto work_slots = stage_slots;
+            const auto scan_slots = local_memory_slots(512u, limits.mem_banks);
+
+            const auto mode = compute_spgemm_part_sort_type_mode(config, rows, cols,
+                                                                 csp_nnz_per_block(config));
+            const auto index_bytes    = csp_index_bytes(config);
+            const auto reference_bits = std::max(16u, csp_bit_width(csp_nnz_per_block(config)));
+            const auto reference_bytes =
+                    mode == 1u
+                            ? (reference_bits <= 16u ? sizeof(std::uint16_t) : sizeof(std::uint32_t))
+                            : index_bytes;
+            const auto encoded_row_bytes = mode == 1u ? sizeof(std::uint32_t) : index_bytes;
+
+            const auto flattened_a_bytes = nnz_slots * (2u * index_bytes + reference_bytes +
+                                                        csp_type_bytes(config.left_type));
+
+            const auto comb_current_bytes = current_row_slots * (encoded_row_bytes + index_bytes +
+                                                                csp_type_bytes(config.value_type) +
+                                                                sizeof(std::uint32_t));
+            const auto comb_setup_bytes   = nnz_slots * 2u * sizeof(std::uint32_t);
+            const auto comb_bytes         = std::max(comb_current_bytes, comb_setup_bytes);
+
+            const auto temp_setup_bytes =
+                    nnz_slots * (2u * sizeof(std::uint32_t) + index_bytes +
+                                 csp_type_bytes(config.left_type) + encoded_row_bytes +
+                                 sizeof(std::int32_t));
+            const auto temp_work_dist_bytes =
+                    (nnz_slots + work_slots + scan_slots) * sizeof(std::int32_t);
+            const auto temp_sac_bytes = sac_local_memory_bytes(sort_config, limits.mem_banks);
+            const auto temp_emit_bytes =
+                    nnz_slots * sizeof(std::uint32_t) +
+                    stage_slots * (encoded_row_bytes + index_bytes +
+                                   csp_type_bytes(config.value_type) + 3u * sizeof(std::uint32_t));
+            const auto temp_bytes = std::max(
+                    {temp_setup_bytes, temp_work_dist_bytes, temp_sac_bytes, temp_emit_bytes});
+
+            const auto work_sum_slots = local_memory_slots(
+                    static_cast<std::size_t>(csp_nnz_per_block(config)) + 1u, limits.mem_banks);
+            const auto work_sum_bytes = work_sum_slots * sizeof(std::int32_t);
+
+            const auto scalar_bytes = 23u * sizeof(std::uint32_t) + 2u * encoded_row_bytes +
+                                      sizeof(std::uint64_t) + 4u * index_bytes;
+
+            std::size_t total_bytes = csp_align_up(scalar_bytes, sizeof(std::uint64_t));
+            total_bytes += csp_align_up(flattened_a_bytes, sizeof(std::uint64_t));
+            total_bytes += csp_align_up(comb_bytes, sizeof(std::uint64_t));
+            total_bytes += csp_align_up(temp_bytes, sizeof(std::uint64_t));
+            total_bytes += csp_align_up(work_sum_bytes, sizeof(std::uint64_t));
+
+            return csp_align_up(total_bytes, sizeof(std::uint64_t));
         }
 
         static inline Status validate_compute_spgemm_part_config(const ComputeSpgemmPartConfig& config,
