@@ -14,8 +14,8 @@ static const char source_mxm_helper_functions[] = R"(
 
 // memory bank conflict-free address and local buffer size
 #ifdef LM_NUM_MEM_BANKS
-    #define LM_ADDR(address) (address + ((address) / LM_NUM_MEM_BANKS))
-    #define LM_SIZE(size)    (size + (size) / LM_NUM_MEM_BANKS)
+    #define LM_ADDR(address) ((address) + ((address) >> 5u))
+    #define LM_SIZE(size)    ((size) + ((size) >> 5u))
 #endif
 
 #define SWAP_KEYS(x, y) \

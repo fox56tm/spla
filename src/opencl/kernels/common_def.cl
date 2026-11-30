@@ -32,6 +32,9 @@
 #define LM_NUM_MEM_BANKS 32
 #define BLOCK_COUNT      1
 #define WARP_SIZE        32
+#ifndef LM_ADDR
+    #define LM_ADDR(address) ((address) + ((address) >> 5u))
+#endif
 #define OP_SELECT(a)     a
 #define OP_UNARY(a)      a
 #define OP_BINARY(a, b)  a + b
