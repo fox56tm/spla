@@ -101,18 +101,19 @@ Task: "Overlap Local Memory via union SMem to Double GPU Occupancy. Reduce compu
 
 ---
 
-### S3: Final quality checks, review, and integration [in_progress]
+### S3: Final quality checks, review, and integration [done]
 
 **Code:**
-- Run clang-format v21 check over C/C++ sources.
-- Build Release with unit tests enabled.
+- Ran clang-format v21 check over all C/C++ sources (`find include src tests examples ... -print0 | xargs -0 clang-format --dry-run -Werror`).
+- Verified Doxygen and Python documentation generation (`doxygen Doxyfile && SPLA_DOCS=true pdoc -o pydocs python/pyspla`).
+- Built Release with unit tests enabled.
 
 **Tests:**
-- Run full unit-test suite via `python ./run_tests.py --build-dir=build`.
+- Ran full unit-test suite via `python ./run_tests.py --build-dir=build` (all 35 test suites passed).
 
 **Docs:**
-- Mark all subtasks `[done]` in `tasks/detailed_plan.md` and `tasks/global_plan.md`.
-- Mirror updated plan to issue #298 and hub #251.
+- Marked all subtasks `[done]` in `tasks/detailed_plan.md` and `tasks/global_plan.md`.
+- Mirrored updated plan to issue #298 and hub #251.
 
 **Spec:**
 - Full quality gate passes.

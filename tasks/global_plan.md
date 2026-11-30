@@ -35,7 +35,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T26 | #295 | OpenCL mxm: stop copying chunks on restart and store (segment, offset) pointers | [done #295] |
 | T27 | #296 | Optimize Block Radix Sort via CUB ScanCounters | [done #296] |
 | T28 | #297 | Prune redundant workgroup barriers, eliminate integer division in LM_ADDR, and streamline computeSpGemmPart | [done #297] |
-| T29 | #298 | Overlap Local Memory via union SMem to Double GPU Occupancy | [in_progress #298] |
+| T29 | #298 | Overlap Local Memory via union SMem to Double GPU Occupancy | [done #298] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
