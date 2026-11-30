@@ -33,6 +33,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T24 | #293 | OpenCL mxm: align per-restart run flag with GALATIC | [done #293] |
 | T25 | #294 | OpenCL mxm: overlap merge paths on three queues | [done #294] |
 | T26 | #295 | OpenCL mxm: stop copying chunks on restart and store (segment, offset) pointers | [done #295] |
+| T27 | #296 | Optimize Block Radix Sort via CUB ScanCounters | pending |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -60,6 +61,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T24 follows T21-T23; it replaces per-compute-block run flags with GALATIC's one shared flag word and makes every pipeline status snapshot constant-size.
 - T25 follows T21-T24; it runs the SIMPLE, MAX_CHUNKS and GENERALIZED merge paths on three distinct OpenCL queues with event dependencies from compute/assign and back to the final status read, matching GALATIC's three streams.
 - T26 follows T21-T25; it stops allocating a larger chunk buffer and copying old chunk data in `cl_mxm_handle_restart`, allocates another same-size buffer instead, keeps old chunks in place, stores each chunk pointer as `(segment, offset)`, and gathers chunks segment by segment into CSR.
+- T27 follows T3, T11-T13, T16; it replaces the O(N * DIGITS) sequential counter accumulation in block radix sort with CUB's parallel ScanCounters algorithm.
 
 ## Conflicts / overlapping changes
 - T2 touches `CMakeLists.txt` and `tests/CMakeLists.txt`, which T1 also touched; both changes are additive.
@@ -87,6 +89,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T24 modifies only the T16 compute kernel and its generated header, the T16 private wrapper, the T21/T22 pipeline header and the two focused test binaries; no CMake targets, public APIs or other task behavior change.
 - T25 modifies only the T21/T22/T23/T24 pipeline header and its focused test binary; no kernels, generated sources, CMake targets or public API changes.
 - T26 modifies `cl_mxm_chunk_pool.hpp`, `chunk.cl`, `mxm_compute_spgemm_part.cl`, `mxm_merge_*.cl`, `mxm_chunks_to_csr.cl`, their host wrappers, `cl_mxm_pipeline.hpp`, and focused tests. No new CMake targets or public API changes.
+- T27 modifies `block_radix_sort.cl` and generated OpenCL headers; it keeps the same macro API and caller interfaces for sort/combine and merge kernels. No new CMake targets or public API changes.
 
 ## Shared infrastructure
 - T3 reuses the generated-kernel workflow, `CLProgramBuilder`, `CLAccelerator` limits, `LM_ADDR`/`LM_SIZE`, and `spla::Status` already used by T1 and T2; per-task reuse is recorded in `tasks/detailed_plan.md`.
@@ -113,17 +116,19 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T24 reuses the T22 `ClMxmStatus` layout and pinned staging, the T16 `atomic_or` run-flag bits and per-block completion status, the existing `cl_mxm_sub_buffer()` / `generate.py` workflow, and GALATIC's single `currentFlag` readback (`Multiply.cuh:374-376,569-571`) as the semantic reference. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T25 reuses the existing `cl::CommandQueue` construction pattern from `CLAccelerator::set_queues_count()`, the OpenCL 1.2 `enqueueMarkerWithWaitList` / `enqueueBarrierWithWaitList` primitives, the three existing merge wrappers and the T22 pinned staging and status snapshot. GALATIC's three `mergeStreams` (`Multiply.cuh:207-215,465-566`) are the semantic reference. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T26 reuses `ChunkPoolEstimate`, `CLAlloc`, `spla_chunk_alloc`, `spla_chunk_const_header`, `CLProgramBuilder`, generated headers workflow via `generate.py`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
+- T27 reuses CUB's `BlockRadixRank::ScanCounters` algorithm from `cub/block/block_radix_rank.cuh`, the existing `SPLA_DEFINE_BLOCK_RADIX_SORT_SCRATCH` / `SPLA_DEFINE_BLOCK_RADIX_SORT` signatures, generated-kernel workflow via `generate.py`, and existing OpenCL test suites. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 
 ## Reuse
 - Run the `reusing` checklist when authoring each task.
 
 ## Execution order
-- T1-T26 done → single final PR `mxm-opencl` → `main`.
+- T1-T27: T1-T26 done, T27 in progress → single final PR `mxm-opencl` → `main`.
 - T22 was completed on `feature/291-opencl-mxm-status-readback` with `(291-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T23 was completed on `feature/292-literal-galatic-identity` with `(292-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T24 was completed on `feature/293-single-run-flag` with `(293-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T25 was completed on `feature/294-three-merge-queues` with `(294-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
-- T26 was completed on `feature/295-multi-segment-chunk-pool` with `(295-S<n>)` subtask commits and will be fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
+- T26 was completed on `feature/295-multi-segment-chunk-pool` with `(295-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
+- T27 is executed on `feature/296-optimize-block-radix-sort-cub-scancounters` with `(296-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.
