@@ -392,7 +392,7 @@ namespace spla {
                 !has_bytes(buffers.shared_rows_alloc, scalar) ||
                 !has_bytes(buffers.expected_row_overlap, static_cast<std::size_t>(buffers.row_slots) * scalar) ||
                 !has_bytes(buffers.expected_row_overlap_inv, static_cast<std::size_t>(buffers.row_slots) * scalar) ||
-                !has_bytes(buffers.run_flags, per_group) || !has_bytes(buffers.completion_status, per_group) ||
+                !has_bytes(buffers.run_flags, scalar) || !has_bytes(buffers.completion_status, per_group) ||
                 !has_bytes(buffers.chunk_counter, per_group) ||
                 !has_bytes(buffers.chunk_pointer_position, scalar)) {
                 return Status::InvalidArgument;

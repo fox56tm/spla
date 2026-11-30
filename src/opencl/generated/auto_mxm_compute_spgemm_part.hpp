@@ -1155,6 +1155,7 @@ typedef uint ChunkSortType;
 #define CHUNK_INVALID_OFFSET 0xFFFFFFFFu
 #define CHUNK_FAIL_POOL 0x1u
 #define CHUNK_FAIL_POINTERS 0x2u
+#define CHUNK_FAIL_CHUNKS 0x4u
 
 static inline uint spla_chunk_align16(const uint value) {
     return (value + 15u) & 0xFFFFFFF0u;
@@ -1995,8 +1996,8 @@ static int csp_emit_chunk_range(volatile __local CspCommon* common,
                                                                chunk_pointer_position,
                                                                capacity,
                                                                &worstcase_rem,
-                                                               run_flags + group,
-                                                               1);
+                                                                run_flags,
+                                                                1);
         if (common->chunk_start_offset == CHUNK_INVALID_OFFSET) {
             completion_status[group] = runflag;
             chunk_counter[group]     = common->chunk_counter;
@@ -2124,14 +2125,14 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         common.block_start_end[lid] = starting_ids[group + lid];
     }
     if (lid == 0u) {
-        atomic_or(run_flags + group, status_mask);
+        atomic_or(run_flags, status_mask);
     }
     barrier(CLK_LOCAL_MEM_FENCE);
 
     if (lid == 0u) {
         common.chunk_pointer_position = 0u;
         common.chunk_counter          = chunk_counter[group];
-        common.runflag                = run_flags[group] != 0u ? 0xFFFFFFFFu : completion_status[group];
+        common.runflag                = *run_flags != 0u ? 0xFFFFFFFFu : completion_status[group];
         common.consumedwork           = (common.runflag & 0x80000000u) == 0u ? common.runflag : 0u;
         common.restart_work           = common.runflag;
         common.temp_data              = 0u;
@@ -2233,7 +2234,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
             if (direct != 0u && common.runflag == 0u) {
                 uint chunk_offset = 0u;
                 if (!spla_direct_chunk_alloc(chunk_alloc, capacity, &chunk_offset, 1)) {
-                    atomic_or(run_flags + group, CHUNK_FAIL_POOL);
+                    atomic_or(run_flags, CHUNK_FAIL_POOL);
                     local_direct_failed = 1u;
                 }
                 direct_offsets[i] = chunk_offset;
@@ -2257,7 +2258,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
             common.pointer_base        = atomic_add(chunk_pointer_alloc, num_chunks);
             common.chunk_pointer_position = common.pointer_base;
             if (common.pointer_base + num_chunks >= chunk_pointer_capacity) {
-                atomic_or(run_flags + group, CHUNK_FAIL_POINTERS);
+                atomic_or(run_flags, CHUNK_FAIL_POINTERS);
                 if (common.pointer_base < chunk_pointer_capacity) {
                     *chunk_pointer_position = common.pointer_base;
                 }

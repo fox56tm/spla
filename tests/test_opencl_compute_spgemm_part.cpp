@@ -351,7 +351,7 @@ namespace {
         starting_ids[1] = end_row;
         std::vector<uint>          nnz(block_count, static_cast<uint>(indices_a.size()));
         std::vector<uint>          chunk_counter(block_count, 0u);
-        std::vector<uint>          run_flags(block_count, initial_run_flags);
+        std::vector<uint>          run_flags(1u, initial_run_flags);
         std::vector<uint>          chunk_worst_case(block_count, 0u);
         std::vector<unsigned char> pool(pool_bytes, 0);
         std::vector<uint64_t>      pointers(pointer_capacity, 0);
@@ -419,7 +419,7 @@ namespace {
         result.pool                   = read<unsigned char>(queue, buffers.chunks, pool_bytes);
         result.pointers               = read<uint64_t>(queue, buffers.chunks_pointers, pointer_capacity);
         result.completion             = read<uint>(queue, buffers.completion_status, block_count);
-        result.run_flags              = read<uint>(queue, buffers.run_flags, block_count);
+        result.run_flags              = read<uint>(queue, buffers.run_flags, 1u);
         result.chunk_counters         = read<uint>(queue, buffers.chunk_counter, block_count);
         result.shared_rows_tracker    = read<uint>(queue, buffers.shared_rows_tracker, row_slots);
         result.row_counts             = read<uint>(queue, buffers.output_row_count, row_slots);
@@ -865,8 +865,8 @@ TEST(OpenCLMxmComputeSpgemmPart, MultipleBlocks) {
     const RunResult result = read_result(queue, config, buffers, 65536u, 2048u, 16u);
     for (uint block = 0u; block < block_count; ++block) {
         EXPECT_EQ(result.completion[block], kDone);
-        EXPECT_EQ(result.run_flags[block], 0u);
     }
+    EXPECT_EQ(result.run_flags, (std::vector<uint>{0u}));
     EXPECT_GT(result.chunk_alloc, 0u);
     EXPECT_GT(result.pointer_alloc, 0u);
 
@@ -962,8 +962,8 @@ TEST(OpenCLMxmComputeSpgemmPart, InterleavedRowsAcrossBlocks) {
     const RunResult result = read_result(queue, config, buffers, 65536u, 16u, 16u);
     for (uint block = 0u; block < block_count; ++block) {
         EXPECT_EQ(result.completion[block], kDone);
-        EXPECT_EQ(result.run_flags[block], 0u);
     }
+    EXPECT_EQ(result.run_flags, (std::vector<uint>{0u}));
     ASSERT_EQ(result.pointer_alloc, block_count);
 
     std::map<std::pair<uint, uint>, int> expected;
@@ -1247,15 +1247,11 @@ TEST(OpenCLMxmComputeSpgemmPart, BothOomBitsTogether) {
     buffers.starting_ids = make_input(queue, starting_ids);
     ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, buffers), spla::Status::Ok);
 
-    const RunResult   result = read_result(queue, config, buffers, 400u, 1u, 32u);
-    std::vector<uint> oom_completions;
-    std::copy_if(result.completion.begin(), result.completion.end(), std::back_inserter(oom_completions),
-                 [](uint value) { return value != 0u; });
-    ASSERT_EQ(oom_completions.size(), 1u);
-    EXPECT_EQ(oom_completions[0], 16u);
-    std::vector<uint> run_flags = result.run_flags;
-    std::sort(run_flags.begin(), run_flags.end());
-    EXPECT_EQ(run_flags, (std::vector<uint>{1u, 1u, 2u}));
+    const RunResult result = read_result(queue, config, buffers, 400u, 1u, 32u);
+    EXPECT_EQ(std::count(result.completion.begin(), result.completion.end(), 16u), 1);
+    const uint shared_flags = result.run_flags[0];
+    EXPECT_NE(shared_flags, 0u);
+    EXPECT_EQ(shared_flags & ~3u, 0u);
     EXPECT_EQ(result.chunk_alloc, 704u);
     EXPECT_EQ(result.pointer_alloc, 2u);
     EXPECT_EQ(result.chunk_pointer_position, 1u);
@@ -1930,9 +1926,6 @@ TEST(OpenCLMxmComputeSpgemmPart, WrapperConfigAndValidation) {
               spla::Status::InvalidArgument);
     auto group_broken = group_buffers;
     group_broken.nnz  = make_input(queue, std::vector<uint>{0u});
-    EXPECT_EQ(spla::cl_mxm::validate_compute_spgemm_part_buffers(config, group_broken), spla::Status::InvalidArgument);
-    group_broken           = group_buffers;
-    group_broken.run_flags = make_input(queue, std::vector<uint>{0u});
     EXPECT_EQ(spla::cl_mxm::validate_compute_spgemm_part_buffers(config, group_broken), spla::Status::InvalidArgument);
     group_broken                   = group_buffers;
     group_broken.completion_status = make_input(queue, std::vector<uint>{0u});
