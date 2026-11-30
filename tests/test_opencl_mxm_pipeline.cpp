@@ -184,6 +184,8 @@ TEST(mxm_pipeline, preserves_galatic_configuration) {
     EXPECT_EQ(spla::cl_mxm::CL_MXM_POINTER_FAIL, 2u);
     EXPECT_EQ(spla::cl_mxm::CL_MXM_CHUNK_FAIL, 4u);
 
+    EXPECT_EQ(configs.pool_traits.threads, spla::cl_mxm::CL_MXM_THREADS);
+    EXPECT_EQ(configs.pool_traits.retain_elements_per_thread, spla::cl_mxm::CL_MXM_RETAIN_ELEMENTS_PER_THREAD);
     EXPECT_EQ(configs.compute.threads, spla::cl_mxm::CL_MXM_THREADS);
     EXPECT_EQ(configs.compute.sort_type_mode, -1);
     EXPECT_EQ(configs.compute.index_bits, 32u);

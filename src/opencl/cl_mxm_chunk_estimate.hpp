@@ -19,8 +19,8 @@ namespace spla {
             static constexpr std::size_t min_expected_nnz                    = 10000000;
             static constexpr std::size_t max_expected_nnz                    = 500000000;
             static constexpr float       last_chunk_buffer_requirement_ratio = 1.0f;
-            static constexpr uint        threads                             = 256;
-            static constexpr uint        retain_elements_per_thread          = 4;
+            uint                         threads                             = 128;
+            uint                         retain_elements_per_thread          = 1;
             static constexpr std::size_t merge_pointer_reserve               = 16 * 1024;
             static constexpr std::size_t max_pool_bytes                      = 3ull * 1024 * 1024 * 1024;
             static constexpr std::size_t index_alignment                     = 16;
@@ -65,7 +65,8 @@ namespace spla {
             }
 
             if (input.a_cols != input.b_rows || input.device_global_mem_bytes == 0 ||
-                input.value_bytes == 0 || input.index_bytes == 0) {
+                input.value_bytes == 0 || input.index_bytes == 0 ||
+                traits.threads == 0 || traits.retain_elements_per_thread == 0) {
                 return Status::InvalidArgument;
             }
 

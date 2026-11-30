@@ -99,6 +99,24 @@ TEST(estimate, invalid_index_bytes) {
     expect_zero(estimate);
 }
 
+TEST(estimate, invalid_threads) {
+    ChunkPoolEstimate estimate;
+    ChunkPoolTraits   traits;
+    traits.threads = 0;
+    EXPECT_EQ(estimate_chunk_pool(make_input(3, 4, 4, 2, 6, 5), traits, estimate),
+              spla::Status::InvalidArgument);
+    expect_zero(estimate);
+}
+
+TEST(estimate, invalid_retain_elements_per_thread) {
+    ChunkPoolEstimate estimate;
+    ChunkPoolTraits   traits;
+    traits.retain_elements_per_thread = 0;
+    EXPECT_EQ(estimate_chunk_pool(make_input(3, 4, 4, 2, 6, 5), traits, estimate),
+              spla::Status::InvalidArgument);
+    expect_zero(estimate);
+}
+
 TEST(estimate, small_reference) {
     ChunkPoolEstimate estimate;
     ASSERT_EQ(estimate_chunk_pool(make_input(3, 4, 4, 2, 6, 5), ChunkPoolTraits{}, estimate), spla::Status::Ok);
@@ -111,7 +129,7 @@ TEST(estimate, small_reference) {
     EXPECT_DOUBLE_EQ(estimate.single_chunk_estimate, 1.89453125);
     EXPECT_DOUBLE_EQ(estimate.merges, 3.0);
     EXPECT_NEAR(estimate.intermediate_estimate, 6.251953260507435, 1e-6);
-    EXPECT_NEAR(estimate.mergepointer_estimate, 16384.006105423105, 1e-6);
+    EXPECT_NEAR(estimate.mergepointer_estimate, 16384.04884338379, 1e-6);
     EXPECT_EQ(estimate.expected_nnz, 10000000u);
     EXPECT_EQ(estimate.chunk_pool_bytes, 80000000u);
     EXPECT_EQ(estimate.chunk_pointer_count, 65536u);
@@ -141,8 +159,8 @@ TEST(estimate, early_chunk_break) {
     EXPECT_NEAR(estimate.intermediate_estimate, 220000004.76837158, 1.0);
     EXPECT_EQ(estimate.expected_nnz, 220000004u);
     EXPECT_EQ(estimate.chunk_pool_bytes, 1760000032u);
-    EXPECT_EQ(estimate.chunk_pointer_count, 924911u);
-    EXPECT_EQ(estimate.chunk_pointer_bytes, 7399288u);
+    EXPECT_EQ(estimate.chunk_pointer_count, 6940536u);
+    EXPECT_EQ(estimate.chunk_pointer_bytes, 55524288u);
 }
 
 TEST(estimate, max_clamp_and_global_cap) {
@@ -153,9 +171,9 @@ TEST(estimate, max_clamp_and_global_cap) {
     ASSERT_EQ(estimate_chunk_pool(input, ChunkPoolTraits{}, estimate), spla::Status::Ok);
 
     EXPECT_NEAR(estimate.output_estimate, 6973644397.144148, 1e-4);
-    EXPECT_DOUBLE_EQ(estimate.single_chunk_estimate, 1990.0);
-    EXPECT_DOUBLE_EQ(estimate.merges, 2.0);
-    EXPECT_NEAR(estimate.intermediate_estimate, 10945000237.226486, 1e-3);
+    EXPECT_DOUBLE_EQ(estimate.single_chunk_estimate, 1000.0);
+    EXPECT_DOUBLE_EQ(estimate.merges, 1.0);
+    EXPECT_NEAR(estimate.intermediate_estimate, 11000000238.41858, 1e-3);
     EXPECT_EQ(estimate.expected_nnz, 500000000u);
     EXPECT_EQ(estimate.chunk_pool_bytes, 2863311536u);
     EXPECT_EQ(estimate.chunk_pool_bytes % 16u, 0u);
@@ -170,8 +188,22 @@ TEST(estimate, max_clamp_and_3gib_cap) {
 
     EXPECT_EQ(estimate.expected_nnz, 500000000u);
     EXPECT_EQ(estimate.chunk_pool_bytes, 3221225472u);
-    EXPECT_EQ(estimate.chunk_pointer_count, 42819443u);
-    EXPECT_EQ(estimate.chunk_pointer_bytes, 342555544u);
+    EXPECT_EQ(estimate.chunk_pointer_count, 343815543u);
+    EXPECT_EQ(estimate.chunk_pointer_bytes, 2750524344u);
+}
+
+TEST(estimate, custom_pool_traits) {
+    ChunkPoolEstimate estimate;
+    ChunkPoolTraits   traits;
+    traits.threads                    = 256;
+    traits.retain_elements_per_thread = 4;
+    ASSERT_EQ(estimate_chunk_pool(make_input(1000, 100, 100, 10000, 100000, 200000), traits, estimate),
+              spla::Status::Ok);
+
+    EXPECT_DOUBLE_EQ(estimate.single_chunk_estimate, 2000.0);
+    EXPECT_DOUBLE_EQ(estimate.merges, 1.0);
+    EXPECT_EQ(estimate.chunk_pointer_count, 924911u);
+    EXPECT_EQ(estimate.chunk_pointer_bytes, 7399288u);
 }
 
 TEST(estimate, generic_value_width) {

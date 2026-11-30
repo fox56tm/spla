@@ -96,6 +96,9 @@ namespace spla {
             configs.work_split.input_elements_per_thread  = CL_MXM_INPUT_ELEMENTS_PER_THREAD;
             configs.work_split.retain_elements_per_thread = CL_MXM_RETAIN_ELEMENTS_PER_THREAD;
 
+            configs.pool_traits.threads                    = CL_MXM_THREADS;
+            configs.pool_traits.retain_elements_per_thread = CL_MXM_RETAIN_ELEMENTS_PER_THREAD;
+
             configs.compute.threads                    = CL_MXM_THREADS;
             configs.compute.nnz_per_thread             = CL_MXM_NNZ_PER_THREAD;
             configs.compute.input_elements_per_thread  = CL_MXM_INPUT_ELEMENTS_PER_THREAD;
