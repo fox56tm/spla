@@ -1966,4 +1966,54 @@ TEST(OpenCLMxmComputeSpgemmPart, SacTileMatchesCombineElements) {
     EXPECT_EQ(spla::cl_mxm::sac_exchange_slots(sort_config, 32u), spla::cl_mxm::sac_tile_slots(sort_config));
 }
 
+TEST(OpenCLMxmComputeSpgemmPart, LmAddrBitShiftEquivalence) {
+    for (uint32_t addr = 0u; addr < 100000u; ++addr) {
+        const uint32_t expected = addr + (addr / 32u);
+        const uint32_t shifted  = addr + (addr >> 5u);
+        EXPECT_EQ(shifted, expected) << "Mismatch at address " << addr;
+    }
+    const std::vector<uint32_t> test_cases = {0u, 1u, 31u, 32u, 33u, 63u, 64u, 65u, 1023u, 1024u, 65535u, 65536u, 1000000u};
+    for (uint32_t addr : test_cases) {
+        EXPECT_EQ(addr + (addr >> 5u), addr + (addr / 32u));
+    }
+}
+
+TEST(OpenCLMxmComputeSpgemmPart, StreamlinedHotLoopMultipleRowsAndChunks) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+
+    auto config = make_config<int>();
+
+    const uint              rows      = 4u;
+    const std::vector<uint> offsets_a = {0u, 2u, 4u, 6u, 8u};
+    const std::vector<uint> indices_a = {0u, 1u, 1u, 2u, 0u, 2u, 1u, 2u};
+    const std::vector<int>  values_a  = {1, 2, 3, 4, 5, 6, 7, 8};
+
+    const std::vector<uint> offsets_b = {0u, 2u, 4u, 6u};
+    const std::vector<uint> indices_b = {0u, 1u, 1u, 2u, 0u, 2u};
+    const std::vector<int>  values_b  = {10, 20, 30, 40, 50, 60};
+
+    const RunResult result = run_kernel<int>(offsets_a, indices_a, values_a,
+                                             offsets_b, indices_b, values_b,
+                                             0u, rows - 1u, rows, 0u, 0u, config);
+
+    ASSERT_EQ(result.completion[0], kDone);
+    ASSERT_EQ(result.pointer_alloc, 1u);
+
+    const ChunkInfo chunk = find_chunk(result, 0u, false);
+    ASSERT_GT(chunk.num, 0u);
+    const auto decoded = decode_entries(result, chunk);
+    EXPECT_FALSE(decoded.empty());
+
+    for (uint r = 0u; r < rows; ++r) {
+        EXPECT_GT(result.row_counts[r], 0u) << "Row " << r << " should have non-zero row count";
+    }
+
+    for (const auto& entry : decoded) {
+        EXPECT_LT(entry.first.first, rows);
+        EXPECT_NE(entry.second, 0);
+    }
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE

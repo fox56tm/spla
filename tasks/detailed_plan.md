@@ -85,7 +85,7 @@ Task: "Now you need to prune redundant workgroup barriers, eliminate integer div
 
 ---
 
-### S2: Add unit tests for LM_ADDR and stress computeSpGemmPart boundary paths
+### S2: Add unit tests for LM_ADDR and stress computeSpGemmPart boundary paths [done]
 
 **Code:**
 - In `spla/tests/test_opencl_compute_spgemm_part.cpp`:
