@@ -55,6 +55,7 @@ namespace spla {
             uint       chunk_size             = 0u;
             uint       chunk_pointer_capacity = 0u;
             uint       restart_offset         = 0u;
+            uint       segment                = 0u;
         };
 
         static inline uint merge_simple_bit_width(uint value) {
@@ -298,6 +299,7 @@ namespace spla {
             kernel.setArg(12, buffers.restart_offset);
             kernel.setArg(13, buffers.chunk_pointer_pos);
             kernel.setArg(14, merge_simple_sort_bits(config));
+            kernel.setArg(15, buffers.segment);
 
             const auto global = buffers.block_count * config.threads;
             queue.enqueueNDRangeKernel(kernel,

@@ -412,7 +412,7 @@ namespace spla {
 
         static inline Status cl_mxm_handle_restart(cl::CommandQueue&        queue,
                                                    CLAlloc&                 allocator,
-                                                   const ChunkPoolEstimate& estimate,
+                                                   ChunkPool&               pool,
                                                    uint                     flags,
                                                    const std::vector<uint>& status_snapshot,
                                                    const ClMxmStatus&       status_layout,
@@ -423,15 +423,11 @@ namespace spla {
                 if (++restart.pool == CL_MXM_RESTART_LIMIT) {
                     return Status::Error;
                 }
-                const auto old_bytes = static_cast<std::size_t>(restart.chunk_bytes);
-                const auto extra     = static_cast<std::size_t>(estimate.chunk_pool_bytes);
-                const auto new_bytes = old_bytes + extra;
-                if (new_bytes > static_cast<std::size_t>(std::numeric_limits<uint>::max())) {
-                    return Status::Error;
-                }
-                chunks                   = cl_mxm_grow(queue, allocator, chunks, old_bytes, new_bytes);
-                restart.chunk_bytes      = static_cast<uint>(new_bytes);
-                const uint chunk_pattern = static_cast<uint>(old_bytes);
+                const auto chunk_bytes = static_cast<std::size_t>(pool.estimate.chunk_pool_bytes);
+                auto       fresh       = allocator.alloc(chunk_bytes);
+                pool.chunk_storage.push_back(fresh);
+                chunks                   = fresh;
+                const uint chunk_pattern = 0u;
                 queue.enqueueFillBuffer(status_layout.chunk_alloc, chunk_pattern, 0u, sizeof(uint));
             }
             if ((flags & CL_MXM_POINTER_FAIL) != 0u) {
@@ -665,7 +661,7 @@ namespace spla {
                 }
                 status = cl_mxm_handle_restart(queue,
                                                allocator,
-                                               estimate,
+                                               pool,
                                                combined,
                                                compute_snapshot,
                                                status_layout,
@@ -675,6 +671,7 @@ namespace spla {
                 if (status != Status::Ok) {
                     return status;
                 }
+                compute_buffers.segment = restart.pool;
                 sync_restart_sizes();
                 status_layout.reset_flags(queue);
             }
@@ -771,6 +768,7 @@ namespace spla {
                     buffers.chunk_size             = restart.chunk_bytes;
                     buffers.chunk_pointer_capacity = restart.pointer_cap;
                     buffers.restart_offset         = 0u;
+                    buffers.segment                = restart.pool;
                     status                         = merge_simple(merge_queues.simple(), configs.simple, buffers);
                     if (status != Status::Ok) {
                         return status;
@@ -806,6 +804,7 @@ namespace spla {
                     buffers.restart_offset              = merge_offsets.shared_rows_simple;
                     buffers.direct_indices_count        = nnz_b;
                     buffers.direct_values_count         = nnz_b;
+                    buffers.segment                     = restart.pool;
                     status                              = merge_max_chunks(merge_queues.max_chunks(), configs.max_chunks, buffers);
                     if (status != Status::Ok) {
                         return status;
@@ -840,6 +839,7 @@ namespace spla {
                     buffers.direct_values_count          = nnz_b;
                     buffers.restart_sample_offsets_count = static_cast<uint>(sample_slots);
                     buffers.restart_path_count           = static_cast<uint>(path_slots);
+                    buffers.segment                      = restart.pool;
                     status                               = merge_generalized(merge_queues.generalized(), configs.generalized, buffers);
                     if (status != Status::Ok) {
                         return status;
@@ -872,7 +872,7 @@ namespace spla {
                 }
                 status = cl_mxm_handle_restart(queue,
                                                allocator,
-                                               estimate,
+                                               pool,
                                                merge_flags,
                                                merge_snapshot,
                                                status_layout,

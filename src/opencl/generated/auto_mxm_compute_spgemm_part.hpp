@@ -1843,6 +1843,7 @@ typedef struct {
     AROW_ENCODED_ROW_TYPE min_broken_row;
     AROW_ENCODED_ROW_TYPE max_broken_row;
     ulong chunk_start_offset;
+    uint segment;
 } CspCommon;
 
 typedef union {
@@ -2011,7 +2012,7 @@ static int csp_emit_chunk_range(volatile __local CspCommon* common,
                                                                &worstcase_rem,
                                                                 run_flags,
                                                                 1,
-                                                                0u);
+                                                                common->segment);
         if (common->chunk_start_offset == CHUNK_INVALID_OFFSET) {
             completion_status[group] = runflag;
             chunk_counter[group]     = common->chunk_counter;
@@ -2121,7 +2122,8 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                                                    __global const CspIndex*       direct_indices_base,
                                                    __global const CSP_DIRECT_VALUE_TYPE* direct_values_base,
                                                     const uint                     cut_off,
-                                                    const uint                     status_mask) {
+                                                    const uint                     status_mask,
+                                                    const uint                     segment) {
 
     const uint lid   = (uint) get_local_id(0);
     const uint group = (uint) get_group_id(0);
@@ -2139,6 +2141,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         common.block_start_end[lid] = starting_ids[group + lid];
     }
     if (lid == 0u) {
+        common.segment = segment;
         atomic_or(run_flags, status_mask);
     }
     barrier(CLK_LOCAL_MEM_FENCE);
@@ -2308,7 +2311,8 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                                         values_offset,
                                         (CHUNK_MULTIPLIER_TYPE) common.a_values[LM_ADDR(position)],
                                         sort_key);
-                chunks_pointers[common.pointer_base + direct_slots[i]] = (ulong) direct_offsets[i];
+                chunks_pointers[common.pointer_base + direct_slots[i]] =
+                        spla_chunk_pack_pointer(common.segment, (uint) direct_offsets[i]);
                 spla_chunk_add_potentially_shared_row(row,
                                                       chunks,
                                                       (ulong) direct_offsets[i],

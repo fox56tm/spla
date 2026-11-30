@@ -6,7 +6,7 @@ Task: "in cl_mxm_handle_restart (spla/src/opencl/cl_mxm_pipeline.hpp:364-378), s
 
 Currently, when the chunk pool overflows (`CL_MXM_POOL_FAIL`), `cl_mxm_handle_restart` calls `cl_mxm_grow` which reallocates a larger buffer and copies all old chunk data. GALATIC does not copy chunks or reallocate larger memory (`Multiply.cuh:587-594,374-376`); instead, it keeps old chunks in their original buffer and allocates a new same-size buffer (`tempChunkBuffers[run+1]`) for subsequent attempts, with `currentChunckAllocation` reset to 0. Pointers in GALATIC refer to chunks across buffers (`Chunk.cuh:82-85,213, ChunksToCSR.cuh:68`). In OpenCL, we represent chunk pointers as `(segment, offset)`: `(((ulong) segment) << 32) | (ulong) offset`.
 
-### S1: Update ChunkPool to multi-buffer storage and encode chunk pointers as (segment, offset)
+### S1: Update ChunkPool to multi-buffer storage and encode chunk pointers as (segment, offset) [done 43456d91]
 
 **Code:**
 In `src/opencl/cl_mxm_chunk_pool.hpp`, change `ChunkPool::chunk_storage` from `cl::Buffer` to `std::vector<cl::Buffer>`. Update `free_chunk_pool()` to free every buffer in `chunk_storage` and clear the vector. Update `allocate_chunk_pool()` to allocate the initial buffer of `estimate.chunk_pool_bytes` and push it into `chunk_storage`.
@@ -25,7 +25,7 @@ Record in this plan the `(segment, offset)` packing scheme and `std::vector<cl::
 - `spla_chunk_pack_pointer()` packs `segment` into bits [63:32] and `offset` into bits [31:0].
 - No regression in existing single-segment chunk allocation tests.
 
-### S2: Thread segment through compute and merge kernels, and update cl_mxm_handle_restart
+### S2: Thread segment through compute and merge kernels, and update cl_mxm_handle_restart [done PENDING]
 
 **Code:**
 In `src/opencl/kernels/mxm_compute_spgemm_part.cl` and `src/opencl/cl_mxm_compute_spgemm_part.hpp`, pass `segment` as a kernel argument, pass it to `spla_chunk_complete_alloc()`, and encode direct chunks using `spla_chunk_pack_pointer(common.segment, direct_offsets[i])`.

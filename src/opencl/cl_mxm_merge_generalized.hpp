@@ -68,6 +68,7 @@ namespace spla {
             uint       direct_values_count          = 0u;
             uint       restart_sample_offsets_count = 0u;
             uint       restart_path_count           = 0u;
+            uint       segment                      = 0u;
         };
 
         static inline uint mgg_elements_per_thread(const MergeGeneralizedConfig& config) {
@@ -390,6 +391,7 @@ namespace spla {
             kernel.setArg(17, buffers.restart_chunk_elements_consumed_and_path);
             kernel.setArg(18, buffers.restart_offset);
             kernel.setArg(19, buffers.chunk_pointer_pos);
+            kernel.setArg(20, buffers.segment);
 
             const auto global = static_cast<std::size_t>(buffers.block_count) * config.threads;
             queue.enqueueNDRangeKernel(kernel,

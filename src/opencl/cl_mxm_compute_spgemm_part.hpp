@@ -85,6 +85,7 @@ namespace spla {
             uint       direct_indices_count   = 0u;
             uint       direct_values_count    = 0u;
             uint       cut_off                = 0u;
+            uint       segment                = 0u;
         };
 
         static inline uint csp_bit_width(std::size_t value) {
@@ -502,6 +503,7 @@ namespace spla {
             kernel.setArg(28, buffers.direct_values_base);
             kernel.setArg(29, csp_cut_off(config, buffers.cut_off));
             kernel.setArg(30, config.status_mask);
+            kernel.setArg(31, buffers.segment);
 
             queue.enqueueNDRangeKernel(kernel,
                                        cl::NullRange,

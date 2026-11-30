@@ -1524,6 +1524,7 @@ typedef struct {
     uint           restart;
     uint           halve_step;
     uint           row;
+    uint           segment;
     int            num_chunks;
     int            sum_out;
     uint           completed;
@@ -1674,7 +1675,8 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
                                                __global uint*               restart_chunk_element_count,
                                                __global uint*               restart_num_chunks,
                                                const uint                   restart_offset,
-                                               __global uint*               chunk_pointer_pos) {
+                                               __global uint*               chunk_pointer_pos,
+                                               const uint                   segment) {
     (void) block_offsets;
 
     const uint lid   = (uint) get_local_id(0);
@@ -1686,6 +1688,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
     if (lid == 0u) {
         const uint handled = shared_rows_handled[block + restart_offset];
         common.row         = shared_rows[block];
+        common.segment     = segment;
         common.run_flag    = *run_flag;
         common.restart     = restart_completion[block + restart_offset];
         common.sum_out     = common.restart > MMC_RESTART_FIRST_ITERATION ? (int) output_row_count[common.row] : 0;
@@ -2108,7 +2111,8 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
                                                                CHUNK_STARTING_OFFSET_FLAG | (uint) common.sum_out,
                                                                0u,
                                                                0u);
-                    chunks_pointers[position] = (ulong) (header - chunks);
+                    chunks_pointers[position] =
+                            spla_chunk_pack_pointer(common.segment, (uint) (header - chunks));
                     common.sum_out += (int) num_out;
                     output_row_count[common.row] = (uint) common.sum_out;
                 }

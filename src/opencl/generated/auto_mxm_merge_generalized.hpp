@@ -1465,6 +1465,7 @@ typedef struct {
     ChunkSortType  sort_keys[MGG_MAX_CHUNKS];
     MGG_INDEX_TYPE sample_offsets[MGG_THREADS];
     uint           chunk_offset;
+    uint           segment;
 } MxMMergeGeneralizedCommon;
 
 static inline uint spla_mgg_block_and(volatile __local MggScratch* scratch,
@@ -1568,7 +1569,8 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
                                                 __global MGG_INDEX_TYPE*     restart_sample_offsets,
                                                 __global uint*               restart_chunk_elements_consumed_and_path,
                                                 const uint                   restart_offset,
-                                                __global uint*               chunk_pointer_pos) {
+                                                __global uint*               chunk_pointer_pos,
+                                                const uint                   segment) {
     (void) block_offsets;
     (void) chunk_pre_alloc;
 
@@ -1582,6 +1584,7 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
     if (lid == 0u) {
         const uint handled = shared_rows_handled[block + restart_offset];
         common.row         = shared_rows[block];
+        common.segment     = segment;
         common.run_flag    = *run_flag;
         common.restart     = restart_completion[block + restart_offset];
         common.sum_out     = common.restart > MGG_RESTART_FIRST_ITERATION ? (int) output_row_count[common.row] : 0;
@@ -1920,7 +1923,8 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
                                                               CHUNK_STARTING_OFFSET_FLAG | (uint) common.sum_out,
                                                               0u,
                                                               0u);
-                    chunks_pointers[position] = (ulong) (header - chunks);
+                    chunks_pointers[position] =
+                            spla_chunk_pack_pointer(common.segment, (uint) (header - chunks));
                     common.chunk_offset = chunk_offset;
                     common.sum_out += (int) num_out;
                     output_row_count[common.row] = (uint) common.sum_out;

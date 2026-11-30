@@ -70,6 +70,7 @@ namespace spla {
             uint       restart_offset         = 0u;
             uint       direct_indices_count   = 0u;
             uint       direct_values_count    = 0u;
+            uint       segment                = 0u;
         };
 
         static inline uint mmc_bit_width(uint value) {
@@ -458,6 +459,7 @@ namespace spla {
             kernel.setArg(21, buffers.restart_num_chunks);
             kernel.setArg(22, buffers.restart_offset);
             kernel.setArg(23, buffers.chunk_pointer_pos);
+            kernel.setArg(24, buffers.segment);
 
             const auto global = buffers.block_count * config.threads;
             queue.enqueueNDRangeKernel(kernel,

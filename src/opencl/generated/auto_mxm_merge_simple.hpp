@@ -1363,6 +1363,7 @@ typedef struct {
     ulong         chunk_offset[LM_SIZE(MS_THREADS * 2u)];
     uint          value_offset[LM_SIZE(MS_THREADS * 2u)];
     uint          index_offset[LM_SIZE(MS_THREADS * 2u)];
+    uint          segment;
 } MxMMergeSimpleCommon;
 
 typedef struct {
@@ -1406,7 +1407,8 @@ __kernel void spla_mxm_merge_simple_kernel(__global const uint*  block_offsets,
                                            __global uint*        shared_rows_handled,
                                            const uint            restart_offset,
                                            __global uint*        chunk_pointer_pos,
-                                           const uint            sort_bits) {
+                                           const uint            sort_bits,
+                                           const uint            segment) {
     const uint lid   = (uint) get_local_id(0);
     const uint block = (uint) get_group_id(0);
 
@@ -1419,6 +1421,7 @@ __kernel void spla_mxm_merge_simple_kernel(__global const uint*  block_offsets,
         common.start_shared_row   = begin + handled;
         common.num_shared_row     = block_offsets[block + 1u] - common.start_shared_row;
         common.run_flag           = *run_flag;
+        common.segment            = segment;
     }
     barrier(CLK_LOCAL_MEM_FENCE);
 
@@ -1625,7 +1628,8 @@ __kernel void spla_mxm_merge_simple_kernel(__global const uint*  block_offsets,
         const uint          row_count   = scratch.out.row_counts[LM_ADDR(lid)];
         const uint          chunk_offset = scratch.out.chunk_offsets[LM_ADDR(lid)];
         __global uchar*     header      = spla_chunk_place(chunks, chunk_offset, row_count, (ChunkIndex) row, 0u, 0u, 0u);
-        chunks_pointers[common.chunk_pointer_position + lid] = (ulong) (header - chunks);
+        chunks_pointers[common.chunk_pointer_position + lid] =
+                spla_chunk_pack_pointer(common.segment, (uint) (header - chunks));
         output_row_count[row] = row_count;
     }
 
