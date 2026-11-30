@@ -178,6 +178,7 @@ static StateReference reference_state(const StateCase& test_case) {
         expected.offsets[id] = 0;
         for (int i = static_cast<int>(id); i < static_cast<int>(blocks); i += step) {
             expected.completion[i] = 0;
+            expected.counter[i]    = 0;
         }
         for (int i = static_cast<int>(id); i < static_cast<int>(alloc_budget); i += step) {
             expected.alloc[i] = 0;
@@ -185,7 +186,6 @@ static StateReference reference_state(const StateCase& test_case) {
         for (int i = static_cast<int>(id); i < static_cast<int>(test_case.last_shared_rows); i += step) {
             expected.handled[i] = 0;
             expected.restart[i] = 0;
-            expected.counter[i] = 0;
         }
         for (int i = static_cast<int>(id); i < static_cast<int>(element_budget); i += step) {
             expected.element[i] = 0;
@@ -703,7 +703,7 @@ TEST(state, chunk_counter_boundary) {
 
     StateCase test_case;
     test_case.last_shared_rows = state_required_blocks(test_case) + 3;
-    EXPECT_EQ(run_state(test_case).status, spla::Status::InvalidArgument);
+    expect_state(run_state(test_case), test_case);
 }
 
 TEST(state, invalid_buffer_sizes) {

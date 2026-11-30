@@ -64,25 +64,25 @@ Task: "Fix chunk_counter clearing & remove bogus last_shared_rows check:
 
 ---
 
-### S2: Update work-split reference and unit tests for completion_count chunk_counter clearing and unconstrained last_shared_rows [in_progress]
+### S2: Update work-split reference and unit tests for completion_count chunk_counter clearing and unconstrained last_shared_rows [done]
 
 **Code:**
 - In `spla/tests/test_opencl_mxm_work_split.cpp`:
-  - In `reference_state`, zero `expected.counter` in the `blocks` loop (`completion_count`) instead of `last_shared_rows`.
-  - Update `TEST(state, chunk_counter_boundary)` to verify that `last_shared_rows > required_blocks + 2` succeeds with `Status::Ok` and clears `chunk_counter` across `blocks`.
+  - In `reference_state`, zeroed `expected.counter` in the `blocks` loop (`completion_count`) instead of `last_shared_rows`.
+  - Updated `TEST(state, chunk_counter_boundary)` to verify that `last_shared_rows > required_blocks + 2` succeeds with `Status::Ok` and clears `chunk_counter` across `blocks`.
 
 **Tests:**
-- Run `test_opencl_mxm_work_split`.
+- Ran `test_opencl_mxm_work_split` (all 20 tests passed).
 
 **Docs:**
-- Update `tasks/detailed_plan.md`.
+- Updated `tasks/detailed_plan.md`.
 
 **Spec:**
 - Work-split test suite verifies per-block zeroing of `chunk_counter` and successful execution when `last_shared_rows > required_blocks + 2`.
 
 ---
 
-### S3: Final quality checks, review, and integration [pending]
+### S3: Final quality checks, review, and integration [in_progress]
 
 **Code:**
 - Run clang-format v21 check over all C/C++ sources (`find include src tests examples ... -print0 | xargs -0 clang-format --dry-run -Werror`).
