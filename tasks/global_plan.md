@@ -31,7 +31,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T22 | #291 | Fix OpenCL mxm sort-mode fallback, pinned staging and batched status readback | [done #291] |
 | T23 | #292 | Align OpenCL mxm identity semantics with GALATIC | [done #292] |
 | T24 | #293 | OpenCL mxm: align per-restart run flag with GALATIC | [done #293] |
-| T25 | #294 | OpenCL mxm: overlap merge paths on three queues | [pending] |
+| T25 | #294 | OpenCL mxm: overlap merge paths on three queues | [done #294] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -118,7 +118,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T22 was completed on `feature/291-opencl-mxm-status-readback` with `(291-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T23 was completed on `feature/292-literal-galatic-identity` with `(292-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T24 was completed on `feature/293-single-run-flag` with `(293-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
-- T25 is being completed on `feature/294-three-merge-queues` with `(294-S<n>)` subtask commits; the final PR to `main` is opened only on explicit request.
+- T25 was completed on `feature/294-three-merge-queues` with `(294-S<n>)` subtask commits and will be fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.
