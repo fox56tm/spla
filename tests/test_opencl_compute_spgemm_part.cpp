@@ -1250,8 +1250,7 @@ TEST(OpenCLMxmComputeSpgemmPart, BothOomBitsTogether) {
     const RunResult result = read_result(queue, config, buffers, 400u, 1u, 32u);
     EXPECT_EQ(std::count(result.completion.begin(), result.completion.end(), 16u), 1);
     const uint shared_flags = result.run_flags[0];
-    EXPECT_NE(shared_flags, 0u);
-    EXPECT_EQ(shared_flags & ~3u, 0u);
+    EXPECT_EQ(shared_flags, 3u);
     EXPECT_EQ(result.chunk_alloc, 704u);
     EXPECT_EQ(result.pointer_alloc, 2u);
     EXPECT_EQ(result.chunk_pointer_position, 1u);
@@ -1747,19 +1746,24 @@ TEST(OpenCLMxmComputeSpgemmPart, StatusMaskStopsBeforeAnyWork) {
     auto config        = make_config<int>();
     config.status_mask = 1u;
 
-    const std::vector<uint> offsets_a = {0u, 1u};
-    const std::vector<uint> indices_a = {0u};
-    const std::vector<int>  values_a  = {1};
+    const auto              nnz_per_block = config.threads * config.nnz_per_thread;
+    const auto              total_nnz     = 2u * nnz_per_block;
+    const std::vector<uint> offsets_a     = {0u, nnz_per_block, total_nnz};
+    const std::vector<uint> indices_a(total_nnz, 0u);
+    const std::vector<int>  values_a(total_nnz, 1);
     const std::vector<uint> offsets_b = {0u, 1u};
     const std::vector<uint> indices_b = {0u};
     const std::vector<int>  values_b  = {7};
 
+    const auto block_count = spla::cl_mxm::compute_spgemm_part_block_count(config, indices_a.size());
+    ASSERT_EQ(block_count, 2u);
+
     const RunResult result = run_kernel(offsets_a, indices_a, values_a,
                                         offsets_b, indices_b, values_b,
-                                        0u, 1u, 1000u, 0u, 0u, config);
+                                        0u, 2u, 1000u, 0u, 0u, config);
 
-    ASSERT_EQ(result.completion[0], kDone);
-    EXPECT_EQ(result.run_flags[0], 1u);
+    EXPECT_EQ(result.completion, (std::vector<uint>(block_count, 0u)));
+    EXPECT_EQ(result.run_flags, (std::vector<uint>{1u}));
     EXPECT_EQ(result.chunk_alloc, 0u);
     EXPECT_EQ(result.pointer_alloc, 0u);
     EXPECT_EQ(result.pointers, (std::vector<uint64_t>(kPointerCapacity, 0u)));

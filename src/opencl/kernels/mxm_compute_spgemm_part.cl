@@ -532,9 +532,6 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
     barrier(CLK_LOCAL_MEM_FENCE);
 
     if (common.runflag == 0xFFFFFFFFu) {
-        if (lid == 0u) {
-            completion_status[group] = common.runflag;
-        }
         return;
     }
 
