@@ -104,7 +104,7 @@ Task: "Now you need to prune redundant workgroup barriers, eliminate integer div
 
 ---
 
-### S3: Run quality gates, whole-repo code review, and finalize task #297
+### S3: Run quality gates, whole-repo code review, and finalize task #297 [done]
 
 **Code:**
 - Run `clang-format` on changed files.

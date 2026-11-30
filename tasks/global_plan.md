@@ -34,7 +34,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T25 | #294 | OpenCL mxm: overlap merge paths on three queues | [done #294] |
 | T26 | #295 | OpenCL mxm: stop copying chunks on restart and store (segment, offset) pointers | [done #295] |
 | T27 | #296 | Optimize Block Radix Sort via CUB ScanCounters | [done #296] |
-| T28 | #297 | Prune redundant workgroup barriers, eliminate integer division in LM_ADDR, and streamline computeSpGemmPart | [in_progress #297] |
+| T28 | #297 | Prune redundant workgroup barriers, eliminate integer division in LM_ADDR, and streamline computeSpGemmPart | [done #297] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -133,7 +133,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T25 was completed on `feature/294-three-merge-queues` with `(294-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T26 was completed on `feature/295-multi-segment-chunk-pool` with `(295-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T27 was completed on `feature/296-optimize-block-radix-sort-cub-scancounters` with `(296-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
-- T28 is in progress on `feature/297-prune-barriers-streamline-computespgemmpart` with `(297-S<n>)` subtask commits and will be fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
+- T28 was completed on `feature/297-prune-barriers-streamline-computespgemmpart` with `(297-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.
