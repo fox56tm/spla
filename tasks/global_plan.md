@@ -39,7 +39,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T30 | #299 | Fix range_out buffer off-by-one failure in assign_combine_blocks | [done #299] |
 | T31 | #300 | Fix chunk_counter clearing & remove bogus last_shared_rows check | [done #300] |
 | T32 | #301 | Eliminate redundant fills, skip merge loop when restart_rows == 0, and use direct read/write in ClMxmStaging | [done #301] |
-| T33 | #302 | Fix intra-workgroup data races in spla_mxm_compute_spgemm_part_kernel | [in progress] |
+| T33 | #302 | Fix intra-workgroup data races in spla_mxm_compute_spgemm_part_kernel | [done #302] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -158,6 +158,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T30 was completed on `feature/299-fix-range-out-buffer-assign-combine` with `(299-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T31 was completed on `feature/300-fix-chunk-counter-clearing` with `(300-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T32 was completed on `feature/301-optimize-pipeline-allocs-and-staging` with `(301-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
+- T33 was completed on `feature/302-fix-compute-spgemm-part-data-race` with `(302-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.

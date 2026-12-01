@@ -58,7 +58,7 @@ Three intra-workgroup data races were identified in `spla_mxm_compute_spgemm_par
 
 ---
 
-### S3: Final quality checks, review, and integration
+### S3: Final quality checks, review, and integration [done]
 
 **Code:**
 - Run `clang-format` v21 check over all C/C++ sources.
