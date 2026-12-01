@@ -42,6 +42,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T33 | #302 | Fix intra-workgroup data races in spla_mxm_compute_spgemm_part_kernel | [done #302] |
 | T34 | #303 | Optimize assign_combine_blocks single-workgroup fast path, dummy reuse, and program caching | [done #303] |
 | T35 | #304 | Optimize chunks_to_csr thread count and multi-segment launch | [done #304] |
+| T36 | #305 | Fix SORT_TYPE_MODE == 1 row bit-width clamp in compute_spgemm_part_sort_type_mode and csp_row_bits | [done #305] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -113,6 +114,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T33 modifies `common_def.cl`, `block_scan.cl`, `sort_and_combine_device.cl`, `mxm_compute_spgemm_part.cl`, generated OpenCL headers, and focused tests (`test_opencl_block_scan.cpp`, `test_opencl_compute_spgemm_part.cpp`). No new CMake targets or public API changes.
 - T34 modifies `mxm_assign_combine_blocks.cl`, `auto_mxm_assign_combine_blocks.hpp`, `cl_mxm_assign_combine_scan.hpp`, `cl_mxm_assign_combine_blocks.hpp`, and focused tests (`test_opencl_mxm_assign_combine_scan.cpp`, `test_opencl_mxm_assign_combine_blocks.cpp`). No new CMake targets or public API changes.
 - T35 modifies `mxm_chunks_to_csr.cl`, `auto_mxm_chunks_to_csr.hpp`, `cl_mxm_chunks_to_csr.hpp`, `cl_mxm_pipeline.hpp`, and `tests/test_opencl_mxm_chunks_to_csr.cpp`. No new CMake targets or public API changes.
+- T36 modifies `cl_mxm_compute_spgemm_part.hpp` and `tests/test_opencl_compute_spgemm_part.cpp`. No new CMake targets or public API changes.
 
 ## Shared infrastructure
 - T3 reuses the generated-kernel workflow, `CLProgramBuilder`, `CLAccelerator` limits, `LM_ADDR`/`LM_SIZE`, and `spla::Status` already used by T1 and T2; per-task reuse is recorded in `tasks/detailed_plan.md`.
@@ -148,6 +150,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T33 reuses `generate.py`, `block_scan.cl`, `sort_and_combine_device.cl`, `mxm_compute_spgemm_part.cl`, `test_opencl_block_scan.cpp`, and `test_opencl_compute_spgemm_part.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T34 reuses `generate.py`, `mxm_assign_combine_blocks.cl`, `assign_scan_dummy`, `assign_scan_program`, `test_opencl_mxm_assign_combine_scan.cpp`, and `test_opencl_mxm_assign_combine_blocks.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T35 reuses `generate.py`, `mxm_chunks_to_csr.cl`, `CLProgramBuilder`, `cl_mxm_chunks_to_csr.hpp`, `cl_mxm_pipeline.hpp`, and `tests/test_opencl_mxm_chunks_to_csr.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
+- T36 reuses `csp_bit_width()`, `csp_col_bits()`, `compute_spgemm_part_sort_type_mode()`, `csp_row_bits()`, `make_buffers()`, `read_result()`, and `tests/test_opencl_compute_spgemm_part.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 
 ## Reuse
 - Run the `reusing` checklist when authoring each task.
@@ -168,6 +171,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T33 was completed on `feature/302-fix-compute-spgemm-part-data-race` with `(302-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T34 was completed on `feature/303-assign-combine-fast-path` with `(303-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T35 was completed on `feature/304-optimize-chunks-to-csr` with `(304-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
+- T36 was completed on `feature/305-fix-sort-mode-row-bits` with `(305-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.

@@ -2224,4 +2224,71 @@ TEST(OpenCLMxmComputeSpgemmPart, RetainPathAndUnionSyncStress) {
     }
 }
 
+TEST(OpenCLMxmComputeSpgemmPart, Mode1LargeColumnsWithFullBlockRowRange) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    ASSERT_GE(accelerator->get_max_wgs(), kThreads);
+
+    const auto config = make_config<int>();
+    const uint rows   = 0x10000u;
+    const uint cols   = 227320u;
+    ASSERT_EQ(spla::cl_mxm::compute_spgemm_part_sort_type_mode(config, rows, cols, 256u), 1u);
+
+    std::vector<uint> offsets_a(rows + 1u, 256u);
+    std::vector<uint> indices_a(256u);
+    std::vector<int>  values_a(256u);
+    for (uint r = 0u; r < 256u; ++r) {
+        offsets_a[r] = r;
+        indices_a[r] = r % 2u;
+        values_a[r]  = static_cast<int>(r + 1u);
+    }
+
+    std::vector<uint> offsets_b(cols + 1u, 4u);
+    offsets_b[0]                      = 0u;
+    offsets_b[1]                      = 2u;
+    const std::vector<uint> indices_b = {0u, cols - 1u, 17u, cols - 1u};
+    const std::vector<int>  values_b  = {2, 3, 5, 7};
+
+    std::map<std::pair<uint, uint>, int> ref;
+    for (uint r = 0u; r < 256u; ++r) {
+        const uint k = indices_a[r];
+        const int  v = values_a[r];
+        for (uint b_idx = offsets_b[k]; b_idx < offsets_b[k + 1u]; ++b_idx) {
+            ref[{r, indices_b[b_idx]}] += v * values_b[b_idx];
+        }
+    }
+
+    const uint pool_bytes       = 65536u;
+    const uint pointer_capacity = 256u;
+    auto&      queue            = accelerator->get_queue_default();
+    auto       buffers          = make_buffers<int>(queue, config, offsets_a, indices_a, values_a,
+                                                    offsets_b, indices_b, values_b,
+                                                    0u, rows - 1u, 1000u, 0u, 0u,
+                                                    pool_bytes, pointer_capacity, rows);
+    buffers.cols                = cols;
+
+    ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, buffers), spla::Status::Ok);
+    const RunResult result = read_result(queue, config, buffers, pool_bytes, pointer_capacity, rows);
+
+    ASSERT_EQ(result.completion[0], kDone);
+    ASSERT_EQ(result.run_flags[0], 0u);
+
+    std::map<std::pair<uint, uint>, int> actual;
+    for (uint64_t pointer : result.pointers) {
+        if (pointer == 0u) {
+            continue;
+        }
+        const ChunkInfo chunk = decode_chunk(result.pool, pointer);
+        if (chunk.num > 0u) {
+            const auto decoded = decode_entries(result, chunk);
+            for (const auto& entry : decoded) {
+                actual[entry.first] += entry.second;
+            }
+        }
+    }
+
+    EXPECT_EQ(actual, ref);
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE
