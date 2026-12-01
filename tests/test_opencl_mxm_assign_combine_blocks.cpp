@@ -302,11 +302,24 @@ static FullReference full_reference(const std::vector<uint>&   row_ids,
     return reference;
 }
 
-static void run_case(uint n, std::size_t arena_bytes) {
+static void run_case(uint n, std::size_t arena_bytes, bool expect_zero_alloc = false) {
     ASSERT_TRUE(ensure_opencl());
-    auto*                     accelerator = spla::get_acc_cl();
-    auto&                     queue       = accelerator->get_queue_default();
-    spla::CLAllocLinear       allocator(arena_bytes);
+    auto* accelerator = spla::get_acc_cl();
+    auto& queue       = accelerator->get_queue_default();
+
+    struct CountingAlloc final : public spla::CLAlloc {
+        explicit CountingAlloc(std::size_t bytes) : inner(bytes) {}
+        spla::CLAllocLinear inner;
+        std::size_t         alloc_calls = 0u;
+        cl::Buffer          alloc(std::size_t size) override {
+            ++alloc_calls;
+            return inner.alloc(size);
+        }
+        void free(cl::Buffer buffer) override { inner.free(buffer); }
+        void free_all() override { inner.free_all(); }
+    };
+
+    CountingAlloc             allocator(arena_bytes);
     const AssignCombineConfig config;
     const std::size_t         range_bytes = temp_mem_size_bytes(n);
 
@@ -363,6 +376,14 @@ static void run_case(uint n, std::size_t arena_bytes) {
     EXPECT_EQ(result.shared_rows_max_chunks, expected.counters[1u]);
     EXPECT_EQ(result.shared_rows_generalized, expected.counters[2u]);
     EXPECT_EQ(result.shared_rows_simple_rows, expected.counters[0u]);
+    if (expect_zero_alloc) {
+        EXPECT_EQ(allocator.alloc_calls, 0u);
+    }
+}
+
+TEST(OpenClAssignCombineBlocks, SingleWorkgroupFastPathZeroCarryAlloc) {
+    run_case(1u, 1024u, true);
+    run_case(256u, 1024u, true);
 }
 
 TEST(OpenClAssignCombineBlocks, SmallWidth) {

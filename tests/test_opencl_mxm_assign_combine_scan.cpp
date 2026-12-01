@@ -461,4 +461,118 @@ TEST(OpenClAssignCombineScan, ExactSizeRangesBuffer) {
               spla::Status::Ok);
 }
 
+TEST(OpenClAssignCombineScan, SingleWorkgroupFastPathZeroCarryAlloc) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    auto& queue       = accelerator->get_queue_default();
+
+    struct CountingAlloc final : public spla::CLAlloc {
+        std::size_t alloc_calls = 0u;
+        cl::Buffer  alloc(std::size_t) override {
+            ++alloc_calls;
+            return cl::Buffer();
+        }
+        void free(cl::Buffer) override {}
+        void free_all() override {}
+    };
+
+    CountingAlloc          allocator;
+    const AssignScanConfig config;
+
+    // 1. In-place UInt & ULong single-workgroup scans (n = 1 and n = 256)
+    for (const uint n : {1u, 256u}) {
+        std::vector<uint> values(n);
+        for (uint i = 0u; i < n; ++i) {
+            values[i] = (i * 13u + 7u) % 512u;
+        }
+        AssignScanPlan plan;
+        plan.value   = AssignScanValue::UInt;
+        plan.op_kind = 0;
+        plan.mask    = "0xffffffffu";
+
+        auto buffer = make_buffer(accelerator->get_context(), values);
+        ASSERT_EQ(detail::assign_scan_inplace(queue, buffer, n, plan, &allocator), spla::Status::Ok);
+        EXPECT_EQ(allocator.alloc_calls, 0u);
+
+        std::vector<uint> device_values(n);
+        queue.enqueueReadBuffer(buffer, CL_TRUE, 0, n * sizeof(uint), device_values.data());
+        uint sum = 0u;
+        for (uint i = 0u; i < n; ++i) {
+            EXPECT_EQ(device_values[i], sum) << "n=" << n << " i=" << i;
+            sum += values[i];
+        }
+    }
+
+    // 2. scan_case_offsets (n = 256, single workgroup)
+    {
+        const uint        n = 256u;
+        std::vector<uint> shared_ids(n);
+        std::vector<uint> max_per_row(n);
+        std::vector<uint> chunk_counts(n);
+        for (uint i = 0u; i < n; ++i) {
+            shared_ids[i]   = i;
+            max_per_row[i]  = (i % 3u == 0u) ? 64u : 512u;
+            chunk_counts[i] = (i % 3u == 0u) ? 2u : 4u;
+        }
+        auto       shared      = make_buffer(accelerator->get_context(), shared_ids);
+        auto       max_rows    = make_buffer(accelerator->get_context(), max_per_row);
+        auto       counters_in = make_buffer(accelerator->get_context(), chunk_counts);
+        cl::Buffer offsets(accelerator->get_context(), CL_MEM_READ_WRITE,
+                           (static_cast<std::size_t>(3u) * n + 1u) * sizeof(uint));
+        cl::Buffer counters(accelerator->get_context(), CL_MEM_READ_WRITE, 4u * sizeof(uint));
+
+        ASSERT_EQ(scan_case_offsets(queue, n, shared, max_rows, counters_in, offsets, counters, 10u, 3u, 0u, config,
+                                    &allocator),
+                  spla::Status::Ok);
+        EXPECT_EQ(allocator.alloc_calls, 0u);
+
+        const CaseReference expected = case_reference(shared_ids, max_per_row, chunk_counts, 10u, 3u, 0u, config);
+        std::vector<uint>   device_counters(4u);
+        queue.enqueueReadBuffer(counters, CL_TRUE, 0, 4u * sizeof(uint), device_counters.data());
+        EXPECT_EQ(device_counters, expected.counters);
+    }
+
+    // 3. scan_block_ranges / scan_block_range_pairs (n = 1920 = 128 * 15, single workgroup)
+    //    and scan_block_markers / scan_block_marker_pairs (n = 256, single workgroup)
+    {
+        const uint        n = 1920u;
+        std::vector<uint> row_ids(n);
+        std::vector<uint> counts(n);
+        for (uint i = 0u; i < n; ++i) {
+            row_ids[i] = (i * 17u) % n;
+            counts[i]  = 1u + (i % 7u);
+        }
+        auto       rows          = make_buffer(accelerator->get_context(), row_ids);
+        auto       counts_buffer = make_buffer(accelerator->get_context(), counts);
+        cl::Buffer ranges(accelerator->get_context(), CL_MEM_READ_WRITE,
+                          static_cast<std::size_t>(n) * sizeof(AssignRange));
+        cl::Buffer range_pairs(accelerator->get_context(), CL_MEM_READ_WRITE,
+                               static_cast<std::size_t>(n) * 2u * sizeof(uint));
+
+        ASSERT_EQ(scan_block_ranges(queue, n, rows, counts_buffer, rows, ranges, config, &allocator), spla::Status::Ok);
+        ASSERT_EQ(scan_block_range_pairs(queue, n, rows, counts_buffer, rows, range_pairs, config, &allocator),
+                  spla::Status::Ok);
+        EXPECT_EQ(allocator.alloc_calls, 0u);
+
+        const std::vector<AssignRange> expected = range_reference(row_ids, counts, config);
+        std::vector<AssignRange>       device_ranges(n);
+        queue.enqueueReadBuffer(ranges, CL_TRUE, 0, n * sizeof(AssignRange), device_ranges.data());
+        for (uint i = 0u; i < n; ++i) {
+            EXPECT_EQ(device_ranges[i].begin, expected[i].begin) << " at " << i;
+            EXPECT_EQ(device_ranges[i].end, expected[i].end) << " at " << i;
+        }
+
+        const uint m = 256u;
+        cl::Buffer block_offsets(accelerator->get_context(), CL_MEM_READ_WRITE,
+                                 (static_cast<std::size_t>(m) + 1u) * sizeof(uint));
+        cl::Buffer counters(accelerator->get_context(), CL_MEM_READ_WRITE, 4u * sizeof(uint));
+        ASSERT_EQ(scan_block_markers(queue, m, rows, rows, ranges, block_offsets, counters, config, &allocator),
+                  spla::Status::Ok);
+        ASSERT_EQ(scan_block_marker_pairs(queue, m, rows, rows, range_pairs, block_offsets, counters, config,
+                                          &allocator),
+                  spla::Status::Ok);
+        EXPECT_EQ(allocator.alloc_calls, 0u);
+    }
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE
