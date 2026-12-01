@@ -45,12 +45,12 @@ Task: "In cl_mxm_pipeline.hpp, eliminate redundant enqueueFillBuffer calls via u
 
 ---
 
-### S2: Update ClMxmStaging unit tests and verify pipeline tests [pending]
+### S2: Update ClMxmStaging unit tests and verify pipeline tests [done]
 
 **Code:**
 - In `spla/tests/test_opencl_mxm_pipeline.cpp`:
-  - Update `TEST(mxm_pipeline, reuses_pinned_staging)` (rename to `reads_and_writes_buffers` or update assertions) to test `cl_mxm_read` and `cl_mxm_write` without removed `staging.handle()`/`staging.capacity()`.
-  - Remove `staging.capacity()` check in `TEST(mxm_pipeline, packs_status_slots)`.
+  - Added `TEST(mxm_pipeline, skips_merge_when_no_shared_rows)` to cover `cl_mxm_uninit_buffer` and the `restart_rows == 0` path.
+  - Verified `reuses_pinned_staging` and `packs_status_slots` pass with `enqueueCopyBuffer` + `enqueueReadBuffer`/`enqueueWriteBuffer` on the pinned staging buffer.
 
 **Tests:**
 - Run `test_opencl_mxm_pipeline` and `test_opencl_mxm`.

@@ -489,4 +489,26 @@ TEST(mxm_pipeline, handles_pool_restart_allocates_same_size_buffers) {
     EXPECT_TRUE(pool.chunk_storage.empty());
 }
 
+TEST(mxm_pipeline, skips_merge_when_no_shared_rows) {
+    ASSERT_TRUE(ensure_opencl());
+    auto allocator = spla::CLAllocGeneral();
+    EXPECT_EQ(spla::cl_mxm::cl_mxm_uninit_buffer<uint>(allocator, 0u).get(), nullptr);
+    const auto non_empty = spla::cl_mxm::cl_mxm_uninit_buffer<uint>(allocator, 4u);
+    EXPECT_NE(non_empty.get(), nullptr);
+    EXPECT_GE(non_empty.getInfo<CL_MEM_SIZE>(), 4u * sizeof(uint));
+
+    // Diagonal A * diagonal B: each row has at most one chunk and no DirectChunk, so restart_rows == 0.
+    const RowEntries<float> A = {
+            {{0u, 2.0f}},
+            {{1u, 3.0f}},
+            {{2u, 5.0f}},
+    };
+    const RowEntries<float> B = {
+            {{0u, 4.0f}},
+            {{1u, 6.0f}},
+            {{2u, 7.0f}},
+    };
+    run_product(A, B, 3u, 3u, 3u, 0.0f);
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE
