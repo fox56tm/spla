@@ -235,4 +235,47 @@ TEST(block_scan, work_distribution_uses_shared_scan) {
     EXPECT_NE(source.find("spla_block_scan_max_uint"), std::string::npos);
 }
 
+TEST(block_scan, subgroup_detection_and_program_builder) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL is not available";
+    }
+
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    EXPECT_GE(accelerator->get_opencl_c_major(), 1u);
+
+    static const char* kProbeSource = R"(
+        __kernel void probe_subgroups(__global int* out) {
+            out[0] = SPLA_HAS_SUBGROUPS;
+        }
+    )";
+
+    spla::CLProgramBuilder builder;
+    builder.set_name("probe_subgroups_default")
+            .set_source(kProbeSource)
+            .acquire();
+
+    auto&      queue = accelerator->get_queue_default();
+    cl::Buffer out_buf(accelerator->get_context(), CL_MEM_WRITE_ONLY, sizeof(int));
+    auto       kernel = builder.make_kernel("probe_subgroups");
+    kernel.setArg(0, out_buf);
+    queue.enqueueNDRangeKernel(kernel, cl::NDRange(), cl::NDRange(1), cl::NDRange(1));
+
+    int has_subgroups_flag = -1;
+    queue.enqueueReadBuffer(out_buf, CL_TRUE, 0, sizeof(int), &has_subgroups_flag);
+    EXPECT_EQ(has_subgroups_flag, accelerator->has_subgroups() ? 1 : 0);
+
+    spla::CLProgramBuilder fallback_builder;
+    fallback_builder.set_name("probe_subgroups_fallback")
+            .add_define("SPLA_HAS_SUBGROUPS", 0)
+            .set_source(kProbeSource)
+            .acquire();
+
+    auto fallback_kernel = fallback_builder.make_kernel("probe_subgroups");
+    fallback_kernel.setArg(0, out_buf);
+    queue.enqueueNDRangeKernel(fallback_kernel, cl::NDRange(), cl::NDRange(1), cl::NDRange(1));
+    queue.enqueueReadBuffer(out_buf, CL_TRUE, 0, sizeof(int), &has_subgroups_flag);
+    EXPECT_EQ(has_subgroups_flag, 0);
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE

@@ -101,6 +101,12 @@ namespace spla {
         [[nodiscard]] bool               is_amd() const { return m_is_amd; }
         [[nodiscard]] bool               is_intel() const { return m_is_intel; }
         [[nodiscard]] bool               is_img() const { return m_is_img; }
+        /** @return True if device supports OpenCL C >= 2.0 and cl_khr_subgroups */
+        [[nodiscard]] bool has_subgroups() const { return m_has_subgroups; }
+        /** @return Supported OpenCL C major version */
+        [[nodiscard]] uint get_opencl_c_major() const { return m_opencl_c_major; }
+        /** @return Supported OpenCL C minor version */
+        [[nodiscard]] uint get_opencl_c_minor() const { return m_opencl_c_minor; }
 
     private:
         cl::Platform                          m_platform;
@@ -129,6 +135,9 @@ namespace spla {
         bool        m_is_amd           = false;
         bool        m_is_intel         = false;
         bool        m_is_img           = false;
+        uint        m_opencl_c_major   = 1;
+        uint        m_opencl_c_minor   = 2;
+        bool        m_has_subgroups    = false;
 
         ankerl::svector<cl::CommandQueue, 2> m_queues;
     };

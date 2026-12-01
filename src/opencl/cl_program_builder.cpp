@@ -70,6 +70,20 @@ namespace spla {
         CLAccelerator*  acc   = get_acc_cl();
         CLProgramCache* cache = acc->get_cache();
 
+        bool has_subgroups_define = false;
+        bool use_subgroups        = false;
+        for (const auto& entry : m_defines) {
+            if (entry.first == "SPLA_HAS_SUBGROUPS") {
+                has_subgroups_define = true;
+                use_subgroups        = (entry.second == "1");
+                break;
+            }
+        }
+        if (!has_subgroups_define) {
+            use_subgroups = acc->has_subgroups();
+            m_defines.emplace_back("SPLA_HAS_SUBGROUPS", use_subgroups ? "1" : "0");
+        }
+
         std::stringstream cache_key;
         cache_key << m_name;
         for (auto& entry : m_defines) cache_key << entry.first << entry.second;
@@ -101,9 +115,14 @@ namespace spla {
         m_program            = std::make_shared<CLProgram>();
         m_program->m_program = cl::Program(acc->get_context(), m_program_code);
 
+        const char* build_std = "-cl-std=CL1.2";
+        if (use_subgroups && acc->has_subgroups()) {
+            build_std = acc->get_opencl_c_major() >= 3 ? "-cl-std=CL3.0" : "-cl-std=CL2.0";
+        }
+
         Timer t;
         t.start();
-        auto status = m_program->m_program.build("-cl-std=CL1.2");
+        auto status = m_program->m_program.build(build_std);
         t.stop();
 
         if (status != CL_SUCCESS) {

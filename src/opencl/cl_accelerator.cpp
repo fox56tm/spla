@@ -163,6 +163,43 @@ namespace spla {
             m_wave_size   = 8;
         }
 
+        m_opencl_c_major = 1;
+        m_opencl_c_minor = 2;
+        m_has_subgroups  = false;
+
+        const std::string opencl_c_ver = m_device.getInfo<CL_DEVICE_OPENCL_C_VERSION>();
+        const std::size_t prefix_pos   = opencl_c_ver.find("OpenCL C ");
+        if (prefix_pos != std::string::npos) {
+            const std::size_t ver_pos = prefix_pos + 9;
+            const std::size_t dot_pos = opencl_c_ver.find('.', ver_pos);
+            if (dot_pos != std::string::npos) {
+                try {
+                    m_opencl_c_major    = static_cast<uint>(std::stoul(opencl_c_ver.substr(ver_pos, dot_pos - ver_pos)));
+                    std::size_t end_pos = dot_pos + 1;
+                    while (end_pos < opencl_c_ver.size() && opencl_c_ver[end_pos] >= '0' && opencl_c_ver[end_pos] <= '9') {
+                        ++end_pos;
+                    }
+                    if (end_pos > dot_pos + 1) {
+                        m_opencl_c_minor = static_cast<uint>(std::stoul(opencl_c_ver.substr(dot_pos + 1, end_pos - (dot_pos + 1))));
+                    }
+                } catch (...) {
+                    m_opencl_c_major = 1;
+                    m_opencl_c_minor = 2;
+                }
+            }
+        }
+
+        const std::string  extensions = m_device.getInfo<CL_DEVICE_EXTENSIONS>();
+        std::istringstream ext_stream(extensions);
+        std::string        ext_token;
+        bool               has_khr_subgroups = false;
+        while (ext_stream >> ext_token) {
+            if (ext_token == "cl_khr_subgroups") {
+                has_khr_subgroups = true;
+                break;
+            }
+        }
+        m_has_subgroups = has_khr_subgroups && (m_opencl_c_major > 2 || (m_opencl_c_major == 2 && m_opencl_c_minor >= 0));
 
         std::stringstream desc;
         desc << "OpenCL Acc " << m_platform.getInfo<CL_PLATFORM_NAME>()
@@ -170,7 +207,9 @@ namespace spla {
              << " vendor:" << m_vendor_code
              << " mcu:" << m_max_cu
              << " wave:" << m_wave_size
-             << " mwgs:" << m_max_wgs;
+             << " mwgs:" << m_max_wgs
+             << " clc:" << m_opencl_c_major << "." << m_opencl_c_minor
+             << " subgroups:" << (m_has_subgroups ? 1 : 0);
 
         m_description = desc.str();
 
