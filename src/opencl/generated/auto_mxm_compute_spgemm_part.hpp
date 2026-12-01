@@ -296,9 +296,7 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
 #define SPLA_BLOCK_SCAN_TREE(values, type, op, identity, size, threads, local_id)         \
     for (uint offset = 1; offset < size; offset <<= 1u) {                                 \
         const uint d = size / (offset * 2u);                                              \
-        if (d * 2u > WARP_SIZE) {                                                         \
-            barrier(CLK_LOCAL_MEM_FENCE);                                                 \
-        }                                                                                 \
+        barrier(CLK_LOCAL_MEM_FENCE);                                                     \
         for (uint task = local_id; task < d; task += threads) {                           \
             const uint ai = LM_ADDR(offset * (2u * task + 1u) - 1u);                      \
             const uint bi = LM_ADDR(offset * (2u * task + 2u) - 1u);                      \
@@ -312,9 +310,7 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
                                                                                           \
     for (uint offset = size >> 1u; offset > 0; offset >>= 1u) {                           \
         const uint d = size / (offset * 2u);                                              \
-        if (d > WARP_SIZE) {                                                              \
-            barrier(CLK_LOCAL_MEM_FENCE);                                                 \
-        }                                                                                 \
+        barrier(CLK_LOCAL_MEM_FENCE);                                                     \
         for (uint task = local_id; task < d; task += threads) {                           \
             const uint ai = LM_ADDR(offset * (2u * task + 1u) - 1u);                      \
             const uint bi = LM_ADDR(offset * (2u * task + 2u) - 1u);                      \
@@ -1374,6 +1370,7 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
         entries[i] = running;
     }
 
+    barrier(CLK_LOCAL_MEM_FENCE);
     return spla_sac_memoffset(accumulate.state) + 1u;
 }
 
@@ -2660,12 +2657,13 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                     common.comb.current.counts[LM_ADDR(slot)]  = 0u;
                 }
             }
-            common.temp_data = retained;
+            barrier(CLK_LOCAL_MEM_FENCE);
             if (lid == 0u) {
-                common.runflag = retained != 0u
-                                         ? 0x80000000u | spla_arow_restart_row_encode(
-                                                                 common.temp.emit.staged_row_ids[LM_ADDR(last_retained)], first_row)
-                                         : common.consumedwork;
+                common.temp_data = retained;
+                common.runflag   = retained != 0u
+                                           ? 0x80000000u | spla_arow_restart_row_encode(
+                                                                   common.temp.emit.staged_row_ids[LM_ADDR(last_retained)], first_row)
+                                           : common.consumedwork;
             }
         } else {
             for (uint i = 0u; i < CSP_RETAIN_ELEMENTS_PER_THREAD; ++i) {

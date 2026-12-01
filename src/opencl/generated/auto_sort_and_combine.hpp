@@ -343,6 +343,7 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
         entries[i] = running;
     }
 
+    barrier(CLK_LOCAL_MEM_FENCE);
     return spla_sac_memoffset(accumulate.state) + 1u;
 }
 

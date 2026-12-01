@@ -540,9 +540,7 @@ static inline bool spla_direct_chunk_alloc(__global uint*  chunk_alloc,
 #define SPLA_BLOCK_SCAN_TREE(values, type, op, identity, size, threads, local_id)         \
     for (uint offset = 1; offset < size; offset <<= 1u) {                                 \
         const uint d = size / (offset * 2u);                                              \
-        if (d * 2u > WARP_SIZE) {                                                         \
-            barrier(CLK_LOCAL_MEM_FENCE);                                                 \
-        }                                                                                 \
+        barrier(CLK_LOCAL_MEM_FENCE);                                                     \
         for (uint task = local_id; task < d; task += threads) {                           \
             const uint ai = LM_ADDR(offset * (2u * task + 1u) - 1u);                      \
             const uint bi = LM_ADDR(offset * (2u * task + 2u) - 1u);                      \
@@ -556,9 +554,7 @@ static inline bool spla_direct_chunk_alloc(__global uint*  chunk_alloc,
                                                                                           \
     for (uint offset = size >> 1u; offset > 0; offset >>= 1u) {                           \
         const uint d = size / (offset * 2u);                                              \
-        if (d > WARP_SIZE) {                                                              \
-            barrier(CLK_LOCAL_MEM_FENCE);                                                 \
-        }                                                                                 \
+        barrier(CLK_LOCAL_MEM_FENCE);                                                     \
         for (uint task = local_id; task < d; task += threads) {                           \
             const uint ai = LM_ADDR(offset * (2u * task + 1u) - 1u);                      \
             const uint bi = LM_ADDR(offset * (2u * task + 2u) - 1u);                      \
@@ -1343,6 +1339,7 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
         entries[i] = running;
     }
 
+    barrier(CLK_LOCAL_MEM_FENCE);
     return spla_sac_memoffset(accumulate.state) + 1u;
 }
 

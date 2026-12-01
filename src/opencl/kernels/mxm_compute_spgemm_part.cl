@@ -1003,12 +1003,13 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                     common.comb.current.counts[LM_ADDR(slot)]  = 0u;
                 }
             }
-            common.temp_data = retained;
+            barrier(CLK_LOCAL_MEM_FENCE);
             if (lid == 0u) {
-                common.runflag = retained != 0u
-                                         ? 0x80000000u | spla_arow_restart_row_encode(
-                                                                 common.temp.emit.staged_row_ids[LM_ADDR(last_retained)], first_row)
-                                         : common.consumedwork;
+                common.temp_data = retained;
+                common.runflag   = retained != 0u
+                                           ? 0x80000000u | spla_arow_restart_row_encode(
+                                                                   common.temp.emit.staged_row_ids[LM_ADDR(last_retained)], first_row)
+                                           : common.consumedwork;
             }
         } else {
             for (uint i = 0u; i < CSP_RETAIN_ELEMENTS_PER_THREAD; ++i) {

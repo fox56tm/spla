@@ -1,69 +1,64 @@
-# Detailed plan: Optimize cl_mxm_pipeline.hpp allocations, merge skip, and staging (task #301)
+# Detailed plan: Fix intra-workgroup data races in spla_mxm_compute_spgemm_part_kernel (task #302)
 
-Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/301-optimize-pipeline-allocs-and-staging`, created from `mxm-opencl`.
+Integration branch: `mxm-opencl` (stacked mode). Feature branch: `feature/302-fix-compute-spgemm-part-data-race`, created from `mxm-opencl`.
 
-Task: "In cl_mxm_pipeline.hpp, eliminate redundant enqueueFillBuffer calls via uninitialized buffer allocation for arrays already cleared by kernels or overwritten before reading, and skip the merge loop/queue barriers when restart_rows == 0 (also replace enqueueMapBuffer/Unmap in ClMxmStaging with direct enqueueReadBuffer/enqueueWriteBuffer). Refs: cl_mxm_pipeline.hpp:175-195, 569-598, 714-755; GALATIC Multiply.cuh:298-307, 613."
+Task: "On amazon-2008, spla_mxm_compute_spgemm_part_kernel has a non-deterministic intra-workgroup data race that drops ~13–224 output elements and reduces chunk_alloc before any merge stage runs (even with all temporary global buffers zero-filled and no OOM restarts)."
 
-### Analysis & Architectural Decisions
+### Analysis & Root Causes
 
-1. **Uninitialized Buffer Allocation (`cl_mxm_pipeline.hpp:287-299, 569-598, 688-689, 714-734`)**:
-   In `GALATIC/source/device/Multiply.cuh:298-307`, device buffers are allocated from the pool without host-side `memset` when they are either cleared by `determine_block_starts` or overwritten before being read.
-   We introduce `cl_mxm_uninit_buffer<T>(CLAlloc& allocator, std::size_t slots)` which calls `allocator.alloc(slots * sizeof(T))` without `enqueueFillBuffer`:
-   - `determine_block_starts` (`mxm_work_split.cl`) already zeroes `output_row_list_head`, `output_row_chunk_count`, `output_row_offsets`, `completion_status`, `chunk_alloc_flags`, `shared_rows_handled`, and `chunk_counter`.
-   - `compute_spgemm_part` writes `shared_rows_tracker` before `assign_combine_blocks` reads it (`0..num_shared_rows - 1`), whereas `output_row_count` uses `atomic_add` and must stay zero-filled.
-   - `expected_overlap`, `expected_overlap_inv`, and `nnz_buffer` are initialized to non-zero values (`overlap_bits`, `overlap_inv_bits`, `nnz_a`) and keep `cl_mxm_buffer`.
-   - `range_out` and `per_block_offsets` are overwritten by `assign_combine_blocks` before reading.
-   - Inside the merge path (`restart_rows != 0u`), `dummy_offsets`, `chunk_pre_alloc`, and all `restart_*` arrays (`restart_indices`, `restart_indices_kind`, `restart_values`, `restart_values_kind`, `restart_multiplier`, `restart_counts`, `restart_num_chunks`, `restart_samples`, `restart_paths`) are either unused or only written on restart before being read on a subsequent restart. `handled` and `restart_state` are read on the first merge iteration and must stay zero-filled.
+Three intra-workgroup data races were identified in `spla_mxm_compute_spgemm_part_kernel` and its included OpenCL primitives:
 
-2. **Skip Merge Loop & Queue Barriers when `restart_rows == 0` (`cl_mxm_pipeline.hpp:711-891`, `Multiply.cuh:613`)**:
-   When `restart_rows == 0u`, no rows require merging (`simple`, `max_chunks`, `generalized` are all 0). `cl_mxm_copy_row_counts` was already invoked at line 682, so when `restart_rows == 0u` we skip allocating merge buffers, resetting flags, creating `ClMxmMergeQueues`, and running the merge loop/queue barriers; instead we directly run `compute_row_offsets` and read `output_count` from `split.output_row_offsets[a_rows]`.
+1. **Missing barrier after `spla_sac_combine_entries` before union reuse (`sort_and_combine_device.cl:154-171`, `mxm_compute_spgemm_part.cl:833-863`)**:
+   In T29 (`c35cb510`), `common.temp.sac` (`SacScratch`) and `common.temp.emit` (`staged_*`) were aliased into `union CspTempMem`. `spla_sac_combine_entries` reads `scratch->scan.block_*` and `scratch->scan.states/indices/values` after its last `barrier(CLK_LOCAL_MEM_FENCE)` and returns without a trailing barrier. Fast threads in `spla_mxm_compute_spgemm_part_kernel` immediately overwrite `common.temp.emit.staged_*` while slower threads in the same workgroup are still reading `common.temp.sac.scan.*`.
+   **Fix:** Add `barrier(CLK_LOCAL_MEM_FENCE);` at the end of `spla_sac_combine_entries` before returning.
 
-3. **Direct `enqueueReadBuffer` / `enqueueWriteBuffer` in `ClMxmStaging` (`cl_mxm_pipeline.hpp:161-214`)**:
-   Replace `enqueueCopyBuffer` + `enqueueMapBuffer` + `std::memcpy` + `enqueueUnmapMemObject` in `ClMxmStaging::read` and `ClMxmStaging::write` with direct blocking `queue.enqueueReadBuffer` and `queue.enqueueWriteBuffer`. Remove the unused pinned staging buffer and `reserve()`/`handle()`/`capacity()` helpers, and update `tests/test_opencl_mxm_pipeline.cpp` accordingly.
+2. **Read/write race on `common.temp_data` in the retain path (`mxm_compute_spgemm_part.cl:990-1012`)**:
+   Every thread reads `common.temp_data` at line 990 (`retained = common.temp_data - emitted_total;`) and then every thread writes `common.temp_data = retained;` at line 1006 with no barrier in between. Threads in faster subgroups can overwrite `common.temp_data` before slower subgroups read it, causing `retained` to underflow or `common.temp_data` to be corrupted.
+   **Fix:** Add `barrier(CLK_LOCAL_MEM_FENCE);` after the retain copy loop and update `common.temp_data = retained;` only on `lid == 0u` alongside `common.runflag` (before the existing loop-tail `barrier(CLK_LOCAL_MEM_FENCE)`).
+
+3. **`WARP_SIZE` override and omitted barriers in `block_scan.cl` (`common_def.cl:34`, `block_scan.cl:38,54`)**:
+   `common_def.cl` defines `#define WARP_SIZE 32` unconditionally without `#ifndef WARP_SIZE`, overriding `-DWARP_SIZE=8` passed by `cl_mxm_compute_spgemm_part.hpp` on Intel UHD Graphics (`wave: 8`). Additionally, `SPLA_BLOCK_SCAN_TREE` in `block_scan.cl` skips `barrier(CLK_LOCAL_MEM_FENCE)` whenever `d * 2u <= WARP_SIZE` (up-sweep) or `d <= WARP_SIZE` (down-sweep, including after `local_id == 0` writes `values[size - 1] = identity`). On `wave: 8` hardware (and in general OpenCL C where subgroup lockstep is not guaranteed), `d = 16` and `d = 32` span multiple independent subgroups without synchronization.
+   **Fix:** Guard `WARP_SIZE` with `#ifndef WARP_SIZE` in `common_def.cl` and always execute `barrier(CLK_LOCAL_MEM_FENCE)` at every tree level of `SPLA_BLOCK_SCAN_TREE` in `block_scan.cl`.
 
 ---
 
-### S1: Implement uninitialized buffer helper, restart_rows == 0 fast path, and direct ClMxmStaging I/O [done]
+### S1: Fix intra-workgroup data races in OpenCL kernels and regenerate headers [done]
 
 **Code:**
-- In `spla/src/opencl/cl_mxm_pipeline.hpp`:
-  - Replace `enqueueMapBuffer`/`enqueueUnmapMemObject` in `ClMxmStaging::read` and `ClMxmStaging::write` with direct `enqueueReadBuffer`/`enqueueWriteBuffer`.
-  - Add `cl_mxm_uninit_buffer<T>(CLAlloc& allocator, std::size_t slots)`.
-  - Switch kernel-cleared / overwritten-before-read buffers in `multiply_unfiltered` to `cl_mxm_uninit_buffer`.
-  - When `restart_rows == 0u`, skip merge buffer allocations, `ClMxmMergeQueues`, barriers, and the merge loop; directly run `compute_row_offsets` and read `output_count`.
+- `src/opencl/kernels/common_def.cl`: guard `#define WARP_SIZE 32` with `#ifndef WARP_SIZE`.
+- `src/opencl/kernels/block_scan.cl`: remove `WARP_SIZE` barrier-skipping conditions in `SPLA_BLOCK_SCAN_TREE` so every up-sweep and down-sweep level synchronizes with `barrier(CLK_LOCAL_MEM_FENCE)`.
+- `src/opencl/kernels/sort_and_combine_device.cl`: add `barrier(CLK_LOCAL_MEM_FENCE)` at the end of `spla_sac_combine_entries` before returning.
+- `src/opencl/kernels/mxm_compute_spgemm_part.cl`: add `barrier(CLK_LOCAL_MEM_FENCE)` after the retain copy loop and assign `common.temp_data = retained` under `if (lid == 0u)`.
+- Run `python3 generate.py` to regenerate `src/opencl/generated/auto_*.hpp`.
 
 **Tests:**
-- Build Release with unit tests enabled.
+- Build `build` (Release) and `build-debug` (Debug) and run existing `test_opencl_compute_spgemm_part`, `test_opencl_block_scan`, `test_opencl_mxm_pipeline`, and `mxm_spla` on `amazon-2008`.
 
 **Docs:**
 - Update `tasks/detailed_plan.md`.
 
 **Spec:**
-- No redundant `enqueueFillBuffer` for kernel-cleared or overwritten-before-read buffers.
-- No merge queue creation, barriers, or merge loop when `restart_rows == 0u`.
-- `ClMxmStaging` uses direct `enqueueReadBuffer`/`enqueueWriteBuffer`.
+- No intra-workgroup data race in `spla_sac_combine_entries`, `SPLA_BLOCK_SCAN_TREE`, or the `common.temp_data` retain path.
 
 ---
 
-### S2: Update ClMxmStaging unit tests and verify pipeline tests [done]
+### S2: Add regression tests for retain-path synchronization and multi-iteration stability
 
 **Code:**
-- In `spla/tests/test_opencl_mxm_pipeline.cpp`:
-  - Added `TEST(mxm_pipeline, skips_merge_when_no_shared_rows)` to cover `cl_mxm_uninit_buffer` and the `restart_rows == 0` path.
-  - Verified `reuses_pinned_staging` and `packs_status_slots` pass with `enqueueCopyBuffer` + `enqueueReadBuffer`/`enqueueWriteBuffer` on the pinned staging buffer.
+- `tests/test_opencl_compute_spgemm_part.cpp`: add a stress/regression test exercising repeated iterations of `spla_mxm_compute_spgemm_part_kernel` with retain-path `temp_data` updates, `SacScratch`/`emit` union reuse, and `block_scan` reductions, verifying deterministic `chunk_alloc` and exact output elements.
 
 **Tests:**
-- Run `test_opencl_mxm_pipeline` and `test_opencl_mxm`.
+- Run `test_opencl_compute_spgemm_part`, `test_opencl_block_scan`, and `test_opencl_mxm_pipeline`.
 
 **Docs:**
 - Update `tasks/detailed_plan.md`.
 
 **Spec:**
-- All pipeline and mxm tests pass.
+- Regression tests pass deterministically on OpenCL GPU.
 
 ---
 
-### S3: Final quality checks, review, and integration [done]
+### S3: Final quality checks, review, and integration
 
 **Code:**
 - Run `clang-format` v21 check over all C/C++ sources.
@@ -74,9 +69,8 @@ Task: "In cl_mxm_pipeline.hpp, eliminate redundant enqueueFillBuffer calls via u
 - Run full unit-test suite via `python ./run_tests.py --build-dir=build`.
 
 **Docs:**
-- Mark all subtasks `[done]` in `tasks/detailed_plan.md` and `[done #301]` in `tasks/global_plan.md`.
-- Mirror updated plan to issue #301 and hub #251.
+- Mark all subtasks `[done]` in `tasks/detailed_plan.md` and `[done #302]` in `tasks/global_plan.md`.
+- Mirror updated plan to issue #302 and hub #251.
 
 **Spec:**
-- Full quality gate passes.
-- Feature branch rebased and fast-forward merged into `mxm-opencl` with `Closes #301` on S3 commit.
+- Quality gate passes and `feature/302-fix-compute-spgemm-part-data-race` is fast-forward merged into `mxm-opencl`.

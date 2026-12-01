@@ -31,7 +31,9 @@
 #define BLOCK_SIZE       32
 #define LM_NUM_MEM_BANKS 32
 #define BLOCK_COUNT      1
-#define WARP_SIZE        32
+#ifndef WARP_SIZE
+    #define WARP_SIZE 32
+#endif
 #ifndef LM_ADDR
     #define LM_ADDR(address) ((address) + ((address) >> 5u))
 #endif
