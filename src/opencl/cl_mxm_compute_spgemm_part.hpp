@@ -97,16 +97,9 @@ namespace spla {
             return bits;
         }
 
-        static inline uint csp_clz64(std::uint64_t value) {
-            if (value == 0u) {
-                return 64u;
-            }
-            uint bits = 0u;
-            while ((value & (std::uint64_t{1u} << 63u)) == 0u) {
-                ++bits;
-                value <<= 1u;
-            }
-            return bits;
+        // AROW_REFERENCE_TYPE stores local row IDs [0, block_size - 1] with a 16-bit minimum width (ushort/uint).
+        static inline uint csp_arow_reference_bits(uint block_size) {
+            return std::max(16u, csp_bit_width(block_size > 0u ? static_cast<std::size_t>(block_size - 1u) : 0u));
         }
 
         static inline std::size_t csp_align_up(std::size_t value, std::size_t alignment) {
@@ -156,8 +149,8 @@ namespace spla {
             if (rows < 0x10000u && csp_bit_width(rows) + col_bits <= 32u) {
                 return 0u;
             }
-            if (block_size != 0u && std::max(16u, csp_bit_width(block_size)) + col_bits <= 32u &&
-                static_cast<std::uint64_t>(cols) < ((std::uint64_t{1u} << csp_clz64(block_size)) - 1u)) {
+            // Match kernel row_range = max_row - min_row + 1 <= block_size (and GALATIC 32-bit LZCNT bound).
+            if (block_size != 0u && std::max(1u, csp_bit_width(static_cast<std::size_t>(block_size))) + col_bits <= 32u) {
                 return 1u;
             }
             return 2u;
@@ -167,12 +160,13 @@ namespace spla {
             return sort_type_mode == 2u ? 64u : 32u;
         }
 
+        // SORT_TYPE_MODE == 1 packs local row IDs whose dynamic kernel row_range = max_row - min_row + 1 <= block_size.
         static inline uint csp_row_bits(const ComputeSpgemmPartConfig& config,
                                         uint                           sort_type_mode,
                                         uint                           rows,
                                         uint                           block_size) {
             if (sort_type_mode == 1u) {
-                return std::max(16u, csp_bit_width(static_cast<std::size_t>(block_size)));
+                return std::max(1u, csp_bit_width(static_cast<std::size_t>(block_size)));
             }
             static_cast<void>(config);
             return std::max(1u, csp_bit_width(rows));
@@ -243,7 +237,7 @@ namespace spla {
             const auto mode           = compute_spgemm_part_sort_type_mode(config, rows, cols,
                                                                            csp_nnz_per_block(config));
             const auto index_bytes    = csp_index_bytes(config);
-            const auto reference_bits = std::max(16u, csp_bit_width(csp_nnz_per_block(config)));
+            const auto reference_bits = csp_arow_reference_bits(csp_nnz_per_block(config));
             const auto reference_bytes =
                     mode == 1u
                             ? (reference_bits <= 16u ? sizeof(std::uint16_t) : sizeof(std::uint32_t))
@@ -438,7 +432,7 @@ namespace spla {
                     .add_define("CSP_ADDITIVE_IDENTITY", config.additive_identity)
                     .add_define("AROW_ENCODING", mode == 1u ? 1 : 0)
                     .add_define("AROW_REFERENCE_BITS",
-                                static_cast<int>(std::max(16u, csp_bit_width(csp_nnz_per_block(config)))))
+                                static_cast<int>(csp_arow_reference_bits(csp_nnz_per_block(config))))
                     .add_define("WARP_SIZE", static_cast<int>(limits.wave_size))
                     .add_define("LM_NUM_MEM_BANKS", static_cast<int>(limits.mem_banks))
                     .add_type("CSP_LEFT_TYPE", config.left_type)

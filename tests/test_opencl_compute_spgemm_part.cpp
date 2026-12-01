@@ -1841,6 +1841,9 @@ TEST(OpenCLMxmComputeSpgemmPart, WrapperConfigAndValidation) {
     config.sort_type_mode = 1;
     EXPECT_EQ(spla::cl_mxm::validate_compute_spgemm_part_config(config, spla::cl_mxm::current_compute_spgemm_part_limits(),
                                                                 16u, 0x10000u),
+              spla::Status::Ok);
+    EXPECT_EQ(spla::cl_mxm::validate_compute_spgemm_part_config(config, spla::cl_mxm::current_compute_spgemm_part_limits(),
+                                                                16u, 0x800000u),
               spla::Status::InvalidArgument);
 
     config                        = make_config<int>();
@@ -1942,17 +1945,27 @@ TEST(OpenCLMxmComputeSpgemmPart, WrapperConfigAndValidation) {
 TEST(OpenCLMxmComputeSpgemmPart, SortModeFits32BitKey) {
     const auto config = make_config<int>();
     EXPECT_EQ(spla::cl_mxm::csp_col_bits(227320u), 18u);
+    EXPECT_EQ(spla::cl_mxm::csp_row_bits(config, 1u, 227320u, 256u), 9u);
+    EXPECT_EQ(spla::cl_mxm::csp_arow_reference_bits(256u), 16u);
+    EXPECT_EQ(spla::cl_mxm::csp_arow_reference_bits(65536u), 16u);
+    EXPECT_EQ(spla::cl_mxm::csp_arow_reference_bits(65537u), 17u);
     EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_sort_type_mode(config, 16u, 16u, 256u), 0u);
     EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_sort_type_mode(config, 0x10000u, 8u, 256u), 1u);
     EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_sort_type_mode(config, 8u, 227320u, 256u), 0u);
-    EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_sort_type_mode(config, 0x10000u, 227320u, 256u), 2u);
-    EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_sort_type_mode(config, 227320u, 227320u, 256u), 2u);
-    EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_sort_type_mode(config, 0x10000u, 0x10000u, 256u), 2u);
+    EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_sort_type_mode(config, 0x10000u, 227320u, 256u), 1u);
+    EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_sort_type_mode(config, 227320u, 227320u, 256u), 1u);
+    EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_sort_type_mode(config, 0x10000u, 0x10000u, 256u), 1u);
+    EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_sort_type_mode(config, 0x10000u, 0x7fffffu, 256u), 1u);
+    EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_sort_type_mode(config, 0x10000u, 0x800000u, 256u), 2u);
 
     spla::cl_mxm::SortAndCombineConfig sort_config;
     ASSERT_EQ(spla::cl_mxm::csp_sort_config(config, 227320u, 227320u, sort_config), spla::Status::Ok);
+    EXPECT_EQ(sort_config.key_bits, 32u);
+    EXPECT_EQ(sort_config.sort_bits, 9u + 18u);
+
+    ASSERT_EQ(spla::cl_mxm::csp_sort_config(config, 0x10000u, 0x800000u, sort_config), spla::Status::Ok);
     EXPECT_EQ(sort_config.key_bits, 64u);
-    EXPECT_EQ(sort_config.sort_bits, spla::cl_mxm::csp_row_bits(config, 2u, 227320u, 256u) + 18u);
+    EXPECT_EQ(sort_config.sort_bits, spla::cl_mxm::csp_row_bits(config, 2u, 0x10000u, 256u) + 24u);
 }
 
 TEST(OpenCLMxmComputeSpgemmPart, SacTileMatchesCombineElements) {
