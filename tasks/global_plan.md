@@ -44,6 +44,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T35 | #304 | Optimize chunks_to_csr thread count and multi-segment launch | [done #304] |
 | T36 | #305 | Fix SORT_TYPE_MODE == 1 row bit-width clamp in compute_spgemm_part_sort_type_mode and csp_row_bits | [done #305] |
 | T37 | #306 | Replace OpenCL block-level scans with CUB BlockScanWarpScans / BlockScanRaking | [done #306] |
+| T38 | #307 | Optimize `spla_mxm_compute_spgemm_part_kernel` local memory, barriers, and atomics | [done #307] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -116,6 +117,8 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T34 modifies `mxm_assign_combine_blocks.cl`, `auto_mxm_assign_combine_blocks.hpp`, `cl_mxm_assign_combine_scan.hpp`, `cl_mxm_assign_combine_blocks.hpp`, and focused tests (`test_opencl_mxm_assign_combine_scan.cpp`, `test_opencl_mxm_assign_combine_blocks.cpp`). No new CMake targets or public API changes.
 - T35 modifies `mxm_chunks_to_csr.cl`, `auto_mxm_chunks_to_csr.hpp`, `cl_mxm_chunks_to_csr.hpp`, `cl_mxm_pipeline.hpp`, and `tests/test_opencl_mxm_chunks_to_csr.cpp`. No new CMake targets or public API changes.
 - T36 modifies `cl_mxm_compute_spgemm_part.hpp` and `tests/test_opencl_compute_spgemm_part.cpp`. No new CMake targets or public API changes.
+- T37 modifies `block_scan.cl`, `block_radix_sort.cl`, `sort_and_combine_device.cl`, `work_distribution.cl`, generated headers, and focused tests. No new CMake targets or public API changes.
+- T38 modifies `mxm_compute_spgemm_part.cl`, `auto_mxm_compute_spgemm_part.hpp`, `cl_mxm_compute_spgemm_part.hpp`, and `tests/test_opencl_compute_spgemm_part.cpp`. No new CMake targets or public API changes.
 
 ## Shared infrastructure
 - T3 reuses the generated-kernel workflow, `CLProgramBuilder`, `CLAccelerator` limits, `LM_ADDR`/`LM_SIZE`, and `spla::Status` already used by T1 and T2; per-task reuse is recorded in `tasks/detailed_plan.md`.
@@ -153,6 +156,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T35 reuses `generate.py`, `mxm_chunks_to_csr.cl`, `CLProgramBuilder`, `cl_mxm_chunks_to_csr.hpp`, `cl_mxm_pipeline.hpp`, and `tests/test_opencl_mxm_chunks_to_csr.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T36 reuses `csp_bit_width()`, `csp_col_bits()`, `compute_spgemm_part_sort_type_mode()`, `csp_row_bits()`, `make_buffers()`, `read_result()`, and `tests/test_opencl_compute_spgemm_part.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T37 reuses `generate.py`, `CLAccelerator`, `CLProgramBuilder`, `block_scan.cl`, `block_radix_sort.cl`, `sort_and_combine_device.cl`, `work_distribution.cl`, and `tests/test_opencl_block_scan.cpp` / `test_opencl_sort_and_combine.cpp` / `test_opencl_work_distribution.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
+- T38 reuses `generate.py`, `spla_block_scan_sum_uint`, `spla_block_scan_sum_uint_scalar`, `spla_sac_memoffset`, `spla_chunk_*`, `local_memory_slots`, `SPLA_HAS_SUBGROUPS`, `test_opencl_compute_spgemm_part.cpp`, and `test_opencl_mxm_pipeline.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 
 ## Reuse
 - Run the `reusing` checklist when authoring each task.
@@ -175,6 +179,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T35 was completed on `feature/304-optimize-chunks-to-csr` with `(304-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T36 was completed on `feature/305-fix-sort-mode-row-bits` with `(305-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T37 was completed on `feature/306-cub-block-scan` with `(306-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
+- T38 was completed on `feature/307-optimize-compute-spgemm-part` with `(307-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.

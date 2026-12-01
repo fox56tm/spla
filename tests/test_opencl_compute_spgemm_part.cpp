@@ -2039,23 +2039,23 @@ TEST(OpenCLMxmComputeSpgemmPart, SMemFootprintEnablesDoubleOccupancy) {
 
     const auto local_bytes_int =
             spla::cl_mxm::compute_spgemm_part_local_memory_bytes(config_int, limits, 16u, 4u);
-    // Footprint for standard 32-bit types must be <= 24 KB (reduced from ~33.5 KB without unions)
-    EXPECT_LE(local_bytes_int, 24576u);
-    // Fits at least 2 workgroups on standard 48 KB local memory hardware, doubling occupancy
-    EXPECT_LE(2u * local_bytes_int, 49152u);
+    // Footprint for standard 32-bit types must be <= 16 KB (reduced after eliminating CspTempMem::emit staging)
+    EXPECT_LE(local_bytes_int, 16384u);
+    // Fits at least 3 workgroups on standard 48 KB local memory hardware
+    EXPECT_LE(3u * local_bytes_int, 49152u);
 
     // Verify float semiring
     const auto config_float = make_config<float>();
     const auto local_bytes_float =
             spla::cl_mxm::compute_spgemm_part_local_memory_bytes(config_float, limits, 16u, 4u);
-    EXPECT_LE(local_bytes_float, 24576u);
-    EXPECT_LE(2u * local_bytes_float, 49152u);
+    EXPECT_LE(local_bytes_float, 16384u);
+    EXPECT_LE(3u * local_bytes_float, 49152u);
 
     // Verify 64-bit value semiring
     const auto config_ulong = make_config<std::uint64_t>();
     const auto local_bytes_ulong =
             spla::cl_mxm::compute_spgemm_part_local_memory_bytes(config_ulong, limits, 16u, 4u);
-    EXPECT_LE(local_bytes_ulong, 28672u);
+    EXPECT_LE(local_bytes_ulong, 20480u);
 }
 
 TEST(OpenCLMxmComputeSpgemmPart, UnionSMemRetainedTailAcrossIterations) {
@@ -2371,6 +2371,122 @@ TEST(OpenCLMxmComputeSpgemmPart, SubgroupAndFallbackEquivalenceWithDirectSplit) 
     EXPECT_EQ(fallback_result.row_counts, default_result.row_counts);
     EXPECT_EQ(fallback_result.row_chunk_counts, default_result.row_chunk_counts);
     EXPECT_EQ(fallback_result.pool, default_result.pool);
+}
+
+TEST(OpenCLMxmComputeSpgemmPart, MultiBatchStreamingFirstCountAndSplitBoundary) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    ASSERT_GE(accelerator->get_max_wgs(), kThreads);
+
+    auto config                       = make_config<int>();
+    config.threads                    = accelerator->get_wave_size();
+    config.nnz_per_thread             = 4u;
+    config.input_elements_per_thread  = 4u;
+    config.retain_elements_per_thread = 1u;
+
+    const uint batch_items = config.threads * config.retain_elements_per_thread;
+    const uint row0_len    = batch_items + 7u;
+    const uint row1_len    = 5u;
+    const uint total_cols  = row0_len + row1_len;
+
+    const std::vector<uint> offsets_a = {0u, 1u, 2u};
+    const std::vector<uint> indices_a = {0u, 1u};
+    const std::vector<int>  values_a  = {2, 3};
+
+    const std::vector<uint> offsets_b = {0u, row0_len, total_cols};
+    std::vector<uint>       indices_b(total_cols);
+    std::vector<int>        values_b(total_cols);
+    for (uint c = 0u; c < total_cols; ++c) {
+        indices_b[c] = c;
+        values_b[c]  = static_cast<int>(c + 1u);
+    }
+
+    auto&      queue      = accelerator->get_queue_default();
+    const uint pool_bytes = 16384u;
+    auto       buffers    = make_buffers<int>(queue, config, offsets_a, indices_a, values_a,
+                                              offsets_b, indices_b, values_b, 0u, 1u, total_cols + 1u, 0u, 0u,
+                                              pool_bytes, kPointerCapacity, kOutputRows);
+    ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, buffers), spla::Status::Ok);
+
+    const RunResult multi_batch = read_result(queue, config, buffers, pool_bytes, kPointerCapacity, kOutputRows);
+    ASSERT_EQ(multi_batch.completion[0], kDone);
+    ASSERT_EQ(multi_batch.run_flags[0], 0u);
+    ASSERT_EQ(multi_batch.pointer_alloc, 1u);
+    const ChunkInfo mb_chunk = find_chunk(multi_batch, 0u, false);
+    EXPECT_GT(mb_chunk.num, batch_items);
+    EXPECT_EQ(mb_chunk.num, total_cols);
+    EXPECT_EQ(mb_chunk.first_count & 0x3FFFFFFFu, row0_len);
+    EXPECT_EQ(mb_chunk.last_count & 0x7FFFFFFFu, row1_len);
+    EXPECT_EQ(multi_batch.row_counts[0], row0_len);
+    EXPECT_EQ(multi_batch.row_counts[1], row1_len);
+
+    // Split + multi-batch streaming + retained/tail filtering case:
+    const uint              seg_a_len  = batch_items / 2u + 5u;
+    const uint              seg_b_len  = batch_items / 2u + 6u;
+    const uint              direct_len = seg_a_len + seg_b_len + 10u;
+    const uint              r2_len     = 4u;
+    const uint              r3_len     = 3u;
+    const std::vector<uint> oa2        = {0u, 2u, 3u, 4u, 5u};
+    const std::vector<uint> ia2        = {0u, 1u, 2u, 3u, 4u};
+    const std::vector<int>  va2        = {1, 1, 2, 3, 4};
+    std::vector<uint>       ob2        = {
+            0u,
+            seg_a_len,
+            seg_a_len + seg_b_len,
+            seg_a_len + seg_b_len + direct_len,
+            seg_a_len + seg_b_len + direct_len + r2_len,
+            seg_a_len + seg_b_len + direct_len + r2_len + r3_len,
+    };
+    const uint cols2 = std::max(ob2.back(), 10u + r3_len);
+    ob2.resize(cols2 + 1u, ob2.back());
+    std::vector<uint> ib2;
+    std::vector<int>  vb2;
+    for (uint i = 0u; i < seg_a_len; ++i) {
+        ib2.push_back(i);
+        vb2.push_back(1);
+    }
+    for (uint i = 0u; i < seg_b_len; ++i) {
+        ib2.push_back(seg_a_len + i);
+        vb2.push_back(1);
+    }
+    for (uint i = 0u; i < direct_len; ++i) {
+        ib2.push_back(i);
+        vb2.push_back(2);
+    }
+    for (uint i = 0u; i < r2_len; ++i) {
+        ib2.push_back(i);
+        vb2.push_back(3);
+    }
+    for (uint i = 0u; i < r3_len; ++i) {
+        ib2.push_back(10u + i);
+        vb2.push_back(4);
+    }
+
+    auto buffers2 = make_buffers<int>(queue, config, oa2, ia2, va2, ob2, ib2, vb2,
+                                      0u, 3u, direct_len, 0u, 0u, pool_bytes, kPointerCapacity, kOutputRows);
+    ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, buffers2), spla::Status::Ok);
+
+    const RunResult res2 = read_result(queue, config, buffers2, pool_bytes, kPointerCapacity, kOutputRows);
+    ASSERT_EQ(res2.completion[0], kDone);
+    ASSERT_EQ(res2.run_flags[0], 0u);
+    ASSERT_EQ(res2.pointer_alloc, 3u);
+
+    const ChunkInfo row0_chunk  = find_chunk(res2, 0u, false);
+    const ChunkInfo row1_direct = find_chunk(res2, 1u, true);
+    const ChunkInfo row2_chunk  = find_chunk(res2, 2u, false);
+
+    EXPECT_GT(row0_chunk.num, batch_items);
+    EXPECT_EQ(row0_chunk.num, seg_a_len + seg_b_len);
+    EXPECT_EQ(row0_chunk.first_count & 0x3FFFFFFFu, seg_a_len + seg_b_len);
+    EXPECT_EQ(row0_chunk.last_count & 0x7FFFFFFFu, seg_a_len + seg_b_len);
+    EXPECT_EQ(row1_direct.num, direct_len);
+    EXPECT_EQ(row2_chunk.num, r2_len + r3_len);
+    EXPECT_EQ(row2_chunk.first_count & 0x3FFFFFFFu, r2_len);
+    EXPECT_EQ(row2_chunk.last_count & 0x7FFFFFFFu, r3_len);
+    EXPECT_EQ(res2.row_counts[0], seg_a_len + seg_b_len);
+    EXPECT_EQ(res2.row_counts[2], r2_len);
+    EXPECT_EQ(res2.row_counts[3], r3_len);
 }
 
 SPLA_GTEST_MAIN_WITH_FINALIZE

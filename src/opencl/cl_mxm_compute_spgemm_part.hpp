@@ -213,6 +213,10 @@ namespace spla {
             return Status::Ok;
         }
 
+        /**
+         * @brief Computes workgroup local-memory footprint for `CspCommon`, aliasing mutually exclusive setup,
+         * work-distribution, sort-and-combine, and CSP_TEMP_ITEMS_PER_BLOCK streaming emit buffers.
+         */
         static inline std::size_t compute_spgemm_part_local_memory_bytes(const ComputeSpgemmPartConfig& config,
                                                                          const ComputeSpgemmPartLimits& limits,
                                                                          uint                           rows,
@@ -223,12 +227,15 @@ namespace spla {
             }
 
             const auto nnz_slots = local_memory_slots(csp_nnz_per_block(config), limits.mem_banks);
+            const auto retain_slots =
+                    local_memory_slots(static_cast<std::size_t>(config.threads) * config.retain_elements_per_thread,
+                                       limits.mem_banks);
             const auto stage_slots =
                     local_memory_slots(static_cast<std::size_t>(config.threads) *
                                                csp_combine_elements_per_thread(config),
                                        limits.mem_banks);
             const auto current_row_slots =
-                    std::max(stage_slots,
+                    std::max(retain_slots,
                              local_memory_slots(static_cast<std::size_t>(config.threads) + 1u,
                                                 limits.mem_banks));
             const auto work_slots = stage_slots;
@@ -247,11 +254,11 @@ namespace spla {
             const auto flattened_a_bytes = nnz_slots * (2u * index_bytes + reference_bytes +
                                                         csp_type_bytes(config.left_type));
 
-            const auto comb_current_bytes = current_row_slots * (encoded_row_bytes + index_bytes +
-                                                                 csp_type_bytes(config.value_type) +
-                                                                 sizeof(std::uint32_t));
-            const auto comb_setup_bytes   = nnz_slots * 2u * sizeof(std::uint32_t);
-            const auto comb_bytes         = std::max(comb_current_bytes, comb_setup_bytes);
+            const auto comb_current_bytes =
+                    current_row_slots * encoded_row_bytes +
+                    retain_slots * (index_bytes + csp_type_bytes(config.value_type));
+            const auto comb_setup_bytes = nnz_slots * sizeof(std::uint32_t);
+            const auto comb_bytes       = std::max(comb_current_bytes, comb_setup_bytes);
 
             const auto temp_setup_bytes =
                     nnz_slots * (sizeof(std::uint32_t) + index_bytes +
@@ -259,19 +266,16 @@ namespace spla {
                                  sizeof(std::int32_t));
             const auto temp_work_dist_bytes =
                     (nnz_slots + work_slots + scan_slots) * sizeof(std::int32_t);
-            const auto temp_sac_bytes = sac_local_memory_bytes(sort_config, limits.mem_banks);
-            const auto temp_emit_bytes =
-                    nnz_slots * sizeof(std::uint32_t) +
-                    stage_slots * (encoded_row_bytes + index_bytes +
-                                   csp_type_bytes(config.value_type) + 3u * sizeof(std::uint32_t));
-            const auto temp_bytes = std::max(
+            const auto temp_sac_bytes  = sac_local_memory_bytes(sort_config, limits.mem_banks);
+            const auto temp_emit_bytes = current_row_slots * sizeof(std::uint32_t);
+            const auto temp_bytes      = std::max(
                     {temp_setup_bytes, temp_work_dist_bytes, temp_sac_bytes, temp_emit_bytes});
 
             const auto work_sum_slots = local_memory_slots(
                     static_cast<std::size_t>(csp_nnz_per_block(config)) + 1u, limits.mem_banks);
             const auto work_sum_bytes = work_sum_slots * sizeof(std::int32_t);
 
-            const auto scalar_bytes = 23u * sizeof(std::uint32_t) + 2u * encoded_row_bytes +
+            const auto scalar_bytes = 20u * sizeof(std::uint32_t) + 2u * encoded_row_bytes +
                                       sizeof(std::uint64_t) + 4u * index_bytes;
 
             std::size_t total_bytes = csp_align_up(scalar_bytes, sizeof(std::uint64_t));

@@ -1,60 +1,63 @@
-# Detailed plan: #306 Replace OpenCL block-level scans with CUB BlockScanWarpScans / BlockScanRaking
+# Detailed plan: #307 Optimize `spla_mxm_compute_spgemm_part_kernel` local memory, barriers, and atomics
 
 ## Subtasks
 
-### S1: Detect `cl_khr_subgroups` in `CLAccelerator` and `CLProgramBuilder` [done 1477831b]
+### S1: Prune init/setup barriers, guard `status_mask`, and skip compaction when `direct_chunk_rows == 0` [done 6047cd78]
 
 **Code:**
-- `src/opencl/cl_accelerator.hpp`, `src/opencl/cl_accelerator.cpp`: query `CL_DEVICE_EXTENSIONS` for `cl_khr_subgroups` and `CL_DEVICE_OPENCL_C_VERSION` for OpenCL C >= 2.0; expose `has_subgroups()` and `get_opencl_c_major()` / `get_opencl_c_minor()`.
-- `src/opencl/cl_program_builder.cpp`: inject `SPLA_HAS_SUBGROUPS` (`1` or `0`) into `m_defines` (so it participates in `cache_key` and generated kernel defines) and pass `-cl-std=CL2.0` when `has_subgroups()` is true (otherwise `-cl-std=CL1.2`).
+- `src/opencl/kernels/mxm_compute_spgemm_part.cl`:
+  - Guard `if (status_mask != 0u) { atomic_or(run_flags, status_mask); }`.
+  - Merge `block_start_end`, scalar `common` init (including `min_col`/`max_col`/`min_row`/`max_row`), `spla_arow_clear`, and clearing `common.comb.setup.direct_flags` before the single initial `barrier(CLK_LOCAL_MEM_FENCE)`, eliminating the redundant `L516` and `L563` barriers.
+  - Populate `thread_work[CSP_NNZ_PER_THREAD]` during the `offsets_b` loop, reduce `local_direct_rows` into `common.direct_chunk_rows` (using `sub_group_reduce_add` under `SPLA_HAS_SUBGROUPS == 1`), and guard `local_direct_failed` with `sub_group_any` under `SPLA_HAS_SUBGROUPS == 1`.
+  - Wrap direct chunk placement and compaction in `if (common.direct_chunk_rows != 0u)`, remove `nondirect_scan` from `CspTempMem::setup` (compute non-direct target via `common.direct_chunk_rows + (position - direct_pos)`), add the missing barrier before `spla_block_scan_sum_uint`, and reuse `wd_initialize` directly on `thread_work` when `direct_chunk_rows == 0u`.
+  - Remove the redundant post-`wd_initialize` min/max init and barrier (`L745-751`), keeping a barrier only inside the `wd_remove_work` restart branch.
+- `src/opencl/cl_mxm_compute_spgemm_part.hpp`: update `temp_setup_bytes` in `compute_spgemm_part_local_memory_bytes` to account for 1 `uint` scan array (`direct_scan`) instead of 2.
+- `src/opencl/generated/auto_mxm_compute_spgemm_part.hpp`: regenerate via `python3 generate.py`.
 **Tests:**
-- `tests/test_opencl_block_scan.cpp`: add a test verifying `has_subgroups()` / `SPLA_HAS_SUBGROUPS` macro injection and program compilation.
+- `tests/test_opencl_compute_spgemm_part.cpp` and `tests/test_opencl_mxm_pipeline.cpp`: verify all existing compute, direct-split, OOM, restart, and pipeline tests pass (including `StatusMaskStopsBeforeAnyWork`).
 **Docs:**
-- Update Doxygen comments on new `CLAccelerator` methods in `src/opencl/cl_accelerator.hpp`.
+- Update inline comments in `src/opencl/kernels/mxm_compute_spgemm_part.cl` and `src/opencl/cl_mxm_compute_spgemm_part.hpp` documenting the single-barrier init and conditional compaction invariants.
 
 **Spec:**
-- Query `CL_DEVICE_EXTENSIONS` for token `cl_khr_subgroups` and parse `CL_DEVICE_OPENCL_C_VERSION` ("OpenCL C X.Y").
-- `m_has_subgroups` is true only when `cl_khr_subgroups` is present AND OpenCL C version >= 2.0.
-- `CLProgramBuilder::acquire()` automatically adds `SPLA_HAS_SUBGROUPS` (`1` or `0`) if not already defined in `m_defines`, and selects `-cl-std=CL2.0` when `SPLA_HAS_SUBGROUPS=1` (or `-cl-std=CL1.2` otherwise).
+- Reuses `spla_block_scan_sum_uint` (`block_scan.cl`), `wd_initialize` / `wd_remove_work` (`work_distribution.cl`), `spla_arow_*` (`a_row_storage.cl`), and `generate.py`.
+- `direct_chunk_rows == 0u` completely bypasses `direct_scan`, `spla_block_scan_sum_uint`, and `temp.setup.compact` scatter/gather.
 
-### S2: Replace `spla_block_scan_*` in `block_scan.cl` with CUB `BlockScanWarpScans` + 2-level `BlockScanRaking` fallback [done c86a0082]
+### S2: Use subgroup reductions for min/max & `split_mode` and eliminate `CSP_CONSUME_WORK` [done f247f4f2]
 
 **Code:**
-- `src/opencl/kernels/block_scan.cl`: implement CUB `BlockScanWarpScans` (`cub/cub/block/specializations/block_scan_warp_scans.cuh`) when `SPLA_HAS_SUBGROUPS == 1` and 2-level `BlockScanRaking` (`cub/cub/block/specializations/block_scan_raking.cuh`) fallback when `SPLA_HAS_SUBGROUPS == 0`. Add scalar per-thread block scan helpers (`spla_block_scan_sum_uint_scalar`, `spla_block_scan_max_int_scalar`) returning `(exclusive_out, block_aggregate)`.
-- `src/opencl/generated/auto_*.hpp`: regenerate via `python3 generate.py`.
+- `src/opencl/kernels/mxm_compute_spgemm_part.cl`:
+  - Explicitly guard `#pragma OPENCL EXTENSION cl_khr_subgroups : enable` under `#if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)`.
+  - Remove `CSP_CONSUME_WORK` macro (local `atomic_add` + `barrier`) and update `common.consumedwork` on `lid == 0u` only.
+  - Under `SPLA_HAS_SUBGROUPS == 1`, reduce `local_min_col`, `local_max_col`, `local_min_row`, `local_max_row` via `sub_group_reduce_min` / `sub_group_reduce_max` and call `csp_update_min`/`csp_update_max` only on `get_sub_group_local_id() == 0u`; preserve the `csp_update_min`/`csp_update_max` fallback for `SPLA_HAS_SUBGROUPS == 0`.
+  - In `split_mode` detection, add `break;` on first splitting direct row and use `sub_group_any` (`get_sub_group_local_id() == 0u`) under `SPLA_HAS_SUBGROUPS == 1`, or `if (local_split != 0)` under `SPLA_HAS_SUBGROUPS == 0`.
+- `src/opencl/generated/auto_mxm_compute_spgemm_part.hpp`: regenerate via `python3 generate.py`.
 **Tests:**
-- `tests/test_opencl_block_scan.cpp`: run existing tests and add coverage for both `SPLA_HAS_SUBGROUPS=0` (raking) and default path, plus scalar scan helper verification.
+- `tests/test_opencl_compute_spgemm_part.cpp`: run existing tests and add a test verifying equivalence between default (`SPLA_HAS_SUBGROUPS=1` when supported) and forced `SPLA_HAS_SUBGROUPS=0` builds for min/max, `direct_chunk_rows`, and `split_mode`.
 **Docs:**
-- Update `src/opencl/cl_block_scan.hpp` / `src/opencl/kernels/block_scan.cl` comments describing the `BlockScanWarpScans` and `BlockScanRaking` implementations.
+- Update inline comments in `src/opencl/kernels/mxm_compute_spgemm_part.cl` explaining the subgroup reduction and `consumedwork` single-thread invariant.
 
 **Spec:**
-- Preserve `spla_block_scan_{sum,max}_{int,uint}(volatile __local type* values, uint size, uint threads, uint local_id)` signatures and exclusive-scan semantics.
-- For `size > threads`, each thread performs a thread-local sequential scan in registers, runs a `threads`-wide block scan on the per-thread aggregates (1–2 barriers with `cl_khr_subgroups`, 3–4 barriers with 2-level raking), and adds the thread prefix back when writing `values`.
+- Reuses `SPLA_HAS_SUBGROUPS` injection from `CLProgramBuilder` (`src/opencl/cl_program_builder.cpp`) and `generate.py`.
 
-### S3: Replace Hillis-Steele counter scan in `block_radix_sort.cl` and `SacEntry` scan in `sort_and_combine_device.cl` [done 0c37cbc3]
+### S3: Replace `CspTempMem::emit` staging with direct `entries[i]` streaming, fix local-memory sizing, and finalize `#307` [done]
 
 **Code:**
-- `src/opencl/kernels/block_radix_sort.cl`: include `block_scan.cl` and replace the Hillis-Steele `scan_storage` loop with `spla_block_scan_sum_uint_scalar`.
-- `src/opencl/kernels/sort_and_combine_device.cl`: replace the double-buffered Hillis-Steele `SacEntry` scan with a 2-level raking scan (`BlockScanRaking`) for `SacEntry` using `spla_sac_combine_op`.
-- `src/opencl/generated/auto_*.hpp`: regenerate via `python3 generate.py`.
+- `src/opencl/kernels/mxm_compute_spgemm_part.cl`:
+  - Remove `#define CSP_STAGE_ITEMS`, `comb.current.counts`, and all 7 `CspTempMem::emit` arrays (`break_positions`, `scan`, `staged_*`); size `comb.current.{col_ids, values}` to `LM_SIZE(CSP_TEMP_ITEMS_PER_BLOCK)` and `comb.current.row_ids` to `LM_SIZE(CSP_CURRENT_ROW_SLOTS)`.
+  - Replace `CspTempMem::emit` with `union { uint row_counts[LM_SIZE(CSP_TEMP_ITEMS_PER_BLOCK)]; uint break_scan[LM_SIZE(CSP_THREADS + 1u)]; } emit;`.
+  - Add `uint emit_first_count;` to `CspCommon` and remove unused `key_col_bits`, `key_row_bits`, `emit_count`, `emit_processed`, `emit_shared_last`.
+  - Detect `split_mode` breaks directly from register `entries[i]` (with explicit `entries[i].index != (SacKey) -1` and `offset < emit_total` guards) and scan `popcount(chunk_breaks)` via `spla_block_scan_sum_uint_scalar`.
+  - Under the uniform `if (common.split_mode != 0u && c < total_breaks)` guard, write `common.emit_end` on the owning thread and place `barrier(CLK_LOCAL_MEM_FENCE)` outside the per-thread `if (c >= my_break_offset && ...)` branch.
+  - Stream `[emit_start, emit_start + num)` in `CSP_TEMP_ITEMS_PER_BLOCK` batches inside `csp_emit_chunk_range`: capture `common.min_broken_row` when `written == emit_start && pwrite == 0u` before the batch barrier, compare `encoded_row == common.min_broken_row` for `emit_first_count` across batches, capture `common.max_broken_row` and `common.emit_last_count` at `writeout == num - 1u`, and delete `csp_last_row_count`.
+  - Write retained tail (`poffset >= emitted_total`) and non-emit (`emit_now == 0`) results directly from register `entries[i]` into `comb.current`.
+- `src/opencl/cl_mxm_compute_spgemm_part.hpp`: fix `compute_spgemm_part_local_memory_bytes` to use `retain_slots = local_memory_slots(threads * retain_elements_per_thread, mem_banks)` instead of `stage_slots` for `current_row_slots` and `comb_current_bytes`, and update `temp_emit_bytes` and `scalar_bytes` to match `CspCommon`.
+- `src/opencl/generated/auto_mxm_compute_spgemm_part.hpp`: regenerate via `python3 generate.py`.
 **Tests:**
-- `tests/test_opencl_sort_and_combine.cpp`: run all sort-and-combine tests (and `test_opencl_compute_spgemm_part`, `test_opencl_mxm_merge_*`) and add a regression check verifying no Hillis-Steele loop remains.
+- `tests/test_opencl_compute_spgemm_part.cpp`: update `SMemFootprintEnablesDoubleOccupancy` to assert the reduced footprint, and add multi-batch (`num > CSP_TEMP_ITEMS_PER_BLOCK`) streaming tests covering `first_count` across batch boundaries, `split_mode` + retained tail, and sentinel/tail filtering.
+- Run full `run_tests.py` and quality gates (`clang-format`, `doxygen`, `pdoc`).
 **Docs:**
-- Document the raking scan replacement in `src/opencl/kernels/block_radix_sort.cl` and `src/opencl/kernels/sort_and_combine_device.cl`.
+- Update Doxygen/inline comments in `src/opencl/cl_mxm_compute_spgemm_part.hpp` and `src/opencl/kernels/mxm_compute_spgemm_part.cl`, and update `tasks/global_plan.md` with T38 / `#307` (`Closes #307` in the S3 commit).
 
 **Spec:**
-- `block_radix_sort.cl` computes `exclusive_partial` and `block_aggregate` from `raking_partial` via `spla_block_scan_sum_uint_scalar` without the `for (offset = 1; offset < threads; offset <<= 1)` loop.
-- `sort_and_combine_device.cl` replaces `states[2]`/`indices[2]`/`values[2]` double-buffering with single-buffered raking grid + partials for `SacEntry`, reducing barriers from `2 * log2(SAC_THREADS)` to 4 barriers.
-
-### S4: Thread-local register prefix max in `wd_assign_prepare` (`work_distribution.cl`) and final verification [done]
-
-**Code:**
-- `src/opencl/kernels/work_distribution.cl`: in `wd_assign_prepare`, compute thread-local register inclusive prefix max over `work_element_out[0..WD_MAX_ELEMENTS_PER_THREAD_OUT-1]`, run scalar block-wide max scan over `WD_THREADS` per-thread aggregates instead of `WD_SCAN_MAX_SIZE` padded slots, and apply `thread_prefix` to `work_element_out[i]`.
-- `src/opencl/generated/auto_*.hpp`: regenerate via `python3 generate.py`.
-**Tests:**
-- `tests/test_opencl_work_distribution.cpp`, `tests/test_opencl_mxm_pipeline.cpp`: run work distribution and full mxm pipeline tests, plus full `run_tests.py` and quality gates.
-**Docs:**
-- Update comments in `src/opencl/kernels/work_distribution.cl` and `tasks/global_plan.md` (with `Closes #306` in the final commit).
-
-**Spec:**
-- `wd_assign_prepare` performs thread-local register prefix max and scans only `WD_THREADS` scalars via `spla_block_scan_max_int_scalar`, avoiding the 512-slot `WD_SCAN_MAX_SIZE` scan.
+- Reuses `spla_block_scan_sum_uint_scalar` (`block_scan.cl`), `spla_sac_memoffset` (`sort_and_combine_device.cl`), `spla_chunk_*` (`chunk.cl`), `local_memory_slots` (`cl_sort_and_combine.hpp`), and `generate.py`.
+- Preserves `spla`'s exact chunk row/count boundary semantics (`emit_start + num - 1u`, `shared_last`, `spla_chunk_add_potentially_shared_row`, and restart descriptors).
