@@ -71,6 +71,16 @@ namespace spla {
                 return cl::Buffer(queue.getInfo<CL_QUEUE_CONTEXT>(), CL_MEM_READ_WRITE, sizeof(uint));
             }
 
+            static inline const cl::Buffer& assign_scan_resolve_dummy(cl::CommandQueue& queue,
+                                                                      const cl::Buffer* dummy_override,
+                                                                      cl::Buffer&       local_dummy) {
+                if (dummy_override != nullptr && dummy_override->get() != nullptr) {
+                    return *dummy_override;
+                }
+                local_dummy = assign_scan_dummy(queue);
+                return local_dummy;
+            }
+
             static inline std::shared_ptr<CLProgram> assign_scan_program(const AssignScanPlan& plan,
                                                                          int                   load_kind,
                                                                          int                   store_kind,
@@ -102,31 +112,19 @@ namespace spla {
                 return builder.get_program();
             }
 
-            static inline void assign_scan_write_identity(cl::CommandQueue&     queue,
-                                                          cl::Buffer&           buffer,
-                                                          const AssignScanPlan& plan) {
-                const uint zero = 0u;
-                const uint all  = 0xffffffffu;
-                switch (plan.value) {
-                    case AssignScanValue::UInt:
-                        queue.enqueueFillBuffer(buffer, zero, 0, sizeof(zero));
-                        break;
-                    case AssignScanValue::ULong:
-                        queue.enqueueFillBuffer(buffer, zero, 0, sizeof(unsigned long));
-                        break;
-                    case AssignScanValue::Range:
-                        queue.enqueueFillBuffer(buffer, all, 0, 2u * sizeof(uint));
-                        queue.enqueueFillBuffer(buffer, zero, 2u * sizeof(uint), sizeof(uint));
-                        break;
-                }
-            }
-
+            /**
+             * @brief In-place exclusive scan over a device buffer.
+             *
+             * Uses a single-kernel propagate fast path when @p n fits in one workgroup
+             * (`groups == 1`), skipping carry allocation and prescan.
+             */
             static inline Status assign_scan_inplace(cl::CommandQueue&     queue,
                                                      cl::Buffer&           values,
                                                      uint                  n,
                                                      const AssignScanPlan& plan,
                                                      CLAlloc*              allocator,
-                                                     uint                  depth = 0u) {
+                                                     uint                  depth          = 0u,
+                                                     const cl::Buffer*     dummy_override = nullptr) {
                 if (n == 0u || allocator == nullptr) {
                     return Status::InvalidArgument;
                 }
@@ -157,18 +155,38 @@ namespace spla {
                     return Status::InvalidArgument;
                 }
 
-                cl::Buffer carry      = allocator->alloc(static_cast<std::size_t>(groups) * value_bytes);
-                cl::Buffer dummy      = assign_scan_dummy(queue);
-                cl::Buffer g_ranges   = dummy;
-                cl::Buffer g_shared   = dummy;
-                cl::Buffer g_max      = dummy;
-                cl::Buffer g_counter  = dummy;
-                cl::Buffer g_offsets  = dummy;
-                cl::Buffer g_counters = dummy;
+                cl::Buffer        local_dummy;
+                const cl::Buffer& dummy      = assign_scan_resolve_dummy(queue, dummy_override, local_dummy);
+                const cl::Buffer& g_ranges   = dummy;
+                const cl::Buffer& g_shared   = dummy;
+                const cl::Buffer& g_max      = dummy;
+                const cl::Buffer& g_counter  = dummy;
+                const cl::Buffer& g_offsets  = dummy;
+                const cl::Buffer& g_counters = dummy;
+                auto              program    = assign_scan_program(plan, 3, 3, block_size);
 
-                if (groups > 1u) {
-                    auto       prescan = assign_scan_program(plan, 3, 3, block_size);
-                    cl::Kernel kernel  = prescan->make_kernel("assign_combine_blocks_prescan");
+                if (groups == 1u) {
+                    cl::Kernel kernel = program->make_kernel("assign_combine_blocks_propagate");
+                    kernel.setArg(0, values);
+                    kernel.setArg(1, dummy);
+                    kernel.setArg(2, g_shared);
+                    kernel.setArg(3, g_max);
+                    kernel.setArg(4, g_counter);
+                    kernel.setArg(5, g_ranges);
+                    kernel.setArg(6, g_offsets);
+                    kernel.setArg(7, g_counters);
+                    kernel.setArg(8, static_cast<int>(n));
+                    kernel.setArg(9, static_cast<int>(n));
+                    queue.enqueueNDRangeKernel(kernel,
+                                               cl::NullRange,
+                                               cl::NDRange(block_size),
+                                               cl::NDRange(block_size));
+                    return Status::Ok;
+                }
+
+                cl::Buffer carry = allocator->alloc(static_cast<std::size_t>(groups) * value_bytes);
+                {
+                    cl::Kernel kernel = program->make_kernel("assign_combine_blocks_prescan");
                     kernel.setArg(0, values);
                     kernel.setArg(1, carry);
                     kernel.setArg(2, g_shared);
@@ -180,19 +198,15 @@ namespace spla {
                                                cl::NullRange,
                                                cl::NDRange(groups * block_size),
                                                cl::NDRange(block_size));
-
-                    const Status nested = assign_scan_inplace(queue, carry, groups, plan, allocator, depth + 1u);
-                    if (nested != Status::Ok) {
-
-                        allocator->free(carry);
-                        return nested;
-                    }
-                } else {
-                    assign_scan_write_identity(queue, carry, plan);
                 }
 
-                auto       propagate = assign_scan_program(plan, 3, 3, block_size);
-                cl::Kernel kernel    = propagate->make_kernel("assign_combine_blocks_propagate");
+                const Status nested = assign_scan_inplace(queue, carry, groups, plan, allocator, depth + 1u, &dummy);
+                if (nested != Status::Ok) {
+                    allocator->free(carry);
+                    return nested;
+                }
+
+                cl::Kernel kernel = program->make_kernel("assign_combine_blocks_propagate");
                 kernel.setArg(0, values);
                 kernel.setArg(1, carry);
                 kernel.setArg(2, g_shared);
@@ -212,6 +226,12 @@ namespace spla {
                 return Status::Ok;
             }
 
+            /**
+             * @brief Executes a parameterized scan pass over device buffers.
+             *
+             * Caches the compiled CLProgram across prescan/propagate and uses a single-kernel
+             * propagate fast path when `groups == 1`.
+             */
             static inline Status assign_scan_run(cl::CommandQueue&     queue,
                                                  uint                  n,
                                                  const cl::Buffer&     source,
@@ -225,7 +245,8 @@ namespace spla {
                                                  int                   load_kind,
                                                  int                   store_kind,
                                                  const AssignScanPlan& plan,
-                                                 CLAlloc*              allocator) {
+                                                 CLAlloc*              allocator,
+                                                 const cl::Buffer*     dummy_override = nullptr) {
                 if (n == 0u) {
                     return Status::Ok;
                 }
@@ -276,32 +297,53 @@ namespace spla {
                     return Status::InvalidArgument;
                 }
 
+                cl::Buffer        local_dummy;
+                const cl::Buffer& dummy   = assign_scan_resolve_dummy(queue, dummy_override, local_dummy);
+                auto              program = assign_scan_program(plan, load_kind, store_kind, block_size);
+
+                if (groups == 1u) {
+                    cl::Kernel apply = program->make_kernel("assign_combine_blocks_propagate");
+                    apply.setArg(0, output);
+                    apply.setArg(1, dummy);
+                    apply.setArg(2, shared_rows);
+                    apply.setArg(3, max_per_row);
+                    apply.setArg(4, chunk_counter);
+                    apply.setArg(5, ranges);
+                    apply.setArg(6, per_block_offsets);
+                    apply.setArg(7, counters);
+                    apply.setArg(8, static_cast<int>(n));
+                    apply.setArg(9, static_cast<int>(n));
+                    queue.enqueueNDRangeKernel(apply,
+                                               cl::NullRange,
+                                               cl::NDRange(block_size),
+                                               cl::NDRange(block_size));
+                    return Status::Ok;
+                }
+
                 cl::Buffer carry = allocator->alloc(static_cast<std::size_t>(groups) * value_bytes);
-                cl::Buffer dummy = assign_scan_dummy(queue);
+                {
+                    cl::Kernel kernel = program->make_kernel("assign_combine_blocks_prescan");
+                    kernel.setArg(0, source);
+                    kernel.setArg(1, carry);
+                    kernel.setArg(2, shared_rows);
+                    kernel.setArg(3, max_per_row);
+                    kernel.setArg(4, chunk_counter);
+                    kernel.setArg(5, ranges);
+                    kernel.setArg(6, static_cast<int>(n));
+                    queue.enqueueNDRangeKernel(kernel,
+                                               cl::NullRange,
+                                               cl::NDRange(groups * block_size),
+                                               cl::NDRange(block_size));
+                }
 
-                auto       prescan = assign_scan_program(plan, load_kind, store_kind, block_size);
-                cl::Kernel kernel  = prescan->make_kernel("assign_combine_blocks_prescan");
-                kernel.setArg(0, source);
-                kernel.setArg(1, carry);
-                kernel.setArg(2, shared_rows);
-                kernel.setArg(3, max_per_row);
-                kernel.setArg(4, chunk_counter);
-                kernel.setArg(5, ranges);
-                kernel.setArg(6, static_cast<int>(n));
-                queue.enqueueNDRangeKernel(kernel,
-                                           cl::NullRange,
-                                           cl::NDRange(groups * block_size),
-                                           cl::NDRange(block_size));
-
-                const Status nested = assign_scan_inplace(queue, carry, groups, plan, allocator);
+                const Status nested = assign_scan_inplace(queue, carry, groups, plan, allocator, 0u, &dummy);
 
                 if (nested != Status::Ok) {
                     allocator->free(carry);
                     return nested;
                 }
 
-                auto       propagate = assign_scan_program(plan, load_kind, store_kind, block_size);
-                cl::Kernel apply     = propagate->make_kernel("assign_combine_blocks_propagate");
+                cl::Kernel apply = program->make_kernel("assign_combine_blocks_propagate");
                 apply.setArg(0, output);
                 apply.setArg(1, carry);
                 apply.setArg(2, shared_rows);
@@ -364,9 +406,11 @@ namespace spla {
                                                uint                    case_num,
                                                uint                    case_offset,
                                                const AssignScanConfig& config,
-                                               CLAlloc*                allocator) {
-            const AssignScanPlan plan  = detail::assign_case_plan(case_bits, case_num, case_offset, config);
-            cl::Buffer           dummy = detail::assign_scan_dummy(queue);
+                                               CLAlloc*                allocator,
+                                               const cl::Buffer*       dummy_override = nullptr) {
+            const AssignScanPlan plan = detail::assign_case_plan(case_bits, case_num, case_offset, config);
+            cl::Buffer           local_dummy;
+            const cl::Buffer&    dummy = detail::assign_scan_resolve_dummy(queue, dummy_override, local_dummy);
             return detail::assign_scan_run(queue,
                                            n,
                                            dummy,
@@ -374,13 +418,14 @@ namespace spla {
                                            max_per_row,
                                            chunk_counter,
                                            dummy,
-                                           dummy,
+                                           const_cast<cl::Buffer&>(dummy),
                                            per_block_offsets,
                                            counters,
                                            0,
                                            0,
                                            plan,
-                                           allocator);
+                                           allocator,
+                                           &dummy);
         }
 
         static inline Status scan_block_ranges(cl::CommandQueue&       queue,
@@ -390,14 +435,16 @@ namespace spla {
                                                const cl::Buffer&       chunk_counter,
                                                cl::Buffer&             ranges,
                                                const AssignScanConfig& config,
-                                               CLAlloc*                allocator) {
+                                               CLAlloc*                allocator,
+                                               const cl::Buffer*       dummy_override = nullptr) {
             AssignScanPlan plan;
             plan.value            = AssignScanValue::Range;
             plan.op_kind          = 1;
             plan.mask             = "0u";
             plan.items_per_thread = 15u;
             plan.config           = config;
-            cl::Buffer dummy      = detail::assign_scan_dummy(queue);
+            cl::Buffer        local_dummy;
+            const cl::Buffer& dummy = detail::assign_scan_resolve_dummy(queue, dummy_override, local_dummy);
             return detail::assign_scan_run(queue,
                                            n,
                                            dummy,
@@ -406,12 +453,13 @@ namespace spla {
                                            chunk_counter,
                                            ranges,
                                            ranges,
-                                           dummy,
-                                           dummy,
+                                           const_cast<cl::Buffer&>(dummy),
+                                           const_cast<cl::Buffer&>(dummy),
                                            1,
                                            1,
                                            plan,
-                                           allocator);
+                                           allocator,
+                                           &dummy);
         }
 
         static inline Status scan_block_range_pairs(cl::CommandQueue&       queue,
@@ -421,14 +469,16 @@ namespace spla {
                                                     const cl::Buffer&       chunk_counter,
                                                     cl::Buffer&             range_pairs,
                                                     const AssignScanConfig& config,
-                                                    CLAlloc*                allocator) {
+                                                    CLAlloc*                allocator,
+                                                    const cl::Buffer*       dummy_override = nullptr) {
             AssignScanPlan plan;
             plan.value            = AssignScanValue::Range;
             plan.op_kind          = 1;
             plan.mask             = "0u";
             plan.items_per_thread = 15u;
             plan.config           = config;
-            cl::Buffer dummy      = detail::assign_scan_dummy(queue);
+            cl::Buffer        local_dummy;
+            const cl::Buffer& dummy = detail::assign_scan_resolve_dummy(queue, dummy_override, local_dummy);
             return detail::assign_scan_run(queue,
                                            n,
                                            dummy,
@@ -437,12 +487,13 @@ namespace spla {
                                            chunk_counter,
                                            dummy,
                                            range_pairs,
-                                           dummy,
-                                           dummy,
+                                           const_cast<cl::Buffer&>(dummy),
+                                           const_cast<cl::Buffer&>(dummy),
                                            1,
                                            4,
                                            plan,
-                                           allocator);
+                                           allocator,
+                                           &dummy);
         }
 
         static inline Status scan_block_markers(cl::CommandQueue&       queue,
@@ -453,13 +504,15 @@ namespace spla {
                                                 cl::Buffer&             per_block_offsets,
                                                 cl::Buffer&             counters,
                                                 const AssignScanConfig& config,
-                                                CLAlloc*                allocator) {
+                                                CLAlloc*                allocator,
+                                                const cl::Buffer*       dummy_override = nullptr) {
             AssignScanPlan plan;
-            plan.value       = AssignScanValue::UInt;
-            plan.op_kind     = 0;
-            plan.mask        = "~0x80000000u";
-            plan.config      = config;
-            cl::Buffer dummy = detail::assign_scan_dummy(queue);
+            plan.value   = AssignScanValue::UInt;
+            plan.op_kind = 0;
+            plan.mask    = "~0x80000000u";
+            plan.config  = config;
+            cl::Buffer        local_dummy;
+            const cl::Buffer& dummy = detail::assign_scan_resolve_dummy(queue, dummy_override, local_dummy);
             return detail::assign_scan_run(queue,
                                            n,
                                            dummy,
@@ -467,13 +520,14 @@ namespace spla {
                                            block_offsets,
                                            dummy,
                                            ranges,
-                                           dummy,
+                                           const_cast<cl::Buffer&>(dummy),
                                            per_block_offsets,
                                            counters,
                                            2,
                                            2,
                                            plan,
-                                           allocator);
+                                           allocator,
+                                           &dummy);
         }
 
         static inline Status scan_block_marker_pairs(cl::CommandQueue&       queue,
@@ -484,13 +538,15 @@ namespace spla {
                                                      cl::Buffer&             per_block_offsets,
                                                      cl::Buffer&             counters,
                                                      const AssignScanConfig& config,
-                                                     CLAlloc*                allocator) {
+                                                     CLAlloc*                allocator,
+                                                     const cl::Buffer*       dummy_override = nullptr) {
             AssignScanPlan plan;
-            plan.value       = AssignScanValue::UInt;
-            plan.op_kind     = 0;
-            plan.mask        = "~0x80000000u";
-            plan.config      = config;
-            cl::Buffer dummy = detail::assign_scan_dummy(queue);
+            plan.value   = AssignScanValue::UInt;
+            plan.op_kind = 0;
+            plan.mask    = "~0x80000000u";
+            plan.config  = config;
+            cl::Buffer        local_dummy;
+            const cl::Buffer& dummy = detail::assign_scan_resolve_dummy(queue, dummy_override, local_dummy);
             return detail::assign_scan_run(queue,
                                            n,
                                            dummy,
@@ -498,13 +554,14 @@ namespace spla {
                                            block_offsets,
                                            dummy,
                                            range_pairs,
-                                           dummy,
+                                           const_cast<cl::Buffer&>(dummy),
                                            per_block_offsets,
                                            counters,
                                            4,
                                            2,
                                            plan,
-                                           allocator);
+                                           allocator,
+                                           &dummy);
         }
 
 

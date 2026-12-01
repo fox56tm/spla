@@ -374,7 +374,7 @@ __kernel void assign_combine_blocks_propagate(__global SCAN_TYPE*       g_output
     const uint      tid   = (uint) get_local_id(0);
     const uint      block = (uint) get_group_id(0);
     const uint      base  = block * SCAN_BLOCK_SIZE * SCAN_ITEMS_PER_THREAD + tid * SCAN_ITEMS_PER_THREAD;
-    const SCAN_TYPE carry = g_carry[block];
+    const SCAN_TYPE carry = (get_num_groups(0) == 1u) ? scan_identity() : g_carry[block];
     SCAN_TYPE       items[SCAN_ITEMS_PER_THREAD];
 
     SCAN_TYPE aggregate = scan_identity();

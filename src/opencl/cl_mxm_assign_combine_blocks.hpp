@@ -77,6 +77,9 @@ namespace spla {
             scan_config.merge_max_elements      = config.merge_max_elements;
             scan_config.simple_merge_block_size = config.simple_merge_block_size;
 
+            // Reuse a single dummy buffer across all scan passes in this invocation.
+            cl::Buffer dummy = detail::assign_scan_dummy(queue);
+
             if (active_rows < (1u << 9u) - 1u) {
                 const Status status = scan_case_offsets(queue,
                                                         active_rows,
@@ -89,7 +92,8 @@ namespace spla {
                                                         3u,
                                                         0u,
                                                         scan_config,
-                                                        tmp_alloc);
+                                                        tmp_alloc,
+                                                        &dummy);
                 if (status != Status::Ok) {
                     return status;
                 }
@@ -105,7 +109,8 @@ namespace spla {
                                                         3u,
                                                         0u,
                                                         scan_config,
-                                                        tmp_alloc);
+                                                        tmp_alloc,
+                                                        &dummy);
                 if (status != Status::Ok) {
                     return status;
                 }
@@ -123,7 +128,8 @@ namespace spla {
                                                             1u,
                                                             offsets[i],
                                                             scan_config,
-                                                            tmp_alloc);
+                                                            tmp_alloc,
+                                                            &dummy);
                     if (status != Status::Ok) {
                         return status;
                     }
@@ -150,7 +156,8 @@ namespace spla {
                                                                  chunk_counter,
                                                                  range_out,
                                                                  scan_config,
-                                                                 tmp_alloc);
+                                                                 tmp_alloc,
+                                                                 &dummy);
             if (status == Status::Ok) {
                 status = scan_block_marker_pairs(queue,
                                                  comb_shared_rows,
@@ -160,7 +167,8 @@ namespace spla {
                                                  marker_out,
                                                  num_merge_blocks,
                                                  scan_config,
-                                                 tmp_alloc);
+                                                 tmp_alloc,
+                                                 &dummy);
             }
             if (status != Status::Ok) {
                 return status;
