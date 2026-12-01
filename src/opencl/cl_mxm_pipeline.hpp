@@ -931,13 +931,10 @@ namespace spla {
                 buffers.output_count           = output_count;
                 buffers.direct_indices_count   = nnz_b;
                 buffers.direct_values_count    = nnz_b;
-                for (uint seg = 0u; seg < static_cast<uint>(pool.chunk_storage.size()); ++seg) {
-                    buffers.chunks  = pool.chunk_storage[seg];
-                    buffers.segment = seg;
-                    status          = chunks_to_csr(queue, configs.to_csr, buffers, current_chunks_to_csr_limits());
-                    if (status != Status::Ok) {
-                        return status;
-                    }
+                buffers.chunk_segments         = pool.chunk_storage;
+                status                         = chunks_to_csr(queue, configs.to_csr, buffers, current_chunks_to_csr_limits());
+                if (status != Status::Ok) {
+                    return status;
                 }
             }
 

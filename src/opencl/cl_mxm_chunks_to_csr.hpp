@@ -20,7 +20,7 @@ namespace spla {
     namespace cl_mxm {
 
         struct ChunksToCsrConfig {
-            uint          threads    = 256u;
+            uint          threads    = 64u;// 64 threads per workgroup reduces wasted lanes/barriers on small chunks
             uint          index_bits = 32u;
             ref_ptr<Type> value_type;
             ref_ptr<Type> direct_value_type;
@@ -32,21 +32,22 @@ namespace spla {
         };
 
         struct ChunksToCsrBuffers {
-            cl::Buffer chunks;
-            cl::Buffer chunks_pointers;
-            cl::Buffer chunk_pointer_alloc;
-            cl::Buffer direct_indices_base;
-            cl::Buffer direct_values_base;
-            cl::Buffer value_out;
-            cl::Buffer index_out;
-            cl::Buffer result_offsets;
-            uint       chunk_size             = 0u;
-            uint       chunk_pointer_capacity = 0u;
-            uint       row_slots              = 0u;
-            uint       output_count           = 0u;
-            uint       direct_indices_count   = 0u;
-            uint       direct_values_count    = 0u;
-            uint       segment                = 0u;
+            cl::Buffer              chunks;
+            std::vector<cl::Buffer> chunk_segments;// Optional multi-segment pool; when non-empty, supersedes chunks/segment
+            cl::Buffer              chunks_pointers;
+            cl::Buffer              chunk_pointer_alloc;
+            cl::Buffer              direct_indices_base;
+            cl::Buffer              direct_values_base;
+            cl::Buffer              value_out;
+            cl::Buffer              index_out;
+            cl::Buffer              result_offsets;
+            uint                    chunk_size             = 0u;
+            uint                    chunk_pointer_capacity = 0u;
+            uint                    row_slots              = 0u;
+            uint                    output_count           = 0u;
+            uint                    direct_indices_count   = 0u;
+            uint                    direct_values_count    = 0u;
+            uint                    segment                = 0u;
         };
 
         static inline ChunksToCsrLimits current_chunks_to_csr_limits() {
@@ -129,8 +130,22 @@ namespace spla {
                 return buffer.get() != nullptr && buffer.getInfo<CL_MEM_SIZE>() >= bytes;
             };
 
-            if (!has_bytes(buffers.chunks, buffers.chunk_size) ||
-                !has_bytes(buffers.chunks_pointers,
+            if (buffers.chunk_segments.empty()) {
+                if (!has_bytes(buffers.chunks, buffers.chunk_size)) {
+                    return Status::InvalidArgument;
+                }
+            } else {
+                if (buffers.chunk_segments.size() > std::numeric_limits<uint>::max()) {
+                    return Status::InvalidArgument;
+                }
+                for (const auto& seg_buf : buffers.chunk_segments) {
+                    if (!has_bytes(seg_buf, buffers.chunk_size)) {
+                        return Status::InvalidArgument;
+                    }
+                }
+            }
+
+            if (!has_bytes(buffers.chunks_pointers,
                            static_cast<std::size_t>(buffers.chunk_pointer_capacity) * sizeof(std::uint64_t)) ||
                 !has_bytes(buffers.chunk_pointer_alloc, scalar_bytes) ||
                 !has_bytes(buffers.result_offsets,
@@ -150,15 +165,23 @@ namespace spla {
 
         static inline CLProgramBuilder& setup_chunks_to_csr_builder(CLProgramBuilder&        builder,
                                                                     const ChunksToCsrConfig& config,
-                                                                    const ChunksToCsrLimits& limits) {
+                                                                    const ChunksToCsrLimits& limits,
+                                                                    uint                     num_segments = 1u) {
             static_cast<void>(limits);
             return builder.set_name("mxm_chunks_to_csr")
                     .add_define("CTC_VALUE_TYPE", config.value_type->get_cpp())
                     .add_define("CTC_DIRECT_VALUE_TYPE", config.direct_value_type->get_cpp())
                     .add_define("CTC_INDEX_BITS", static_cast<int>(config.index_bits))
+                    .add_define("CTC_NUM_SEGMENTS", static_cast<int>(num_segments))
                     .set_source(source_mxm_chunks_to_csr);
         }
 
+        /**
+         * @brief Gather finished chunks from one or more chunk pool segments into CSR output arrays.
+         *
+         * Batches up to 16 segment buffers per kernel launch (selecting CTC_NUM_SEGMENTS in {1, 8, 16})
+         * so typical single- and multi-segment runs complete in one pass over chunks_pointers.
+         */
         static inline Status chunks_to_csr(cl::CommandQueue&         queue,
                                            const ChunksToCsrConfig&  config,
                                            const ChunksToCsrBuffers& buffers,
@@ -181,29 +204,47 @@ namespace spla {
             const auto global = static_cast<uint>(global64);
             const auto local  = chunks_to_csr_threads(config, limits);
 
-            CLProgramBuilder builder;
-            setup_chunks_to_csr_builder(builder, config, limits).acquire();
-            auto kernel = builder.make_kernel("spla_mxm_chunks_to_csr_kernel");
-            kernel.setArg(0, buffers.chunks);
-            kernel.setArg(1, buffers.chunks_pointers);
-            kernel.setArg(2, buffers.chunk_pointer_alloc);
-            kernel.setArg(3, buffers.direct_indices_base);
-            kernel.setArg(4, buffers.direct_values_base);
-            kernel.setArg(5, buffers.value_out);
-            kernel.setArg(6, buffers.index_out);
-            kernel.setArg(7, buffers.result_offsets);
-            kernel.setArg(8, buffers.segment);
+            const bool use_multi      = !buffers.chunk_segments.empty();
+            const uint seg_base_start = use_multi ? 0u : buffers.segment;
+            const uint total_segments = use_multi ? static_cast<uint>(buffers.chunk_segments.size()) : 1u;
+            auto       seg_at         = [&](uint idx) -> const cl::Buffer& {
+                return use_multi ? buffers.chunk_segments[idx] : buffers.chunks;
+            };
+
+            for (uint offset = 0u; offset < total_segments;) {
+                const uint remaining       = total_segments - offset;
+                const uint batch_cap       = (remaining == 1u) ? 1u : (remaining <= 8u ? 8u : 16u);
+                const uint active_segments = std::min(remaining, batch_cap);
+
+                CLProgramBuilder builder;
+                setup_chunks_to_csr_builder(builder, config, limits, batch_cap).acquire();
+                auto kernel = builder.make_kernel("spla_mxm_chunks_to_csr_kernel");
+                kernel.setArg(0, buffers.chunks_pointers);
+                kernel.setArg(1, buffers.chunk_pointer_alloc);
+                kernel.setArg(2, buffers.direct_indices_base);
+                kernel.setArg(3, buffers.direct_values_base);
+                kernel.setArg(4, buffers.value_out);
+                kernel.setArg(5, buffers.index_out);
+                kernel.setArg(6, buffers.result_offsets);
+                kernel.setArg(7, seg_base_start + offset);
+                kernel.setArg(8, active_segments);
+                for (uint i = 0u; i < batch_cap; ++i) {
+                    const uint seg_idx = (i < active_segments) ? (offset + i) : offset;
+                    kernel.setArg(9u + i, seg_at(seg_idx));
+                }
 #ifdef CL_HPP_ENABLE_EXCEPTIONS
-            try {
-                queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(global), cl::NDRange(local));
-            } catch (const cl::Error&) {
-                return Status::Error;
-            }
+                try {
+                    queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(global), cl::NDRange(local));
+                } catch (const cl::Error&) {
+                    return Status::Error;
+                }
 #else
-            if (queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(global), cl::NDRange(local)) != CL_SUCCESS) {
-                return Status::Error;
-            }
+                if (queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(global), cl::NDRange(local)) != CL_SUCCESS) {
+                    return Status::Error;
+                }
 #endif
+                offset += active_segments;
+            }
             return Status::Ok;
         }
 
