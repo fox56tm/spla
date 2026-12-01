@@ -743,4 +743,12 @@ TEST(sort_and_combine, radix_sort_scancounters_64bit_keys) {
     expect_sort_result(config, keys, values, run_sort_case<std::uint64_t, std::int32_t>(config, keys, values));
 }
 
+TEST(sort_and_combine, no_hillis_steele_scan_loops) {
+    const std::string sac_src = source_sort_and_combine_device;
+
+    EXPECT_NE(sac_src.find("spla_block_scan_sum_uint_scalar"), std::string::npos);
+    EXPECT_EQ(sac_src.find("offset <<= 1u"), std::string::npos);
+    EXPECT_EQ(sac_src.find("states[2]"), std::string::npos);
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE

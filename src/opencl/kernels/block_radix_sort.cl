@@ -29,6 +29,7 @@
 #define SPLA_BLOCK_RADIX_SORT_CL
 
 #include "common_def.cl"
+#include "block_scan.cl"
 
 #define SPLA_BLOCK_RADIX_BITS 4u
 #define SPLA_BLOCK_RADIX_DIGITS 16u
@@ -45,7 +46,7 @@
                 ushort digit_counters[SPLA_BLOCK_RADIX_PADDED_COUNTER_LANES][threads][SPLA_BLOCK_RADIX_PACKING_RATIO]; \
                 uint   raking_grid[threads][SPLA_BLOCK_RADIX_RAKING_SEGMENT];             \
             } aliasable;                                                                   \
-            uint scan_storage[threads];                                                    \
+            uint scan_storage[LM_SIZE(threads + 1u)];                                      \
         } radix;                                                                           \
         struct {                                                                           \
             key_type     keys[slots];                                                      \
@@ -87,22 +88,11 @@
                 raking_partial += scratch->radix.aliasable.raking_grid[thread_id][lane];                            \
             }                                                                                                       \
                                                                                                                     \
-            scratch->radix.scan_storage[thread_id] = raking_partial;                                                \
-            barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
-                                                                                                                    \
-            for (uint offset = 1u; offset < threads; offset <<= 1u) {                                               \
-                uint addend = 0u;                                                                                   \
-                if (thread_id >= offset) {                                                                          \
-                    addend = scratch->radix.scan_storage[thread_id - offset];                                       \
-                }                                                                                                   \
-                barrier(CLK_LOCAL_MEM_FENCE);                                                                       \
-                scratch->radix.scan_storage[thread_id] += addend;                                                   \
-                barrier(CLK_LOCAL_MEM_FENCE);                                                                       \
-            }                                                                                                       \
-                                                                                                                    \
-            const uint block_aggregate   = scratch->radix.scan_storage[threads - 1u];                               \
-            const uint block_prefix      = (block_aggregate & 0xffffu) << 16u;                                      \
-            uint       exclusive_partial = (thread_id == 0u ? 0u : (scratch->radix.scan_storage[thread_id] - raking_partial)) + block_prefix; \
+            uint block_aggregate   = 0u;                                                                            \
+            uint exclusive_partial = spla_block_scan_sum_uint_scalar(                                               \
+                    scratch->radix.scan_storage, raking_partial, &block_aggregate, threads, thread_id);             \
+            const uint block_prefix = (block_aggregate & 0xffffu) << 16u;                                           \
+            exclusive_partial += block_prefix;                                                                      \
                                                                                                                     \
             for (uint lane = 0u; lane < SPLA_BLOCK_RADIX_RAKING_SEGMENT; ++lane) {                                  \
                 const uint val = scratch->radix.aliasable.raking_grid[thread_id][lane];                             \
