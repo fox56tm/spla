@@ -254,7 +254,7 @@ namespace spla {
             const auto comb_bytes         = std::max(comb_current_bytes, comb_setup_bytes);
 
             const auto temp_setup_bytes =
-                    nnz_slots * (2u * sizeof(std::uint32_t) + index_bytes +
+                    nnz_slots * (sizeof(std::uint32_t) + index_bytes +
                                  csp_type_bytes(config.left_type) + encoded_row_bytes +
                                  sizeof(std::int32_t));
             const auto temp_work_dist_bytes =
