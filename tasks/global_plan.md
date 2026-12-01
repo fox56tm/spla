@@ -38,7 +38,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T29 | #298 | Overlap Local Memory via union SMem to Double GPU Occupancy | [done #298] |
 | T30 | #299 | Fix range_out buffer off-by-one failure in assign_combine_blocks | [done #299] |
 | T31 | #300 | Fix chunk_counter clearing & remove bogus last_shared_rows check | [done #300] |
-| T32 | #301 | Eliminate redundant fills, skip merge loop when restart_rows == 0, and use direct read/write in ClMxmStaging | pending |
+| T32 | #301 | Eliminate redundant fills, skip merge loop when restart_rows == 0, and use direct read/write in ClMxmStaging | [done #301] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -142,7 +142,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - Run the `reusing` checklist when authoring each task.
 
 ## Execution order
-- T1-T31 done → single final PR `mxm-opencl` → `main`.
+- T1-T32 done → single final PR `mxm-opencl` → `main`.
 - T22 was completed on `feature/291-opencl-mxm-status-readback` with `(291-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T23 was completed on `feature/292-literal-galatic-identity` with `(292-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T24 was completed on `feature/293-single-run-flag` with `(293-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
@@ -153,6 +153,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T29 was completed on `feature/298-overlap-local-memory-union-smem` with `(298-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T30 was completed on `feature/299-fix-range-out-buffer-assign-combine` with `(299-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T31 was completed on `feature/300-fix-chunk-counter-clearing` with `(300-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
+- T32 was completed on `feature/301-optimize-pipeline-allocs-and-staging` with `(301-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.
