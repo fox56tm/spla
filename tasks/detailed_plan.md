@@ -42,7 +42,7 @@ Three intra-workgroup data races were identified in `spla_mxm_compute_spgemm_par
 
 ---
 
-### S2: Add regression tests for retain-path synchronization and multi-iteration stability
+### S2: Add regression tests for retain-path synchronization and multi-iteration stability [done]
 
 **Code:**
 - `tests/test_opencl_compute_spgemm_part.cpp`: add a stress/regression test exercising repeated iterations of `spla_mxm_compute_spgemm_part_kernel` with retain-path `temp_data` updates, `SacScratch`/`emit` union reuse, and `block_scan` reductions, verifying deterministic `chunk_alloc` and exact output elements.
