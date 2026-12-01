@@ -228,11 +228,34 @@ TEST(block_scan, work_distribution_uses_shared_scan) {
     const std::string source = source_work_distribution;
 
     EXPECT_EQ(source.find("WD_SCAN_TREE"), std::string::npos);
-    EXPECT_NE(source.find("SPLA_BLOCK_SCAN_TREE"), std::string::npos);
+    EXPECT_EQ(source.find("SPLA_BLOCK_SCAN_TREE"), std::string::npos);
+    EXPECT_NE(source.find("SPLA_DEFINE_BLOCK_SCAN_SCALAR"), std::string::npos);
     EXPECT_NE(source.find("spla_block_scan_sum_int"), std::string::npos);
     EXPECT_NE(source.find("spla_block_scan_max_int"), std::string::npos);
     EXPECT_NE(source.find("spla_block_scan_sum_uint"), std::string::npos);
     EXPECT_NE(source.find("spla_block_scan_max_uint"), std::string::npos);
+}
+
+TEST(block_scan, single_item_per_thread_and_raking_multilevel) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL is not available";
+    }
+
+    for (const uint threads : {16u, 32u, 64u, 128u}) {
+        const BlockScanConfig config{threads, threads};
+        std::vector<int>      values(threads);
+        for (uint i = 0; i < threads; ++i) {
+            values[i] = static_cast<int>((i % 7u) + 1u);
+        }
+
+        const BlockScanRunResult sum_run = run_block_scan_case(config, BlockScanOp::Sum, values);
+        ASSERT_EQ(sum_run.status, spla::Status::Ok);
+        EXPECT_EQ(sum_run.output, exclusive_sum(values));
+
+        const BlockScanRunResult max_run = run_block_scan_case(config, BlockScanOp::Max, values);
+        ASSERT_EQ(max_run.status, spla::Status::Ok);
+        EXPECT_EQ(max_run.output, exclusive_max(values));
+    }
 }
 
 TEST(block_scan, subgroup_detection_and_program_builder) {

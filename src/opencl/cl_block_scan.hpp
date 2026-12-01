@@ -49,6 +49,9 @@ namespace spla {
             return Status::Ok;
         }
 
+        /**
+         * @brief Runs block-level exclusive scan on int buffer (BlockScanWarpScans when cl_khr_subgroups is available, else 2-level BlockScanRaking).
+         */
         static inline Status run_block_scan_int(cl::CommandQueue&      queue,
                                                 const BlockScanConfig& config,
                                                 BlockScanOp            op,
