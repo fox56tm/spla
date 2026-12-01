@@ -2090,14 +2090,6 @@ __kernel void wd_consumer_smoke_kernel(__global const int* g_counts,
     #pragma OPENCL EXTENSION cl_khr_subgroups : enable
 #endif
 
-#define CSP_CONSUME_WORK(state, count, lid)       \
-    {                                             \
-        if ((lid) == 0u) {                        \
-            atomic_add(&(state), (uint) (count)); \
-        }                                         \
-        barrier(CLK_LOCAL_MEM_FENCE);             \
-    }
-
 typedef union {
     struct {
         AROW_ENCODED_ROW_TYPE row_ids[LM_SIZE(CSP_CURRENT_ROW_SLOTS)];
@@ -2699,7 +2691,10 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                                                (int) CSP_COMBINE_ITEMS - (int) common.temp_data,
                                                lid);
 
-        CSP_CONSUME_WORK(common.consumedwork, (uint) CSP_COMBINE_ITEMS - common.temp_data, lid);
+        // Only lid == 0 updates/reads consumedwork inside the loop; wd_assign_striped already ends with a barrier.
+        if (lid == 0u) {
+            common.consumedwork += (uint) CSP_COMBINE_ITEMS - common.temp_data;
+        }
 
         AROW_ENCODED_ROW_TYPE row[CSP_COMBINE_ELEMENTS_PER_THREAD];
         CspIndex              col[CSP_COMBINE_ELEMENTS_PER_THREAD];
@@ -2741,10 +2736,23 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                 local_max_row = max(local_max_row, (CspIndex) row[i]);
             }
         }
+#if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
+        const CspIndex sg_min_col = sub_group_reduce_min(local_min_col);
+        const CspIndex sg_max_col = sub_group_reduce_max(local_max_col);
+        const CspIndex sg_min_row = sub_group_reduce_min(local_min_row);
+        const CspIndex sg_max_row = sub_group_reduce_max(local_max_row);
+        if (get_sub_group_local_id() == 0u) {
+            csp_update_min(&common.min_col, sg_min_col);
+            csp_update_max(&common.max_col, sg_max_col);
+            csp_update_min(&common.min_row, sg_min_row);
+            csp_update_max(&common.max_row, sg_max_row);
+        }
+#else
         csp_update_min(&common.min_col, local_min_col);
         csp_update_max(&common.max_col, local_max_col);
         csp_update_min(&common.min_row, local_min_row);
         csp_update_max(&common.max_row, local_max_row);
+#endif
         barrier(CLK_LOCAL_MEM_FENCE);
 
         const CspIndex col_range    = common.max_col - common.min_col;
@@ -2830,16 +2838,25 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
             }
 
             if (common.direct_chunk_rows != 0u) {
-                uint local_split = 0u;
+                int local_split = 0;
                 for (uint i = lid; i < common.direct_chunk_rows; i += CSP_THREADS) {
                     const uint row = (uint) spla_arow_get_encoded_row(common.arow_row_ids,
                                                                       common.arow_references,
                                                                       i);
                     if ((uint) common.min_row < row && row < (uint) common.max_row) {
-                        local_split = 1u;
+                        local_split = 1;
+                        break;
                     }
                 }
-                atomic_or(&common.split_mode, local_split);
+#if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
+                if (sub_group_any(local_split) && get_sub_group_local_id() == 0u) {
+                    atomic_or(&common.split_mode, 1u);
+                }
+#else
+                if (local_split != 0) {
+                    atomic_or(&common.split_mode, 1u);
+                }
+#endif
             }
             barrier(CLK_LOCAL_MEM_FENCE);
 
