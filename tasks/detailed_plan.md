@@ -1,35 +1,33 @@
-# Detailed plan: Optimize assign_combine_blocks single-workgroup fast path, dummy reuse, and program caching (#303)
+# Detailed plan: Optimize chunks_to_csr thread count and multi-segment launch (#304)
 
-### S1: Add single-workgroup fast path, dummy buffer reuse, and CLProgram caching [done e9c6b244]
+### S1: Reduce ChunksToCsrConfig::threads to 64 and handle multi-segment chunk_storage in a single launch [done 774a5292]
 
 **Code:**
-- `src/opencl/kernels/mxm_assign_combine_blocks.cl`: in `assign_combine_blocks_propagate`, read `carry` as `(get_num_groups(0) == 1u) ? scan_identity() : g_carry[block]` so single-workgroup launches do not require a carry buffer or prescan pass.
-- `src/opencl/generated/auto_mxm_assign_combine_blocks.hpp`: regenerate via `generate.py`.
-- `src/opencl/cl_mxm_assign_combine_scan.hpp`:
-  - Reuse a caller-provided `dummy` buffer in `detail::assign_scan_inplace` and `detail::assign_scan_run` (with optional `const cl::Buffer* dummy = nullptr` on `scan_case_offsets`, `scan_block_ranges`, `scan_block_range_pairs`, `scan_block_markers`, `scan_block_marker_pairs`).
-  - Cache `std::shared_ptr<CLProgram>` within `detail::assign_scan_run` and `detail::assign_scan_inplace` instead of calling `assign_scan_program()` twice.
-  - Add a `groups == 1u` fast path in both `detail::assign_scan_inplace` and `detail::assign_scan_run` that skips `carry` allocation, `assign_scan_write_identity`, `assign_combine_blocks_prescan`, and recursive `assign_scan_inplace`, launching only `assign_combine_blocks_propagate` with `dummy` as `g_carry`.
-- `src/opencl/cl_mxm_assign_combine_blocks.hpp`: allocate a single `dummy` buffer via `detail::assign_scan_dummy(queue)` in `assign_combine_blocks` and pass it to `scan_case_offsets`, `scan_block_range_pairs`, and `scan_block_marker_pairs`.
+- `src/opencl/kernels/mxm_chunks_to_csr.cl`: parameterize `spla_mxm_chunks_to_csr_kernel` with `CTC_NUM_SEGMENTS` (1, 8, or 16) and `(segment_base, active_segments)` so a single kernel launch resolves pointers across multiple `chunk_storage` buffers without re-scanning `chunks_pointers` per segment.
+- `src/opencl/generated/auto_mxm_chunks_to_csr.hpp`: regenerate via `generate.py`.
+- `src/opencl/cl_mxm_chunks_to_csr.hpp`:
+  - Reduce `ChunksToCsrConfig::threads` default from `256u` to `64u`.
+  - Add `std::vector<cl::Buffer> chunk_segments` to `ChunksToCsrBuffers` (retaining `chunks`/`segment` fallback when `chunk_segments` is empty) and validate all segment buffers in `validate_chunks_to_csr_buffers`.
+  - Update `setup_chunks_to_csr_builder` and `chunks_to_csr` to select `CTC_NUM_SEGMENTS` (`1` for 1 segment, `8` for 2–8, `16` for 9–16, batching only above 16) and bind all segment buffers in one launch.
+- `src/opencl/cl_mxm_pipeline.hpp`: pass `pool.chunk_storage` via `buffers.chunk_segments` in a single `chunks_to_csr` call instead of looping per segment.
 
-**Tests:** Run `test_opencl_mxm_assign_combine_scan`, `test_opencl_mxm_assign_combine_blocks`, and `test_opencl_mxm_pipeline` to verify existing behavior and correctness.
+**Tests:** Run `test_opencl_mxm_chunks_to_csr` and `test_opencl_mxm_pipeline` to verify existing behavior and correctness.
 
-**Docs:** Add concise comments/docstrings in `src/opencl/cl_mxm_assign_combine_scan.hpp` and `src/opencl/cl_mxm_assign_combine_blocks.hpp` documenting the single-workgroup fast path and shared dummy buffer reuse.
+**Docs:** Add concise comments/docstrings in `src/opencl/cl_mxm_chunks_to_csr.hpp` documenting the 64-thread workgroup default and multi-segment batching.
 
 **Spec:**
-- Ensure `assign_combine_blocks_propagate` never dereferences `g_carry` when `get_num_groups(0) == 1u`, using `scan_identity()` instead.
-- Ensure `assign_scan_run` and `assign_scan_inplace` preserve full multi-workgroup behavior when `groups > 1u`.
-- Ensure all public `scan_*` functions remain backwards-compatible when `dummy` is omitted (`nullptr`).
+- Ensure `CTC_NUM_SEGMENTS=1` uses a single `chunks_0` buffer argument with no switch overhead.
+- Ensure `chunk_segments` with 2–16 segments executes in a single kernel launch.
+- Ensure backwards compatibility when callers populate `buffers.chunks` and `buffers.segment` with `chunk_segments` empty.
 
-### S2: Add unit tests for single-workgroup fast path and zero carry allocation [done]
+### S2: Add unit tests for multi-segment launch and thread default, update global plan [done]
 
 **Code:** No production code changes (test-only subtask).
 
 **Tests:**
-- `tests/test_opencl_mxm_assign_combine_scan.cpp`: add tests for `groups == 1u` inputs (`n = 1`, `n = 256` for `UInt`/`ULong` and `n = 1920` for `Range`) across `assign_scan_inplace`, `scan_case_offsets`, `scan_block_ranges`, `scan_block_markers`, `scan_block_range_pairs`, and `scan_block_marker_pairs`, verifying CPU reference equivalence and zero `CLAlloc` allocations.
-- `tests/test_opencl_mxm_assign_combine_blocks.cpp`: add a single-workgroup test (`n = 1` and `n = 256`) verifying CPU reference equivalence and zero `CLAlloc` allocations.
+- `tests/test_opencl_mxm_chunks_to_csr.cpp`: add unit tests covering default `ChunksToCsrConfig::threads == 64u`, multi-segment `chunk_segments` (2, 3, and 9 segments across a single launch), out-of-range segment filtering, and `validate_chunks_to_csr_buffers` checks for `chunk_segments`.
 
-**Docs:** Update `tasks/global_plan.md` with T34 (`#303`) entry and mark it `[done #303]` upon integration.
+**Docs:** Update `tasks/global_plan.md` with T35 (`#304`) entry and mark it `[done #304]` upon integration.
 
 **Spec:**
-- Use a counting `CLAlloc` wrapper in the new tests to assert `alloc_calls == 0` when `groups == 1u`.
 - Run the full quality gate (build, unit tests, clang-format v21, doxygen, pdoc) before integrating into `mxm-opencl`.

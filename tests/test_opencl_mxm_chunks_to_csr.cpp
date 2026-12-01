@@ -872,6 +872,20 @@ namespace {
         expect_invalid([](auto& buffers) { buffers.result_offsets = cl::Buffer(); });
 
         expect_invalid([&](auto& buffers) { buffers.chunks = make_buffer<unsigned char>(queue, 63u); });
+        expect_invalid([&](auto& buffers) {
+            buffers.chunks         = cl::Buffer();
+            buffers.chunk_segments = {make_buffer<unsigned char>(queue, 64u), make_buffer<unsigned char>(queue, 63u)};
+        });
+        expect_invalid([&](auto& buffers) {
+            buffers.chunks         = cl::Buffer();
+            buffers.chunk_segments = {make_buffer<unsigned char>(queue, 64u), cl::Buffer()};
+        });
+        {
+            auto seg_valid           = valid;
+            seg_valid.chunks         = cl::Buffer();
+            seg_valid.chunk_segments = {make_buffer<unsigned char>(queue, 64u), make_buffer<unsigned char>(queue, 64u)};
+            EXPECT_EQ(spla::cl_mxm::validate_chunks_to_csr_buffers(config, seg_valid), spla::Status::Ok);
+        }
         expect_invalid([](auto& buffers) { buffers.chunk_size = 31u; });
         expect_invalid([](auto& buffers) { buffers.chunk_pointer_capacity = 3u; });
         expect_invalid([&](auto& buffers) { buffers.chunk_pointer_alloc = make_buffer<unsigned char>(queue, 1u); });
@@ -939,6 +953,81 @@ namespace {
         EXPECT_EQ(spla::cl_mxm::chunks_to_csr_threads(config, spla::cl_mxm::ChunksToCsrLimits{}), 0u);
         EXPECT_EQ(spla::cl_mxm::chunks_to_csr_blocks_per_cu(config, spla::cl_mxm::ChunksToCsrLimits{}), 0u);
         EXPECT_EQ(spla::cl_mxm::chunks_to_csr_global_work_items(config, spla::cl_mxm::ChunksToCsrLimits{}), 0u);
+    }
+
+    TEST(OpenClMxmChunksToCsrWrapper, DefaultThreadCountIs64) {
+        spla::cl_mxm::ChunksToCsrConfig config;
+        EXPECT_EQ(config.threads, 64u);
+    }
+
+    TEST(OpenClMxmChunksToCsrKernel, MultiSegmentSingleLaunch) {
+        ASSERT_TRUE(ensure_opencl());
+        auto* accelerator = spla::get_acc_cl();
+        auto& queue       = accelerator->get_queue_default();
+
+        // Test both 3 segments (CTC_NUM_SEGMENTS=8) and 9 segments (CTC_NUM_SEGMENTS=16) in one launch each.
+        for (const uint seg_count : {3u, 9u}) {
+            std::vector<cl::Buffer>    seg_buffers;
+            std::vector<std::uint64_t> packed_pointers;
+            std::vector<uint>          result_offsets(static_cast<std::size_t>(seg_count) + 1u);
+            for (uint s = 0u; s <= seg_count; ++s) {
+                result_offsets[s] = s * 4u;
+            }
+
+            for (uint s = 0u; s < seg_count; ++s) {
+                CaseSpec spec;
+                spec.result_offsets = result_offsets;
+                spec.pointer_alloc  = seg_count;
+                spec.chunks.push_back(ordinary(s, {s + 10u, s + 20u}, {static_cast<double>(s + 1u) * 10.0, static_cast<double>(s + 1u) * 100.0}));
+                const PreparedCase prep = prepare(spec);
+                seg_buffers.push_back(make_initial_buffer<unsigned char>(queue, prep.pool));
+                packed_pointers.push_back(spla::cl_mxm::spla_chunk_pack_pointer(s, static_cast<uint>(prep.pointers[0])));
+            }
+
+            CaseSpec cfg_spec;
+            cfg_spec.result_offsets = result_offsets;
+            const auto config       = make_config(cfg_spec);
+            const auto limits       = make_limits(cfg_spec);
+
+            const std::size_t         out_slots = static_cast<std::size_t>(seg_count) * 4u + 4u;
+            std::vector<std::int32_t> initial_values(out_slots, static_cast<std::int32_t>(value_sentinel(ValueKind::Int)));
+            std::vector<uint>         initial_indices(out_slots, static_cast<uint>(kIndexSentinel));
+
+            auto buf_ptrs             = make_initial_buffer<std::uint64_t>(queue, packed_pointers);
+            auto buf_alloc            = make_initial_buffer<uint>(queue, std::vector<uint>{seg_count});
+            auto buf_val              = make_initial_buffer<std::int32_t>(queue, initial_values);
+            auto buf_idx              = make_initial_buffer<uint>(queue, initial_indices);
+            auto buf_offsets          = make_initial_buffer<uint>(queue, result_offsets);
+            auto buf_dummy_direct_idx = make_byte_buffer(queue, {});
+            auto buf_dummy_direct_val = make_byte_buffer(queue, {});
+
+            spla::cl_mxm::ChunksToCsrBuffers buffers;
+            buffers.chunk_segments         = seg_buffers;
+            buffers.chunks_pointers        = buf_ptrs;
+            buffers.chunk_pointer_alloc    = buf_alloc;
+            buffers.direct_indices_base    = buf_dummy_direct_idx;
+            buffers.direct_values_base     = buf_dummy_direct_val;
+            buffers.value_out              = buf_val;
+            buffers.index_out              = buf_idx;
+            buffers.result_offsets         = buf_offsets;
+            buffers.chunk_size             = static_cast<uint>(kPoolBytes);
+            buffers.chunk_pointer_capacity = seg_count;
+            buffers.row_slots              = seg_count;
+            buffers.output_count           = static_cast<uint>(out_slots);
+
+            EXPECT_EQ(spla::cl_mxm::chunks_to_csr(queue, config, buffers, limits), spla::Status::Ok);
+            queue.finish();
+
+            const auto values  = read_buffer<std::int32_t>(queue, buf_val, out_slots);
+            const auto indices = read_buffer<uint>(queue, buf_idx, out_slots);
+            for (uint s = 0u; s < seg_count; ++s) {
+                const std::size_t base = static_cast<std::size_t>(s) * 4u;
+                EXPECT_EQ(indices[base], s + 10u);
+                EXPECT_EQ(indices[base + 1u], s + 20u);
+                EXPECT_EQ(values[base], static_cast<std::int32_t>((s + 1u) * 10u));
+                EXPECT_EQ(values[base + 1u], static_cast<std::int32_t>((s + 1u) * 100u));
+            }
+        }
     }
 
 }// namespace
