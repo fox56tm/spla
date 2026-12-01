@@ -189,23 +189,19 @@ int wd_assign_prepare(volatile __local int* work_sum,
 
     const int limit = min(num_distribute, work_sum[LM_ADDR(WD_THREADS * WD_ELEMENTS_PER_THREAD_IN)]);
 
+    // Thread-local register inclusive prefix max over WD_MAX_ELEMENTS_PER_THREAD_OUT items
+    int thread_max = WD_INT_MIN;
     for (uint i = 0; i < WD_MAX_ELEMENTS_PER_THREAD_OUT; ++i) {
-        work_element_out[i] = work_offsets[LM_ADDR(lid * WD_MAX_ELEMENTS_PER_THREAD_OUT + i)];
+        const int val       = work_offsets[LM_ADDR(lid * WD_MAX_ELEMENTS_PER_THREAD_OUT + i)];
+        thread_max          = max(thread_max, val);
+        work_element_out[i] = thread_max;
     }
-    for (uint i = 0; i < WD_MAX_ELEMENTS_PER_THREAD_OUT; ++i) {
-        scan[LM_ADDR(lid * WD_MAX_ELEMENTS_PER_THREAD_OUT + i)] = work_element_out[i];
-    }
-    for (uint slot = lid; slot < WD_SCAN_MAX_SIZE; slot += WD_THREADS) {
-        if (slot >= WD_THREADS * WD_MAX_ELEMENTS_PER_THREAD_OUT) {
-            scan[LM_ADDR(slot)] = WD_INT_MIN;
-        }
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
 
-    wd_scan_max(scan, lid);
+    // Block-wide exclusive max scan over WD_THREADS per-thread aggregates (instead of WD_SCAN_MAX_SIZE padded slots)
+    const int thread_prefix = spla_block_scan_max_int_scalar(scan, thread_max, 0, WD_THREADS, lid);
 
     for (uint i = 0; i < WD_MAX_ELEMENTS_PER_THREAD_OUT; ++i) {
-        work_element_out[i] = max(scan[LM_ADDR(lid * WD_MAX_ELEMENTS_PER_THREAD_OUT + i)], work_element_out[i]);
+        work_element_out[i] = max(thread_prefix, work_element_out[i]);
     }
     barrier(CLK_LOCAL_MEM_FENCE);
 

@@ -81,11 +81,13 @@ namespace spla {
         }
         if (!has_subgroups_define) {
             use_subgroups = acc->has_subgroups();
-            m_defines.emplace_back("SPLA_HAS_SUBGROUPS", use_subgroups ? "1" : "0");
         }
 
         std::stringstream cache_key;
         cache_key << m_name;
+        if (!has_subgroups_define) {
+            cache_key << "SPLA_HAS_SUBGROUPS" << (use_subgroups ? "1" : "0");
+        }
         for (auto& entry : m_defines) cache_key << entry.first << entry.second;
         for (auto& entry : m_functions) cache_key << entry.first << entry.second->get_name();
 
@@ -100,6 +102,9 @@ namespace spla {
 
         std::stringstream builder;
 
+        if (!has_subgroups_define) {
+            builder << "#define SPLA_HAS_SUBGROUPS " << (use_subgroups ? "1" : "0") << "\n";
+        }
         for (const auto& define : m_defines) {
             builder << "#define " << define.first << " " << define.second << "\n";
         }

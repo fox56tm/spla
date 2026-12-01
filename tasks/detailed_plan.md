@@ -1,28 +1,60 @@
-# Detailed plan: Fix SORT_TYPE_MODE == 1 row bit-width clamp (#305)
+# Detailed plan: #306 Replace OpenCL block-level scans with CUB BlockScanWarpScans / BlockScanRaking
 
-### S1: Fix row bit-width calculation in compute_spgemm_part_sort_type_mode and csp_row_bits [done 8807e35b]
+## Subtasks
+
+### S1: Detect `cl_khr_subgroups` in `CLAccelerator` and `CLProgramBuilder` [done 1477831b]
 
 **Code:**
-- `src/opencl/cl_mxm_compute_spgemm_part.hpp`:
-  - Remove `csp_clz64`.
-  - Add `csp_arow_reference_bits(uint block_size)` returning `std::max(16u, csp_bit_width(block_size > 0u ? block_size - 1u : 0u))` and reuse it in both `compute_spgemm_part_local_memory_bytes` and `setup_compute_spgemm_part_builder`.
-  - Update `compute_spgemm_part_sort_type_mode` so `SORT_TYPE_MODE == 1` checks `block_size != 0u && std::max(1u, csp_bit_width(block_size)) + col_bits <= 32u` instead of `std::max(16u, csp_bit_width(block_size)) + col_bits <= 32u` and `csp_clz64(block_size)`.
-  - Update `csp_row_bits` so `sort_type_mode == 1u` returns `std::max(1u, csp_bit_width(static_cast<std::size_t>(block_size)))` instead of clamping to `16u`.
-**Tests:** Run `test_opencl_compute_spgemm_part` and `test_opencl_mxm_pipeline` to verify compilation and existing tests.
-**Docs:** Add concise comments in `src/opencl/cl_mxm_compute_spgemm_part.hpp` documenting why `csp_row_bits` uses `csp_bit_width(block_size)` (matching `row_range = max_row - min_row + 1` in `mxm_compute_spgemm_part.cl` and GALATIC's 32-bit `LZCNT`) while `csp_arow_reference_bits` keeps `16u` as the minimum storage width of `AROW_REFERENCE_TYPE`.
-
-**Spec:**
-- Ensure `cols` up to `2^(32 - row_bits) - 1` (e.g., `65536 <= cols < 8388608` for `block_size = 256`, `row_bits = 9`) select `SORT_TYPE_MODE == 1` with 32-bit keys.
-- Ensure `AROW_REFERENCE_BITS` remains `>= 16u` and uses `block_size - 1u`.
-
-### S2: Update unit tests, add SORT_TYPE_MODE == 1 large-column test, and update global plan [done]
-
-**Code:** No production code changes (test and plan update only).
+- `src/opencl/cl_accelerator.hpp`, `src/opencl/cl_accelerator.cpp`: query `CL_DEVICE_EXTENSIONS` for `cl_khr_subgroups` and `CL_DEVICE_OPENCL_C_VERSION` for OpenCL C >= 2.0; expose `has_subgroups()` and `get_opencl_c_major()` / `get_opencl_c_minor()`.
+- `src/opencl/cl_program_builder.cpp`: inject `SPLA_HAS_SUBGROUPS` (`1` or `0`) into `m_defines` (so it participates in `cache_key` and generated kernel defines) and pass `-cl-std=CL2.0` when `has_subgroups()` is true (otherwise `-cl-std=CL1.2`).
 **Tests:**
-- `tests/test_opencl_compute_spgemm_part.cpp`:
-  - Update `SortModeFits32BitKey` to assert `SORT_TYPE_MODE == 1` for `0x10000u` and `227320u` columns, `1u` at boundary `8388607u`, `2u` at `8388608u`, `csp_row_bits == 9u` for `block_size = 256u`, `csp_arow_reference_bits` minimum `16u`, and `csp_sort_config` producing 32-bit keys for `227320u` columns.
-  - Add a kernel execution test in `tests/test_opencl_compute_spgemm_part.cpp` with `rows >= 0x10000u`, `cols >= 0x10000u`, and 256 local rows in a block verifying `SORT_TYPE_MODE == 1` runs and produces exact results.
-**Docs:** Update `tasks/global_plan.md` with T36 (`#305`) and mark it `[done #305]` upon integration.
+- `tests/test_opencl_block_scan.cpp`: add a test verifying `has_subgroups()` / `SPLA_HAS_SUBGROUPS` macro injection and program compilation.
+**Docs:**
+- Update Doxygen comments on new `CLAccelerator` methods in `src/opencl/cl_accelerator.hpp`.
 
 **Spec:**
-- Run the full quality gate (build, unit tests, clang-format v21, doxygen, pdoc) before integrating into `mxm-opencl`.
+- Query `CL_DEVICE_EXTENSIONS` for token `cl_khr_subgroups` and parse `CL_DEVICE_OPENCL_C_VERSION` ("OpenCL C X.Y").
+- `m_has_subgroups` is true only when `cl_khr_subgroups` is present AND OpenCL C version >= 2.0.
+- `CLProgramBuilder::acquire()` automatically adds `SPLA_HAS_SUBGROUPS` (`1` or `0`) if not already defined in `m_defines`, and selects `-cl-std=CL2.0` when `SPLA_HAS_SUBGROUPS=1` (or `-cl-std=CL1.2` otherwise).
+
+### S2: Replace `spla_block_scan_*` in `block_scan.cl` with CUB `BlockScanWarpScans` + 2-level `BlockScanRaking` fallback [done c86a0082]
+
+**Code:**
+- `src/opencl/kernels/block_scan.cl`: implement CUB `BlockScanWarpScans` (`cub/cub/block/specializations/block_scan_warp_scans.cuh`) when `SPLA_HAS_SUBGROUPS == 1` and 2-level `BlockScanRaking` (`cub/cub/block/specializations/block_scan_raking.cuh`) fallback when `SPLA_HAS_SUBGROUPS == 0`. Add scalar per-thread block scan helpers (`spla_block_scan_sum_uint_scalar`, `spla_block_scan_max_int_scalar`) returning `(exclusive_out, block_aggregate)`.
+- `src/opencl/generated/auto_*.hpp`: regenerate via `python3 generate.py`.
+**Tests:**
+- `tests/test_opencl_block_scan.cpp`: run existing tests and add coverage for both `SPLA_HAS_SUBGROUPS=0` (raking) and default path, plus scalar scan helper verification.
+**Docs:**
+- Update `src/opencl/cl_block_scan.hpp` / `src/opencl/kernels/block_scan.cl` comments describing the `BlockScanWarpScans` and `BlockScanRaking` implementations.
+
+**Spec:**
+- Preserve `spla_block_scan_{sum,max}_{int,uint}(volatile __local type* values, uint size, uint threads, uint local_id)` signatures and exclusive-scan semantics.
+- For `size > threads`, each thread performs a thread-local sequential scan in registers, runs a `threads`-wide block scan on the per-thread aggregates (1–2 barriers with `cl_khr_subgroups`, 3–4 barriers with 2-level raking), and adds the thread prefix back when writing `values`.
+
+### S3: Replace Hillis-Steele counter scan in `block_radix_sort.cl` and `SacEntry` scan in `sort_and_combine_device.cl` [done 0c37cbc3]
+
+**Code:**
+- `src/opencl/kernels/block_radix_sort.cl`: include `block_scan.cl` and replace the Hillis-Steele `scan_storage` loop with `spla_block_scan_sum_uint_scalar`.
+- `src/opencl/kernels/sort_and_combine_device.cl`: replace the double-buffered Hillis-Steele `SacEntry` scan with a 2-level raking scan (`BlockScanRaking`) for `SacEntry` using `spla_sac_combine_op`.
+- `src/opencl/generated/auto_*.hpp`: regenerate via `python3 generate.py`.
+**Tests:**
+- `tests/test_opencl_sort_and_combine.cpp`: run all sort-and-combine tests (and `test_opencl_compute_spgemm_part`, `test_opencl_mxm_merge_*`) and add a regression check verifying no Hillis-Steele loop remains.
+**Docs:**
+- Document the raking scan replacement in `src/opencl/kernels/block_radix_sort.cl` and `src/opencl/kernels/sort_and_combine_device.cl`.
+
+**Spec:**
+- `block_radix_sort.cl` computes `exclusive_partial` and `block_aggregate` from `raking_partial` via `spla_block_scan_sum_uint_scalar` without the `for (offset = 1; offset < threads; offset <<= 1)` loop.
+- `sort_and_combine_device.cl` replaces `states[2]`/`indices[2]`/`values[2]` double-buffering with single-buffered raking grid + partials for `SacEntry`, reducing barriers from `2 * log2(SAC_THREADS)` to 4 barriers.
+
+### S4: Thread-local register prefix max in `wd_assign_prepare` (`work_distribution.cl`) and final verification [done]
+
+**Code:**
+- `src/opencl/kernels/work_distribution.cl`: in `wd_assign_prepare`, compute thread-local register inclusive prefix max over `work_element_out[0..WD_MAX_ELEMENTS_PER_THREAD_OUT-1]`, run scalar block-wide max scan over `WD_THREADS` per-thread aggregates instead of `WD_SCAN_MAX_SIZE` padded slots, and apply `thread_prefix` to `work_element_out[i]`.
+- `src/opencl/generated/auto_*.hpp`: regenerate via `python3 generate.py`.
+**Tests:**
+- `tests/test_opencl_work_distribution.cpp`, `tests/test_opencl_mxm_pipeline.cpp`: run work distribution and full mxm pipeline tests, plus full `run_tests.py` and quality gates.
+**Docs:**
+- Update comments in `src/opencl/kernels/work_distribution.cl` and `tasks/global_plan.md` (with `Closes #306` in the final commit).
+
+**Spec:**
+- `wd_assign_prepare` performs thread-local register prefix max and scans only `WD_THREADS` scalars via `spla_block_scan_max_int_scalar`, avoiding the 512-slot `WD_SCAN_MAX_SIZE` scan.

@@ -120,7 +120,9 @@ uint lower_bound_local(const uint          x,
             }                                                                \
             agg = op(agg, scratch[LM_ADDR(s)]);                              \
         }                                                                    \
-        *block_aggregate = agg;                                              \
+        if (block_aggregate != 0) {                                          \
+            *block_aggregate = agg;                                          \
+        }                                                                    \
         if (sg_id == 0u) {                                                   \
             return sg_lid == 0u ? identity : lane_exclusive;                 \
         }                                                                    \
@@ -150,10 +152,14 @@ uint lower_bound_local(const uint          x,
                     scratch[addr]   = running;                               \
                     running         = op(running, val);                      \
                 }                                                            \
-                scratch[LM_ADDR(threads)] = running;                         \
+                if (block_aggregate != 0) {                                  \
+                    scratch[LM_ADDR(threads)] = running;                     \
+                }                                                            \
             }                                                                \
             barrier(CLK_LOCAL_MEM_FENCE);                                    \
-            *block_aggregate = scratch[LM_ADDR(threads)];                    \
+            if (block_aggregate != 0) {                                      \
+                *block_aggregate = scratch[LM_ADDR(threads)];                \
+            }                                                                \
             return scratch[LM_ADDR(local_id)];                               \
         }                                                                    \
         const uint seg_len  = threads / SPLA_BLOCK_SCAN_RAKING_THREADS;      \
@@ -176,7 +182,9 @@ uint lower_bound_local(const uint          x,
                 scratch[addr]   = running;                                   \
                 running         = op(running, val);                          \
             }                                                                \
-            scratch[LM_ADDR(threads)] = running;                             \
+            if (block_aggregate != 0) {                                      \
+                scratch[LM_ADDR(threads)] = running;                         \
+            }                                                                \
         }                                                                    \
         barrier(CLK_LOCAL_MEM_FENCE);                                        \
         if (local_id < SPLA_BLOCK_SCAN_RAKING_THREADS) {                     \
@@ -190,15 +198,19 @@ uint lower_bound_local(const uint          x,
             scratch[LM_ADDR(base + seg_len - 1u)] = running;                 \
         }                                                                    \
         barrier(CLK_LOCAL_MEM_FENCE);                                        \
-        *block_aggregate = scratch[LM_ADDR(threads)];                        \
+        if (block_aggregate != 0) {                                          \
+            *block_aggregate = scratch[LM_ADDR(threads)];                    \
+        }                                                                    \
         return scratch[LM_ADDR(local_id)];                                   \
     }
 
 #endif
 
+#define SPLA_DEFINE_BLOCK_SCAN(name, type, op, identity) SPLA_DEFINE_BLOCK_SCAN_RAKING(name, type, op, identity)
+
 #if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
 
-#define SPLA_DEFINE_BLOCK_SCAN(name, scalar_name, type, op, sg_scan_exc, identity) \
+#define SPLA_DEFINE_BLOCK_SCAN_SUBGROUP(name, scalar_name, type, op, sg_scan_exc, identity) \
     SPLA_DEFINE_BLOCK_SCAN_SCALAR(scalar_name, type, op, sg_scan_exc, identity)    \
     void name(volatile __local type* values,                                       \
               const uint             size,                                         \
@@ -248,8 +260,13 @@ uint lower_bound_local(const uint          x,
 
 #else
 
-#define SPLA_DEFINE_BLOCK_SCAN(name, scalar_name, type, op, sg_scan_exc, identity) \
-    SPLA_DEFINE_BLOCK_SCAN_SCALAR(scalar_name, type, op, sg_scan_exc, identity)    \
+#define SPLA_DEFINE_BLOCK_SCAN_SUBGROUP(name, scalar_name, type, op, sg_scan_exc, identity) \
+    SPLA_DEFINE_BLOCK_SCAN_SCALAR(scalar_name, type, op, sg_scan_exc, identity)             \
+    SPLA_DEFINE_BLOCK_SCAN_RAKING(name, type, op, identity)
+
+#endif
+
+#define SPLA_DEFINE_BLOCK_SCAN_RAKING(name, type, op, identity)                    \
     void name(volatile __local type* values,                                       \
               const uint             size,                                         \
               const uint             threads,                                      \
@@ -323,35 +340,33 @@ uint lower_bound_local(const uint          x,
         barrier(CLK_LOCAL_MEM_FENCE);                                              \
     }
 
-#endif
-
 #define SPLA_BLOCK_SCAN_SUM_OP(a, b) ((a) + (b))
 #define SPLA_BLOCK_SCAN_MAX_OP(a, b) max((a), (b))
 
-SPLA_DEFINE_BLOCK_SCAN(spla_block_scan_sum_int,
-                       spla_block_scan_sum_int_scalar,
-                       int,
-                       SPLA_BLOCK_SCAN_SUM_OP,
-                       sub_group_scan_exclusive_add,
-                       0)
-SPLA_DEFINE_BLOCK_SCAN(spla_block_scan_max_int,
-                       spla_block_scan_max_int_scalar,
-                       int,
-                       SPLA_BLOCK_SCAN_MAX_OP,
-                       sub_group_scan_exclusive_max,
-                       SPLA_INT_MIN)
-SPLA_DEFINE_BLOCK_SCAN(spla_block_scan_sum_uint,
-                       spla_block_scan_sum_uint_scalar,
-                       uint,
-                       SPLA_BLOCK_SCAN_SUM_OP,
-                       sub_group_scan_exclusive_add,
-                       0u)
-SPLA_DEFINE_BLOCK_SCAN(spla_block_scan_max_uint,
-                       spla_block_scan_max_uint_scalar,
-                       uint,
-                       SPLA_BLOCK_SCAN_MAX_OP,
-                       sub_group_scan_exclusive_max,
-                       0u)
+SPLA_DEFINE_BLOCK_SCAN_SUBGROUP(spla_block_scan_sum_int,
+                                spla_block_scan_sum_int_scalar,
+                                int,
+                                SPLA_BLOCK_SCAN_SUM_OP,
+                                sub_group_scan_exclusive_add,
+                                0)
+SPLA_DEFINE_BLOCK_SCAN_SUBGROUP(spla_block_scan_max_int,
+                                spla_block_scan_max_int_scalar,
+                                int,
+                                SPLA_BLOCK_SCAN_MAX_OP,
+                                sub_group_scan_exclusive_max,
+                                SPLA_INT_MIN)
+SPLA_DEFINE_BLOCK_SCAN_SUBGROUP(spla_block_scan_sum_uint,
+                                spla_block_scan_sum_uint_scalar,
+                                uint,
+                                SPLA_BLOCK_SCAN_SUM_OP,
+                                sub_group_scan_exclusive_add,
+                                0u)
+SPLA_DEFINE_BLOCK_SCAN_SUBGROUP(spla_block_scan_max_uint,
+                                spla_block_scan_max_uint_scalar,
+                                uint,
+                                SPLA_BLOCK_SCAN_MAX_OP,
+                                sub_group_scan_exclusive_max,
+                                0u)
 
 #undef SPLA_BLOCK_SCAN_MAX_OP
 #undef SPLA_BLOCK_SCAN_SUM_OP
@@ -646,83 +661,83 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
     scratch->scan.values[thread_id]  = aggregate.value;
     barrier(CLK_LOCAL_MEM_FENCE);
 
-    if ((SAC_THREADS <= 32u) || ((SAC_THREADS & 31u) != 0u)) {
-        if (thread_id == 0u) {
-            SacEntry running = spla_sac_make_entry(scratch->scan.states[0u],
-                                                   scratch->scan.indices[0u],
-                                                   scratch->scan.values[0u]);
-            for (uint i = 1u; i < SAC_THREADS; ++i) {
-                const SacEntry cur = spla_sac_make_entry(scratch->scan.states[i],
-                                                         scratch->scan.indices[i],
-                                                         scratch->scan.values[i]);
-                running = spla_sac_combine_op(running, cur, col_bits, dynamic_col_bits);
-                scratch->scan.states[i]  = running.state;
-                scratch->scan.indices[i] = running.index;
-                scratch->scan.values[i]  = running.value;
-            }
+#if (SAC_THREADS <= 32u) || ((SAC_THREADS & 31u) != 0u)
+    if (thread_id == 0u) {
+        SacEntry running = spla_sac_make_entry(scratch->scan.states[0u],
+                                               scratch->scan.indices[0u],
+                                               scratch->scan.values[0u]);
+        for (uint i = 1u; i < SAC_THREADS; ++i) {
+            const SacEntry cur = spla_sac_make_entry(scratch->scan.states[i],
+                                                     scratch->scan.indices[i],
+                                                     scratch->scan.values[i]);
+            running = spla_sac_combine_op(running, cur, col_bits, dynamic_col_bits);
+            scratch->scan.states[i]  = running.state;
+            scratch->scan.indices[i] = running.index;
+            scratch->scan.values[i]  = running.value;
         }
-        barrier(CLK_LOCAL_MEM_FENCE);
-    } else {
-        const uint seg_len = SAC_THREADS / 32u;
-        if (thread_id < 32u) {
-            const uint base = thread_id * seg_len;
-            SacEntry upsweep = spla_sac_make_entry(scratch->scan.states[base],
-                                                   scratch->scan.indices[base],
-                                                   scratch->scan.values[base]);
-            for (uint i = 1u; i < seg_len; ++i) {
-                const SacEntry cur = spla_sac_make_entry(scratch->scan.states[base + i],
-                                                         scratch->scan.indices[base + i],
-                                                         scratch->scan.values[base + i]);
-                upsweep = spla_sac_combine_op(upsweep, cur, col_bits, dynamic_col_bits);
-            }
-            scratch->scan.part_states[thread_id]  = upsweep.state;
-            scratch->scan.part_indices[thread_id] = upsweep.index;
-            scratch->scan.part_values[thread_id]  = upsweep.value;
-        }
-        barrier(CLK_LOCAL_MEM_FENCE);
-
-        if (thread_id == 0u) {
-            SacEntry running = spla_sac_make_entry(scratch->scan.part_states[0u],
-                                                   scratch->scan.part_indices[0u],
-                                                   scratch->scan.part_values[0u]);
-            for (uint i = 1u; i < 32u; ++i) {
-                const SacEntry cur = spla_sac_make_entry(scratch->scan.part_states[i],
-                                                         scratch->scan.part_indices[i],
-                                                         scratch->scan.part_values[i]);
-                running = spla_sac_combine_op(running, cur, col_bits, dynamic_col_bits);
-                scratch->scan.part_states[i]  = running.state;
-                scratch->scan.part_indices[i] = running.index;
-                scratch->scan.part_values[i]  = running.value;
-            }
-        }
-        barrier(CLK_LOCAL_MEM_FENCE);
-
-        if (thread_id < 32u) {
-            const uint base = thread_id * seg_len;
-            SacEntry running = spla_sac_make_entry(scratch->scan.states[base],
-                                                   scratch->scan.indices[base],
-                                                   scratch->scan.values[base]);
-            if (thread_id > 0u) {
-                const SacEntry prefix = spla_sac_make_entry(scratch->scan.part_states[thread_id - 1u],
-                                                          scratch->scan.part_indices[thread_id - 1u],
-                                                          scratch->scan.part_values[thread_id - 1u]);
-                running = spla_sac_combine_op(prefix, running, col_bits, dynamic_col_bits);
-                scratch->scan.states[base]  = running.state;
-                scratch->scan.indices[base] = running.index;
-                scratch->scan.values[base]  = running.value;
-            }
-            for (uint i = 1u; i < seg_len; ++i) {
-                const SacEntry cur = spla_sac_make_entry(scratch->scan.states[base + i],
-                                                         scratch->scan.indices[base + i],
-                                                         scratch->scan.values[base + i]);
-                running = spla_sac_combine_op(running, cur, col_bits, dynamic_col_bits);
-                scratch->scan.states[base + i]  = running.state;
-                scratch->scan.indices[base + i] = running.index;
-                scratch->scan.values[base + i]  = running.value;
-            }
-        }
-        barrier(CLK_LOCAL_MEM_FENCE);
     }
+    barrier(CLK_LOCAL_MEM_FENCE);
+#else
+    const uint seg_len = SAC_THREADS / 32u;
+    if (thread_id < 32u) {
+        const uint base = thread_id * seg_len;
+        SacEntry upsweep = spla_sac_make_entry(scratch->scan.states[base],
+                                               scratch->scan.indices[base],
+                                               scratch->scan.values[base]);
+        for (uint i = 1u; i < seg_len; ++i) {
+            const SacEntry cur = spla_sac_make_entry(scratch->scan.states[base + i],
+                                                     scratch->scan.indices[base + i],
+                                                     scratch->scan.values[base + i]);
+            upsweep = spla_sac_combine_op(upsweep, cur, col_bits, dynamic_col_bits);
+        }
+        scratch->scan.part_states[thread_id]  = upsweep.state;
+        scratch->scan.part_indices[thread_id] = upsweep.index;
+        scratch->scan.part_values[thread_id]  = upsweep.value;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    if (thread_id == 0u) {
+        SacEntry running = spla_sac_make_entry(scratch->scan.part_states[0u],
+                                               scratch->scan.part_indices[0u],
+                                               scratch->scan.part_values[0u]);
+        for (uint i = 1u; i < 32u; ++i) {
+            const SacEntry cur = spla_sac_make_entry(scratch->scan.part_states[i],
+                                                     scratch->scan.part_indices[i],
+                                                     scratch->scan.part_values[i]);
+            running = spla_sac_combine_op(running, cur, col_bits, dynamic_col_bits);
+            scratch->scan.part_states[i]  = running.state;
+            scratch->scan.part_indices[i] = running.index;
+            scratch->scan.part_values[i]  = running.value;
+        }
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    if (thread_id < 32u) {
+        const uint base = thread_id * seg_len;
+        SacEntry running = spla_sac_make_entry(scratch->scan.states[base],
+                                               scratch->scan.indices[base],
+                                               scratch->scan.values[base]);
+        if (thread_id > 0u) {
+            const SacEntry prefix = spla_sac_make_entry(scratch->scan.part_states[thread_id - 1u],
+                                                      scratch->scan.part_indices[thread_id - 1u],
+                                                      scratch->scan.part_values[thread_id - 1u]);
+            running = spla_sac_combine_op(prefix, running, col_bits, dynamic_col_bits);
+            scratch->scan.states[base]  = running.state;
+            scratch->scan.indices[base] = running.index;
+            scratch->scan.values[base]  = running.value;
+        }
+        for (uint i = 1u; i < seg_len; ++i) {
+            const SacEntry cur = spla_sac_make_entry(scratch->scan.states[base + i],
+                                                     scratch->scan.indices[base + i],
+                                                     scratch->scan.values[base + i]);
+            running = spla_sac_combine_op(running, cur, col_bits, dynamic_col_bits);
+            scratch->scan.states[base + i]  = running.state;
+            scratch->scan.indices[base + i] = running.index;
+            scratch->scan.values[base + i]  = running.value;
+        }
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+#endif
 
     const SacEntry accumulate = spla_sac_make_entry(scratch->scan.states[SAC_THREADS - 1u],
                                                     scratch->scan.indices[SAC_THREADS - 1u],

@@ -113,7 +113,9 @@ uint lower_bound_local(const uint          x,
             }                                                                \
             agg = op(agg, scratch[LM_ADDR(s)]);                              \
         }                                                                    \
-        *block_aggregate = agg;                                              \
+        if (block_aggregate != 0) {                                          \
+            *block_aggregate = agg;                                          \
+        }                                                                    \
         if (sg_id == 0u) {                                                   \
             return sg_lid == 0u ? identity : lane_exclusive;                 \
         }                                                                    \
@@ -143,10 +145,14 @@ uint lower_bound_local(const uint          x,
                     scratch[addr]   = running;                               \
                     running         = op(running, val);                      \
                 }                                                            \
-                scratch[LM_ADDR(threads)] = running;                         \
+                if (block_aggregate != 0) {                                  \
+                    scratch[LM_ADDR(threads)] = running;                     \
+                }                                                            \
             }                                                                \
             barrier(CLK_LOCAL_MEM_FENCE);                                    \
-            *block_aggregate = scratch[LM_ADDR(threads)];                    \
+            if (block_aggregate != 0) {                                      \
+                *block_aggregate = scratch[LM_ADDR(threads)];                \
+            }                                                                \
             return scratch[LM_ADDR(local_id)];                               \
         }                                                                    \
         const uint seg_len  = threads / SPLA_BLOCK_SCAN_RAKING_THREADS;      \
@@ -169,7 +175,9 @@ uint lower_bound_local(const uint          x,
                 scratch[addr]   = running;                                   \
                 running         = op(running, val);                          \
             }                                                                \
-            scratch[LM_ADDR(threads)] = running;                             \
+            if (block_aggregate != 0) {                                      \
+                scratch[LM_ADDR(threads)] = running;                         \
+            }                                                                \
         }                                                                    \
         barrier(CLK_LOCAL_MEM_FENCE);                                        \
         if (local_id < SPLA_BLOCK_SCAN_RAKING_THREADS) {                     \
@@ -183,15 +191,19 @@ uint lower_bound_local(const uint          x,
             scratch[LM_ADDR(base + seg_len - 1u)] = running;                 \
         }                                                                    \
         barrier(CLK_LOCAL_MEM_FENCE);                                        \
-        *block_aggregate = scratch[LM_ADDR(threads)];                        \
+        if (block_aggregate != 0) {                                          \
+            *block_aggregate = scratch[LM_ADDR(threads)];                    \
+        }                                                                    \
         return scratch[LM_ADDR(local_id)];                                   \
     }
 
 #endif
 
+#define SPLA_DEFINE_BLOCK_SCAN(name, type, op, identity) SPLA_DEFINE_BLOCK_SCAN_RAKING(name, type, op, identity)
+
 #if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
 
-#define SPLA_DEFINE_BLOCK_SCAN(name, scalar_name, type, op, sg_scan_exc, identity) \
+#define SPLA_DEFINE_BLOCK_SCAN_SUBGROUP(name, scalar_name, type, op, sg_scan_exc, identity) \
     SPLA_DEFINE_BLOCK_SCAN_SCALAR(scalar_name, type, op, sg_scan_exc, identity)    \
     void name(volatile __local type* values,                                       \
               const uint             size,                                         \
@@ -241,8 +253,13 @@ uint lower_bound_local(const uint          x,
 
 #else
 
-#define SPLA_DEFINE_BLOCK_SCAN(name, scalar_name, type, op, sg_scan_exc, identity) \
-    SPLA_DEFINE_BLOCK_SCAN_SCALAR(scalar_name, type, op, sg_scan_exc, identity)    \
+#define SPLA_DEFINE_BLOCK_SCAN_SUBGROUP(name, scalar_name, type, op, sg_scan_exc, identity) \
+    SPLA_DEFINE_BLOCK_SCAN_SCALAR(scalar_name, type, op, sg_scan_exc, identity)             \
+    SPLA_DEFINE_BLOCK_SCAN_RAKING(name, type, op, identity)
+
+#endif
+
+#define SPLA_DEFINE_BLOCK_SCAN_RAKING(name, type, op, identity)                    \
     void name(volatile __local type* values,                                       \
               const uint             size,                                         \
               const uint             threads,                                      \
@@ -316,35 +333,33 @@ uint lower_bound_local(const uint          x,
         barrier(CLK_LOCAL_MEM_FENCE);                                              \
     }
 
-#endif
-
 #define SPLA_BLOCK_SCAN_SUM_OP(a, b) ((a) + (b))
 #define SPLA_BLOCK_SCAN_MAX_OP(a, b) max((a), (b))
 
-SPLA_DEFINE_BLOCK_SCAN(spla_block_scan_sum_int,
-                       spla_block_scan_sum_int_scalar,
-                       int,
-                       SPLA_BLOCK_SCAN_SUM_OP,
-                       sub_group_scan_exclusive_add,
-                       0)
-SPLA_DEFINE_BLOCK_SCAN(spla_block_scan_max_int,
-                       spla_block_scan_max_int_scalar,
-                       int,
-                       SPLA_BLOCK_SCAN_MAX_OP,
-                       sub_group_scan_exclusive_max,
-                       SPLA_INT_MIN)
-SPLA_DEFINE_BLOCK_SCAN(spla_block_scan_sum_uint,
-                       spla_block_scan_sum_uint_scalar,
-                       uint,
-                       SPLA_BLOCK_SCAN_SUM_OP,
-                       sub_group_scan_exclusive_add,
-                       0u)
-SPLA_DEFINE_BLOCK_SCAN(spla_block_scan_max_uint,
-                       spla_block_scan_max_uint_scalar,
-                       uint,
-                       SPLA_BLOCK_SCAN_MAX_OP,
-                       sub_group_scan_exclusive_max,
-                       0u)
+SPLA_DEFINE_BLOCK_SCAN_SUBGROUP(spla_block_scan_sum_int,
+                                spla_block_scan_sum_int_scalar,
+                                int,
+                                SPLA_BLOCK_SCAN_SUM_OP,
+                                sub_group_scan_exclusive_add,
+                                0)
+SPLA_DEFINE_BLOCK_SCAN_SUBGROUP(spla_block_scan_max_int,
+                                spla_block_scan_max_int_scalar,
+                                int,
+                                SPLA_BLOCK_SCAN_MAX_OP,
+                                sub_group_scan_exclusive_max,
+                                SPLA_INT_MIN)
+SPLA_DEFINE_BLOCK_SCAN_SUBGROUP(spla_block_scan_sum_uint,
+                                spla_block_scan_sum_uint_scalar,
+                                uint,
+                                SPLA_BLOCK_SCAN_SUM_OP,
+                                sub_group_scan_exclusive_add,
+                                0u)
+SPLA_DEFINE_BLOCK_SCAN_SUBGROUP(spla_block_scan_max_uint,
+                                spla_block_scan_max_uint_scalar,
+                                uint,
+                                SPLA_BLOCK_SCAN_MAX_OP,
+                                sub_group_scan_exclusive_max,
+                                0u)
 
 #undef SPLA_BLOCK_SCAN_MAX_OP
 #undef SPLA_BLOCK_SCAN_SUM_OP

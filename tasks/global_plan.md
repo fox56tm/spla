@@ -43,6 +43,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T34 | #303 | Optimize assign_combine_blocks single-workgroup fast path, dummy reuse, and program caching | [done #303] |
 | T35 | #304 | Optimize chunks_to_csr thread count and multi-segment launch | [done #304] |
 | T36 | #305 | Fix SORT_TYPE_MODE == 1 row bit-width clamp in compute_spgemm_part_sort_type_mode and csp_row_bits | [done #305] |
+| T37 | #306 | Replace OpenCL block-level scans with CUB BlockScanWarpScans / BlockScanRaking | [done #306] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -151,6 +152,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T34 reuses `generate.py`, `mxm_assign_combine_blocks.cl`, `assign_scan_dummy`, `assign_scan_program`, `test_opencl_mxm_assign_combine_scan.cpp`, and `test_opencl_mxm_assign_combine_blocks.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T35 reuses `generate.py`, `mxm_chunks_to_csr.cl`, `CLProgramBuilder`, `cl_mxm_chunks_to_csr.hpp`, `cl_mxm_pipeline.hpp`, and `tests/test_opencl_mxm_chunks_to_csr.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T36 reuses `csp_bit_width()`, `csp_col_bits()`, `compute_spgemm_part_sort_type_mode()`, `csp_row_bits()`, `make_buffers()`, `read_result()`, and `tests/test_opencl_compute_spgemm_part.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
+- T37 reuses `generate.py`, `CLAccelerator`, `CLProgramBuilder`, `block_scan.cl`, `block_radix_sort.cl`, `sort_and_combine_device.cl`, `work_distribution.cl`, and `tests/test_opencl_block_scan.cpp` / `test_opencl_sort_and_combine.cpp` / `test_opencl_work_distribution.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 
 ## Reuse
 - Run the `reusing` checklist when authoring each task.
@@ -172,6 +174,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T34 was completed on `feature/303-assign-combine-fast-path` with `(303-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T35 was completed on `feature/304-optimize-chunks-to-csr` with `(304-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T36 was completed on `feature/305-fix-sort-mode-row-bits` with `(305-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
+- T37 was completed on `feature/306-cub-block-scan` with `(306-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.
