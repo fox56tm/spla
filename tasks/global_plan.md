@@ -38,6 +38,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T29 | #298 | Overlap Local Memory via union SMem to Double GPU Occupancy | [done #298] |
 | T30 | #299 | Fix range_out buffer off-by-one failure in assign_combine_blocks | [done #299] |
 | T31 | #300 | Fix chunk_counter clearing & remove bogus last_shared_rows check | [done #300] |
+| T32 | #301 | Eliminate redundant fills, skip merge loop when restart_rows == 0, and use direct read/write in ClMxmStaging | pending |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -70,6 +71,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T29 follows T16, T28; it overlaps computeSpGemmPart local memory by aliasing mutually exclusive phase buffers into a union matching GALATIC's SMem layout, doubling GPU occupancy.
 - T30 follows T7, T21, T29; it fixes range_out allocation sizing in cl_mxm_pipeline.hpp and corrects range validation in cl_mxm_assign_combine_scan.hpp.
 - T31 follows T1, T21, T30; it clears chunk_counter across completion_count blocks in mxm_work_split.cl and removes the bogus last_shared_rows guard in cl_mxm_work_split.hpp.
+- T32 follows T21, T22, T25, T30, T31; it eliminates redundant `enqueueFillBuffer` calls for kernel-cleared/overwritten buffers, skips the merge loop/queue barriers when `restart_rows == 0`, and replaces `enqueueMapBuffer`/`enqueueUnmapMemObject` in `ClMxmStaging` with direct `enqueueReadBuffer`/`enqueueWriteBuffer`.
 
 ## Conflicts / overlapping changes
 - T2 touches `CMakeLists.txt` and `tests/CMakeLists.txt`, which T1 also touched; both changes are additive.
@@ -102,6 +104,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T29 modifies `mxm_compute_spgemm_part.cl`, `cl_mxm_compute_spgemm_part.hpp`, generated OpenCL headers, and `test_opencl_compute_spgemm_part.cpp`. No new CMake targets or public API changes.
 - T30 modifies `cl_mxm_pipeline.hpp`, `cl_mxm_assign_combine_scan.hpp`, and tests. No new CMake targets or public API changes.
 - T31 modifies `mxm_work_split.cl`, `cl_mxm_work_split.hpp`, generated OpenCL headers, and tests. No new CMake targets or public API changes.
+- T32 modifies `cl_mxm_pipeline.hpp` and `tests/test_opencl_mxm_pipeline.cpp`. No new CMake targets or public API changes.
 
 ## Shared infrastructure
 - T3 reuses the generated-kernel workflow, `CLProgramBuilder`, `CLAccelerator` limits, `LM_ADDR`/`LM_SIZE`, and `spla::Status` already used by T1 and T2; per-task reuse is recorded in `tasks/detailed_plan.md`.
@@ -133,6 +136,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T29 reuses GALATIC's `SMem` layout from `GALATIC/include/device/acSpGEMM_SpGEMM.cuh`, `generate.py` code-generation workflow, `LM_ADDR`/`LM_SIZE` conventions, `cl_mxm_compute_spgemm_part.hpp`, `test_opencl_compute_spgemm_part.cpp`, and `test_opencl_mxm_pipeline.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T30 reuses `cl_mxm_buffer`, `assign_combine_blocks`, `assign_scan_buffer_ok`, `test_opencl_mxm_pipeline.cpp`, and `test_opencl_assign_combine_blocks.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T31 reuses `determine_block_starts`, `cl_mxm_work_split.hpp`, `test_opencl_work_split.cpp`, and `generate.py`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
+- T32 reuses `CLAlloc::alloc`, `ClMxmStaging`, `ClMxmMergeQueues`, `compute_row_offsets`, and `test_opencl_mxm_pipeline.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 
 ## Reuse
 - Run the `reusing` checklist when authoring each task.
