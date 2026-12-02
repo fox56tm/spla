@@ -1348,14 +1348,19 @@ __kernel void wd_consumer_smoke_kernel(__global const int* g_counts,
         uint prefixes[items];                                                                                       \
                                                                                                                     \
         for (uint bit = 0u; bit < sort_bits; bit += SPLA_BLOCK_RADIX_BITS) {                                        \
+            if (bit > 0u) {                                                                                         \
+                barrier(CLK_LOCAL_MEM_FENCE);                                                                       \
+            }                                                                                                       \
             const uint pass_bits = min(SPLA_BLOCK_RADIX_BITS, sort_bits - bit);                                     \
             const uint mask      = (1u << pass_bits) - 1u;                                                          \
                                                                                                                     \
+            _Pragma("unroll")                                                                                       \
             for (uint lane = 0u; lane < SPLA_BLOCK_RADIX_RAKING_SEGMENT; ++lane) {                                  \
                 scratch->radix.aliasable.raking_grid[thread_id][lane] = 0u;                                         \
             }                                                                                                       \
             barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
                                                                                                                     \
+            _Pragma("unroll")                                                                                       \
             for (uint i = 0u; i < items; ++i) {                                                                      \
                 const uint digit = (uint) ((keys[i] >> bit) & mask);                                                \
                 const uint lane  = digit & (SPLA_BLOCK_RADIX_COUNTER_LANES - 1u);                                   \
@@ -1367,6 +1372,7 @@ __kernel void wd_consumer_smoke_kernel(__global const int* g_counts,
             barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
                                                                                                                     \
             uint raking_partial = 0u;                                                                               \
+            _Pragma("unroll")                                                                                       \
             for (uint lane = 0u; lane < SPLA_BLOCK_RADIX_RAKING_SEGMENT; ++lane) {                                  \
                 raking_partial += scratch->radix.aliasable.raking_grid[thread_id][lane];                            \
             }                                                                                                       \
@@ -1377,6 +1383,7 @@ __kernel void wd_consumer_smoke_kernel(__global const int* g_counts,
             const uint block_prefix = (block_aggregate & 0xffffu) << 16u;                                           \
             exclusive_partial += block_prefix;                                                                      \
                                                                                                                     \
+            _Pragma("unroll")                                                                                       \
             for (uint lane = 0u; lane < SPLA_BLOCK_RADIX_RAKING_SEGMENT; ++lane) {                                  \
                 const uint val = scratch->radix.aliasable.raking_grid[thread_id][lane];                             \
                 scratch->radix.aliasable.raking_grid[thread_id][lane] = exclusive_partial;                          \
@@ -1384,6 +1391,7 @@ __kernel void wd_consumer_smoke_kernel(__global const int* g_counts,
             }                                                                                                       \
             barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
                                                                                                                     \
+            _Pragma("unroll")                                                                                       \
             for (uint i = 0u; i < items; ++i) {                                                                      \
                 const uint digit = digits[i];                                                                       \
                 const uint lane  = digit & (SPLA_BLOCK_RADIX_COUNTER_LANES - 1u);                                   \
@@ -1392,18 +1400,19 @@ __kernel void wd_consumer_smoke_kernel(__global const int* g_counts,
             }                                                                                                       \
             barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
                                                                                                                     \
+            _Pragma("unroll")                                                                                       \
             for (uint i = 0u; i < items; ++i) {                                                                      \
                 const uint slot                 = exchange_addr(ranks[i]);                                          \
                 scratch->exchange.keys[slot]     = keys[i];                                                         \
                 scratch->exchange.payloads[slot] = payloads[i];                                                     \
             }                                                                                                       \
             barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
+            _Pragma("unroll")                                                                                       \
             for (uint i = 0u; i < items; ++i) {                                                                      \
                 const uint slot = exchange_addr(thread_id * items + i);                                             \
                 keys[i]         = scratch->exchange.keys[slot];                                                     \
                 payloads[i]     = scratch->exchange.payloads[slot];                                                 \
             }                                                                                                       \
-            barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
         }                                                                                                           \
     }
 
@@ -1439,7 +1448,7 @@ typedef uint SacKey;
 #define SAC_SAME_ROW(a, b) (((a) >> SAC_COL_BITS) == ((b) >> SAC_COL_BITS))
 #endif
 
-#if (SAC_ELEMENTS_PER_THREAD > 4) && ((SAC_ELEMENTS_PER_THREAD & (SAC_ELEMENTS_PER_THREAD - 1)) == 0)
+#if (SAC_ELEMENTS_PER_THREAD >= 4) && ((SAC_ELEMENTS_PER_THREAD & (SAC_ELEMENTS_PER_THREAD - 1)) == 0)
 #define SAC_EXCHANGE_ADDR(index) LM_ADDR(index)
 #define SAC_EXCHANGE_SLOTS LM_SIZE(SAC_TILE)
 #else
@@ -1712,6 +1721,9 @@ static uint spla_sac_sort_and_combine_entries(__local SacScratch* scratch,
                                                const uint          sort_bits,
                                                const uint          thread_id) {
     spla_sac_radix_sort((__local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
+    if (sort_bits > 0u) {
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
     return spla_sac_combine_entries(scratch, keys, values, entries, 0u, 0u, thread_id);
 }
 
@@ -1723,6 +1735,9 @@ static uint spla_sac_sort_and_combine_entries_with_col_bits(__local SacScratch* 
                                                              const uint          col_bits,
                                                              const uint          thread_id) {
     spla_sac_radix_sort((__local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
+    if (sort_bits > 0u) {
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
     return spla_sac_combine_entries(scratch, keys, values, entries, col_bits, 1u, thread_id);
 }
 

@@ -478,14 +478,19 @@ __kernel void spla_block_scan_max_uint_kernel(__global const uint* g_values, __g
         uint prefixes[items];                                                                                       \
                                                                                                                     \
         for (uint bit = 0u; bit < sort_bits; bit += SPLA_BLOCK_RADIX_BITS) {                                        \
+            if (bit > 0u) {                                                                                         \
+                barrier(CLK_LOCAL_MEM_FENCE);                                                                       \
+            }                                                                                                       \
             const uint pass_bits = min(SPLA_BLOCK_RADIX_BITS, sort_bits - bit);                                     \
             const uint mask      = (1u << pass_bits) - 1u;                                                          \
                                                                                                                     \
+            _Pragma("unroll")                                                                                       \
             for (uint lane = 0u; lane < SPLA_BLOCK_RADIX_RAKING_SEGMENT; ++lane) {                                  \
                 scratch->radix.aliasable.raking_grid[thread_id][lane] = 0u;                                         \
             }                                                                                                       \
             barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
                                                                                                                     \
+            _Pragma("unroll")                                                                                       \
             for (uint i = 0u; i < items; ++i) {                                                                      \
                 const uint digit = (uint) ((keys[i] >> bit) & mask);                                                \
                 const uint lane  = digit & (SPLA_BLOCK_RADIX_COUNTER_LANES - 1u);                                   \
@@ -497,6 +502,7 @@ __kernel void spla_block_scan_max_uint_kernel(__global const uint* g_values, __g
             barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
                                                                                                                     \
             uint raking_partial = 0u;                                                                               \
+            _Pragma("unroll")                                                                                       \
             for (uint lane = 0u; lane < SPLA_BLOCK_RADIX_RAKING_SEGMENT; ++lane) {                                  \
                 raking_partial += scratch->radix.aliasable.raking_grid[thread_id][lane];                            \
             }                                                                                                       \
@@ -507,6 +513,7 @@ __kernel void spla_block_scan_max_uint_kernel(__global const uint* g_values, __g
             const uint block_prefix = (block_aggregate & 0xffffu) << 16u;                                           \
             exclusive_partial += block_prefix;                                                                      \
                                                                                                                     \
+            _Pragma("unroll")                                                                                       \
             for (uint lane = 0u; lane < SPLA_BLOCK_RADIX_RAKING_SEGMENT; ++lane) {                                  \
                 const uint val = scratch->radix.aliasable.raking_grid[thread_id][lane];                             \
                 scratch->radix.aliasable.raking_grid[thread_id][lane] = exclusive_partial;                          \
@@ -514,6 +521,7 @@ __kernel void spla_block_scan_max_uint_kernel(__global const uint* g_values, __g
             }                                                                                                       \
             barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
                                                                                                                     \
+            _Pragma("unroll")                                                                                       \
             for (uint i = 0u; i < items; ++i) {                                                                      \
                 const uint digit = digits[i];                                                                       \
                 const uint lane  = digit & (SPLA_BLOCK_RADIX_COUNTER_LANES - 1u);                                   \
@@ -522,18 +530,19 @@ __kernel void spla_block_scan_max_uint_kernel(__global const uint* g_values, __g
             }                                                                                                       \
             barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
                                                                                                                     \
+            _Pragma("unroll")                                                                                       \
             for (uint i = 0u; i < items; ++i) {                                                                      \
                 const uint slot                 = exchange_addr(ranks[i]);                                          \
                 scratch->exchange.keys[slot]     = keys[i];                                                         \
                 scratch->exchange.payloads[slot] = payloads[i];                                                     \
             }                                                                                                       \
             barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
+            _Pragma("unroll")                                                                                       \
             for (uint i = 0u; i < items; ++i) {                                                                      \
                 const uint slot = exchange_addr(thread_id * items + i);                                             \
                 keys[i]         = scratch->exchange.keys[slot];                                                     \
                 payloads[i]     = scratch->exchange.payloads[slot];                                                 \
             }                                                                                                       \
-            barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
         }                                                                                                           \
     }
 

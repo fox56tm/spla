@@ -101,9 +101,13 @@ namespace spla {
             return static_cast<std::size_t>(config.threads) * config.elements_per_thread;
         }
 
+        /**
+         * @brief Computes local-memory exchange slots for `SacRadixSortScratch`, enabling `LM_ADDR`-style
+         * bank-conflict padding when `elements_per_thread >= 4` is a power of two.
+         */
         static inline std::size_t sac_exchange_slots(const SortAndCombineConfig& config, uint mem_banks) {
             const auto slots = sac_tile_slots(config);
-            if (config.elements_per_thread > 4u && sac_is_power_of_two(config.elements_per_thread) && mem_banks != 0u) {
+            if (config.elements_per_thread >= 4u && sac_is_power_of_two(config.elements_per_thread) && mem_banks != 0u) {
                 return slots + slots / mem_banks;
             }
             return slots;

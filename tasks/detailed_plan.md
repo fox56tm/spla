@@ -25,7 +25,7 @@
 
 ---
 
-### S2: Drop unnecessary `LM_ADDR`/padding on conflict-free linear accesses and shrink `CSP_COMBINE_SCAN_ITEMS`
+### S2: Drop unnecessary `LM_ADDR`/padding on conflict-free linear accesses and shrink `CSP_COMBINE_SCAN_ITEMS` [done c2e3187c]
 
 **Code:**
 - `src/opencl/kernels/mxm_compute_spgemm_part.cl`:

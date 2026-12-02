@@ -34,7 +34,7 @@ typedef uint SacKey;
 #define SAC_SAME_ROW(a, b) (((a) >> SAC_COL_BITS) == ((b) >> SAC_COL_BITS))
 #endif
 
-#if (SAC_ELEMENTS_PER_THREAD > 4) && ((SAC_ELEMENTS_PER_THREAD & (SAC_ELEMENTS_PER_THREAD - 1)) == 0)
+#if (SAC_ELEMENTS_PER_THREAD >= 4) && ((SAC_ELEMENTS_PER_THREAD & (SAC_ELEMENTS_PER_THREAD - 1)) == 0)
 #define SAC_EXCHANGE_ADDR(index) LM_ADDR(index)
 #define SAC_EXCHANGE_SLOTS LM_SIZE(SAC_TILE)
 #else
@@ -307,6 +307,9 @@ static uint spla_sac_sort_and_combine_entries(__local SacScratch* scratch,
                                                const uint          sort_bits,
                                                const uint          thread_id) {
     spla_sac_radix_sort((__local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
+    if (sort_bits > 0u) {
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
     return spla_sac_combine_entries(scratch, keys, values, entries, 0u, 0u, thread_id);
 }
 
@@ -318,6 +321,9 @@ static uint spla_sac_sort_and_combine_entries_with_col_bits(__local SacScratch* 
                                                              const uint          col_bits,
                                                              const uint          thread_id) {
     spla_sac_radix_sort((__local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
+    if (sort_bits > 0u) {
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
     return spla_sac_combine_entries(scratch, keys, values, entries, col_bits, 1u, thread_id);
 }
 

@@ -355,20 +355,24 @@ TEST(sort_and_combine, config_and_local_memory) {
 
     const auto config         = make_sort_config();
     const auto wide           = make_sort_config(64);
+    const auto padded4        = make_sort_config(32, 32u, 4u);
     const auto padded         = make_sort_config(32, 4u, 8u);
     const auto wide_padded    = make_sort_config(64, 4u, 8u);
     const auto banks          = spla::get_acc_cl()->get_num_of_mem_banks();
     const auto slots          = sac_tile_slots(config);
+    const auto padded4_slots  = sac_exchange_slots(padded4, banks);
     const auto padded_slots   = sac_exchange_slots(padded, banks);
     const auto wide_pad_slots = sac_exchange_slots(wide_padded, banks);
 
     EXPECT_EQ(validate_sort_and_combine_config(config), spla::Status::Ok);
     EXPECT_EQ(validate_sort_and_combine_config(wide), spla::Status::Ok);
+    EXPECT_EQ(validate_sort_and_combine_config(padded4), spla::Status::Ok);
     EXPECT_EQ(validate_sort_and_combine_config(padded), spla::Status::Ok);
     EXPECT_EQ(slots, 16u);
     EXPECT_EQ(sac_key_bytes(wide), sizeof(std::uint64_t));
     EXPECT_EQ(sac_value_bytes(config), sizeof(std::int32_t));
-    EXPECT_EQ(sac_exchange_slots(config, banks), slots);
+    EXPECT_EQ(sac_exchange_slots(config, banks), slots + slots / banks);
+    EXPECT_EQ(padded4_slots, 128u + 128u / banks);
     EXPECT_EQ(padded_slots, 32u + 32u / banks);
     const auto radix_bytes = 16u * config.threads * sizeof(std::uint32_t);
     const auto scan_bytes  = (2u * std::size_t(config.threads) + 1u) *
@@ -764,6 +768,8 @@ TEST(sort_and_combine, combine_entries_uses_subgroups_warp_scan_smem) {
     EXPECT_NE(sac_src.find("scratch->scan.part_states[sg_id]"), std::string::npos);
     EXPECT_NE(sac_src.find("SPLA_HAS_SUBGROUPS"), std::string::npos);
     EXPECT_NE(sac_src.find("SAC_SCAN_PART_SLOTS"), std::string::npos);
+    EXPECT_NE(sac_src.find("SAC_ELEMENTS_PER_THREAD >= 4"), std::string::npos);
+    EXPECT_NE(sac_src.find("_Pragma(\"unroll\")"), std::string::npos);
 }
 
 TEST(sort_and_combine, combine_multi_subgroup_and_fallback_equivalence) {
