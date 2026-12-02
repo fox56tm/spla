@@ -1935,6 +1935,7 @@ __kernel void spla_mxm_merge_simple_kernel(__global const uint*  block_offsets,
     int thread_counts[2];
     thread_counts[0] = scratch.load.counts[LM_ADDR(lid * 2u)];
     thread_counts[1] = scratch.load.counts[LM_ADDR(lid * 2u + 1u)];
+    barrier(CLK_LOCAL_MEM_FENCE);
 
     ulong source_offset[MS_ELEMENTS_PER_THREAD];
     uint  source_value_offset[MS_ELEMENTS_PER_THREAD];

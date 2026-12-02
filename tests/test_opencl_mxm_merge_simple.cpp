@@ -56,7 +56,9 @@ namespace {
     constexpr uint kChunkFailPointers = 0x2u;
 
     struct MergeConfig {
-        uint key_bits = 32u;
+        uint key_bits                  = 32u;
+        uint threads                   = kThreads;
+        uint input_elements_per_thread = kInputElements;
     };
 
     enum class AddMode {
@@ -357,8 +359,8 @@ namespace {
         const RunSemiring semiring = make_semiring(test.add_mode);
 
         spla::cl_mxm::MergeSimpleConfig config;
-        config.threads                   = kThreads;
-        config.input_elements_per_thread = kInputElements;
+        config.threads                   = test.config.threads;
+        config.input_elements_per_thread = test.config.input_elements_per_thread;
         config.key_bits                  = test.config.key_bits;
         config.value_type                = semiring.value_type;
         config.add_op                    = semiring.add_op;
@@ -882,6 +884,42 @@ TEST(mxm_merge_simple, preserves_additive_identity_results) {
     const RunResult result = run_case(test);
     expect_output(result, test);
     EXPECT_EQ(result.row_counts[0u], 3u);
+}
+
+TEST(mxm_merge_simple, preserves_counts_across_subgroups_on_work_union_overlap) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    constexpr uint kStressThreads = 256u;
+    constexpr uint kRowsPerBlock  = 255u;
+    constexpr uint kBlocks        = 8u;
+
+    RunCase test;
+    test.config.threads                   = kStressThreads;
+    test.config.input_elements_per_thread = 4u;
+    test.block_offsets.push_back(0u);
+    test.handled.assign(kBlocks, 0u);
+    test.pool_extra = 524288u;
+
+    for (uint block = 0u; block < kBlocks; ++block) {
+        for (uint lane = 0u; lane < kRowsPerBlock; ++lane) {
+            const uint row_id = block * kRowsPerBlock + lane;
+            const uint col0   = 10u + (lane & 31u);
+            const uint col1   = col0 + 1u;
+            const uint col2   = col0 + 2u;
+            test.rows.push_back({row_id,
+                                 make_chunk({col0, col1}, {1.0f, 2.0f}, 2u, 1u, true),
+                                 make_chunk({col1, col2}, {3.0f, 4.0f}, 0u, 2u, false)});
+        }
+        test.block_offsets.push_back(static_cast<uint>(test.rows.size()));
+    }
+
+    for (uint iter = 0u; iter < 20u; ++iter) {
+        const RunResult result = run_case(test);
+        expect_output(result, test);
+        EXPECT_EQ(result.handled, std::vector<uint>(kBlocks, kRowsPerBlock));
+    }
 }
 
 SPLA_GTEST_MAIN_WITH_FINALIZE

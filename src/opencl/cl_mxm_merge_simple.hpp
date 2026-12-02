@@ -122,6 +122,13 @@ namespace spla {
                    meta_slots * (sizeof(std::uint64_t) + 2u * sizeof(std::uint32_t));
         }
 
+        /**
+         * @brief Computes work-distribution local-memory footprint for `MxMMergeSimpleWork`.
+         *
+         * In `union MxMMergeSimpleScratch`, `work.work_sum` is unpadded (`2 * threads + 1` ints), so
+         * `work.scan_sum` aliases the tail of `load.counts`; the kernel therefore executes
+         * `barrier(CLK_LOCAL_MEM_FENCE)` after reading `load.counts` and before `wd_initialize`.
+         */
         static inline std::size_t merge_simple_work_local_bytes(const MergeSimpleConfig& config,
                                                                 uint                     mem_banks) {
             WorkDistributionConfig work_config;

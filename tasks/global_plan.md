@@ -48,6 +48,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T39 | #311 | Replace `spla_sac_combine_entries` raking scan with `WarpScanSmem` + `BlockScanWarpScans` under `SPLA_HAS_SUBGROUPS` | [done #311] |
 | T40 | #312 | Detect OpenCL 3.0 `__opencl_c_subgroups` in `CLAccelerator` and guard `cl_khr_subgroups` pragma | [done #312] |
 | T41 | #313 | Optimize `compute_spgemm_part` chunk flushes, atomics, radix sort, SLM, `restrict`, and subgroup shuffle scan | [done #313] |
+| T42 | #314 | Fix intra-workgroup `counts`/`scan_sum` race in `spla_mxm_merge_simple_kernel` | [done #314] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -86,6 +87,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T39 follows T37 and T38; it replaces `spla_sac_combine_entries`'s 2-level raking scan with CUB `WarpScanSmem` + `BlockScanWarpScans` using portable `cl_khr_subgroups` under `SPLA_HAS_SUBGROUPS == 1`.
 - T40 follows T37, T38, and T39; it enables OpenCL 3.0 C version (`CL_DEVICE_OPENCL_C_ALL_VERSIONS`) and `__opencl_c_subgroups` (`CL_DEVICE_OPENCL_C_FEATURES` / `CL_DEVICE_MAX_NUM_SUB_GROUPS`) detection in `CLAccelerator::set_device` and guards `#pragma OPENCL EXTENSION cl_khr_subgroups : enable` with `#ifdef cl_khr_subgroups` across the subgroup kernels.
 - T41 follows T38, T39, and T40; it drops `volatile` on barrier-synchronized `__local` pointers, adds `restrict` on read-only A/B inputs, unpads linear local arrays and shrinks `scan_max`, merges radix-sort pass barriers with unrolled loops and `COMBINE>=4` exchange padding, accumulates chunks up to `CSP_TEMP_ITEMS_PER_BLOCK` with direct interior `output_row_count` writes, and uses register-only `sub_group_shuffle_up` in `spla_sac_combine_entries` when `cl_khr_subgroup_shuffle_relative` is supported.
+- T42 follows T11 and T41; it adds the missing `barrier(CLK_LOCAL_MEM_FENCE)` in `spla_mxm_merge_simple_kernel` after reading `scratch.load.counts` and before `wd_initialize(...)` overwrites `scratch.work.scan_sum`.
 
 ## Conflicts / overlapping changes
 - T2 touches `CMakeLists.txt` and `tests/CMakeLists.txt`, which T1 also touched; both changes are additive.
@@ -128,6 +130,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T39 modifies `sort_and_combine_device.cl`, `cl_sort_and_combine.hpp`, generated OpenCL headers (`auto_sort_and_combine_device.hpp`, `auto_sort_and_combine.hpp`, `auto_mxm_compute_spgemm_part.hpp`, `auto_mxm_merge_simple.hpp`, `auto_mxm_merge_max_chunks.hpp`, `auto_mxm_merge_generalized.hpp`), and `tests/test_opencl_sort_and_combine.cpp`. No new CMake targets or public API changes.
 - T40 modifies `cl_accelerator.cpp`, `cl_accelerator.hpp`, `cl_block_scan.hpp`, `block_scan.cl`, `mxm_compute_spgemm_part.cl`, `sort_and_combine_device.cl`, regenerated `src/opencl/generated/auto_*.hpp`, and `tests/test_opencl_block_scan.cpp` / `test_opencl_sort_and_combine.cpp` / `test_opencl_compute_spgemm_part.cpp`. No new CMake targets or public API changes.
 - T41 modifies `cl_accelerator.hpp/.cpp`, `cl_program_builder.cpp`, `cl_sort_and_combine.hpp`, `cl_work_distribution.hpp`, `cl_mxm_compute_spgemm_part.hpp`, `mxm_compute_spgemm_part.cl`, `block_scan.cl`, `block_radix_sort.cl`, `sort_and_combine_device.cl`, `work_distribution.cl`, `sort_and_combine.cl`, `mxm_merge_*.cl`, regenerated `src/opencl/generated/auto_*.hpp`, and `tests/test_opencl_work_distribution.cpp` / `test_opencl_sort_and_combine.cpp` / `test_opencl_compute_spgemm_part.cpp`. No new CMake targets or public API changes.
+- T42 modifies `src/opencl/kernels/mxm_merge_simple.cl`, `src/opencl/generated/auto_mxm_merge_simple.hpp`, `src/opencl/cl_mxm_merge_simple.hpp`, and `tests/test_opencl_mxm_merge_simple.cpp`. No new CMake targets or public API changes.
 
 ## Shared infrastructure
 - T3 reuses the generated-kernel workflow, `CLProgramBuilder`, `CLAccelerator` limits, `LM_ADDR`/`LM_SIZE`, and `spla::Status` already used by T1 and T2; per-task reuse is recorded in `tasks/detailed_plan.md`.
@@ -169,6 +172,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T39 reuses `generate.py`, `CLProgramBuilder`, `SPLA_HAS_SUBGROUPS`, `SacScratch`, `spla_sac_combine_op`, `spla_sac_make_entry`, `spla_sac_memoffset`, and `tests/test_opencl_sort_and_combine.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T40 reuses `CLProgramBuilder` (`SPLA_HAS_SUBGROUPS` injection and `-cl-std=CL3.0` selection), `CLAccelerator`, `CL_VERSION_MAJOR`/`CL_VERSION_MINOR`, `generate.py`, and `tests/test_opencl_block_scan.cpp` / `test_opencl_sort_and_combine.cpp` / `test_opencl_compute_spgemm_part.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T41 reuses `CLAccelerator`, `CLProgramBuilder` (`SPLA_HAS_SUBGROUPS` and `SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE` injection), `generate.py`, `local_memory_slots`, `SacScratch`, and the existing OpenCL test harnesses (`test_opencl_sort_and_combine.cpp`, `test_opencl_work_distribution.cpp`, `test_opencl_compute_spgemm_part.cpp`, `test_opencl_mxm_pipeline.cpp`). Per-task reuse is recorded in `tasks/detailed_plan.md`.
+- T42 reuses `generate.py`, `CLProgramBuilder`, `cl_mxm::merge_simple`, and the existing `test_opencl_mxm_merge_simple.cpp` harness. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 
 ## Reuse
 - Run the `reusing` checklist when authoring each task.
@@ -195,6 +199,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T39 was completed on `feature/311-sac-combine-subgroups` with `(311-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T40 was completed on `feature/312-opencl3-subgroups-detection` with `(312-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T41 was completed on `feature/313-optimize-compute-spgemm-part-and-sac` with `(313-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
+- T42 was completed on `feature/314-fix-merge-simple-counts-race` with `(314-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.
