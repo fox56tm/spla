@@ -45,6 +45,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T36 | #305 | Fix SORT_TYPE_MODE == 1 row bit-width clamp in compute_spgemm_part_sort_type_mode and csp_row_bits | [done #305] |
 | T37 | #306 | Replace OpenCL block-level scans with CUB BlockScanWarpScans / BlockScanRaking | [done #306] |
 | T38 | #307 | Optimize `spla_mxm_compute_spgemm_part_kernel` local memory, barriers, and atomics | [done #307] |
+| T39 | #311 | Replace `spla_sac_combine_entries` raking scan with `WarpScanSmem` + `BlockScanWarpScans` under `SPLA_HAS_SUBGROUPS` | [done #311] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -80,6 +81,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T32 follows T21, T22, T25, T30, T31; it eliminates redundant `enqueueFillBuffer` calls for kernel-cleared/overwritten buffers, skips the merge loop/queue barriers when `restart_rows == 0`, and replaces `enqueueMapBuffer`/`enqueueUnmapMemObject` in `ClMxmStaging` with direct `enqueueReadBuffer`/`enqueueWriteBuffer`.
 - T33 follows T28, T29; it fixes intra-workgroup data races in `spla_mxm_compute_spgemm_part_kernel`, `sort_and_combine_device.cl`, `block_scan.cl`, and `common_def.cl`.
 - T34 follows T7, T30; it adds a single-workgroup fast path (`groups == 1`) in `cl_mxm_assign_combine_scan.hpp` and `mxm_assign_combine_blocks.cl`, reuses a single preallocated dummy buffer across `assign_combine_blocks`, and caches `CLProgram` within `assign_scan_run`.
+- T39 follows T37 and T38; it replaces `spla_sac_combine_entries`'s 2-level raking scan with CUB `WarpScanSmem` + `BlockScanWarpScans` using portable `cl_khr_subgroups` under `SPLA_HAS_SUBGROUPS == 1`.
 
 ## Conflicts / overlapping changes
 - T2 touches `CMakeLists.txt` and `tests/CMakeLists.txt`, which T1 also touched; both changes are additive.
@@ -119,6 +121,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T36 modifies `cl_mxm_compute_spgemm_part.hpp` and `tests/test_opencl_compute_spgemm_part.cpp`. No new CMake targets or public API changes.
 - T37 modifies `block_scan.cl`, `block_radix_sort.cl`, `sort_and_combine_device.cl`, `work_distribution.cl`, generated headers, and focused tests. No new CMake targets or public API changes.
 - T38 modifies `mxm_compute_spgemm_part.cl`, `auto_mxm_compute_spgemm_part.hpp`, `cl_mxm_compute_spgemm_part.hpp`, and `tests/test_opencl_compute_spgemm_part.cpp`. No new CMake targets or public API changes.
+- T39 modifies `sort_and_combine_device.cl`, `cl_sort_and_combine.hpp`, generated OpenCL headers (`auto_sort_and_combine_device.hpp`, `auto_sort_and_combine.hpp`, `auto_mxm_compute_spgemm_part.hpp`, `auto_mxm_merge_simple.hpp`, `auto_mxm_merge_max_chunks.hpp`, `auto_mxm_merge_generalized.hpp`), and `tests/test_opencl_sort_and_combine.cpp`. No new CMake targets or public API changes.
 
 ## Shared infrastructure
 - T3 reuses the generated-kernel workflow, `CLProgramBuilder`, `CLAccelerator` limits, `LM_ADDR`/`LM_SIZE`, and `spla::Status` already used by T1 and T2; per-task reuse is recorded in `tasks/detailed_plan.md`.
@@ -157,6 +160,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T36 reuses `csp_bit_width()`, `csp_col_bits()`, `compute_spgemm_part_sort_type_mode()`, `csp_row_bits()`, `make_buffers()`, `read_result()`, and `tests/test_opencl_compute_spgemm_part.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T37 reuses `generate.py`, `CLAccelerator`, `CLProgramBuilder`, `block_scan.cl`, `block_radix_sort.cl`, `sort_and_combine_device.cl`, `work_distribution.cl`, and `tests/test_opencl_block_scan.cpp` / `test_opencl_sort_and_combine.cpp` / `test_opencl_work_distribution.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 - T38 reuses `generate.py`, `spla_block_scan_sum_uint`, `spla_block_scan_sum_uint_scalar`, `spla_sac_memoffset`, `spla_chunk_*`, `local_memory_slots`, `SPLA_HAS_SUBGROUPS`, `test_opencl_compute_spgemm_part.cpp`, and `test_opencl_mxm_pipeline.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
+- T39 reuses `generate.py`, `CLProgramBuilder`, `SPLA_HAS_SUBGROUPS`, `SacScratch`, `spla_sac_combine_op`, `spla_sac_make_entry`, `spla_sac_memoffset`, and `tests/test_opencl_sort_and_combine.cpp`. Per-task reuse is recorded in `tasks/detailed_plan.md`.
 
 ## Reuse
 - Run the `reusing` checklist when authoring each task.
@@ -180,6 +184,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T36 was completed on `feature/305-fix-sort-mode-row-bits` with `(305-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T37 was completed on `feature/306-cub-block-scan` with `(306-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T38 was completed on `feature/307-optimize-compute-spgemm-part` with `(307-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
+- T39 was completed on `feature/311-sac-combine-subgroups` with `(311-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.

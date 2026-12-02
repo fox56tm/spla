@@ -254,7 +254,8 @@ template<typename Key, typename Value>
 static CombineRunResult<Key, Value> run_device_helper_case(const SortAndCombineConfig&        config,
                                                            const SortAndCombineCombineConfig& combine_config,
                                                            const std::vector<Key>&            keys,
-                                                           const std::vector<Value>&          values) {
+                                                           const std::vector<Value>&          values,
+                                                           int                                force_has_subgroups = -1) {
     auto*      accelerator = spla::get_acc_cl();
     auto&      queue       = accelerator->get_queue_default();
     auto       context     = queue.getInfo<CL_QUEUE_CONTEXT>();
@@ -269,6 +270,9 @@ static CombineRunResult<Key, Value> run_device_helper_case(const SortAndCombineC
 
     std::string            source = std::string(source_sort_and_combine_device) + kDeviceHelperKernelSource;
     spla::CLProgramBuilder builder;
+    if (force_has_subgroups >= 0) {
+        builder.add_define("SPLA_HAS_SUBGROUPS", force_has_subgroups);
+    }
     builder.set_name("sort_and_combine_device_helper_test")
             .add_define("SAC_KEY_BITS", static_cast<int>(config.key_bits))
             .add_define("SAC_THREADS", static_cast<int>(config.threads))
@@ -749,6 +753,80 @@ TEST(sort_and_combine, no_hillis_steele_scan_loops) {
     EXPECT_NE(sac_src.find("spla_block_scan_sum_uint_scalar"), std::string::npos);
     EXPECT_EQ(sac_src.find("offset <<= 1u"), std::string::npos);
     EXPECT_EQ(sac_src.find("states[2]"), std::string::npos);
+}
+
+TEST(sort_and_combine, combine_entries_uses_subgroups_warp_scan_smem) {
+    const std::string sac_src = source_sort_and_combine_device;
+
+    EXPECT_NE(sac_src.find("cl_khr_subgroups"), std::string::npos);
+    EXPECT_NE(sac_src.find("sub_group_barrier(CLK_LOCAL_MEM_FENCE)"), std::string::npos);
+    EXPECT_NE(sac_src.find("scratch->scan.part_states[sg_id]"), std::string::npos);
+    EXPECT_NE(sac_src.find("SPLA_HAS_SUBGROUPS"), std::string::npos);
+    EXPECT_NE(sac_src.find("SAC_SCAN_PART_SLOTS"), std::string::npos);
+}
+
+TEST(sort_and_combine, combine_multi_subgroup_and_fallback_equivalence) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    const auto plus_cpu = [](std::int32_t a, std::int32_t b) { return a + b; };
+    for (const uint threads : {32u, 64u, 128u, 256u}) {
+        const auto config = make_sort_config(32, threads, 4u, 14u);
+        if (validate_sort_and_combine_config(config) != spla::Status::Ok) {
+            continue;
+        }
+        SortAndCombineCombineConfig combine_config;
+        combine_config.col_bits          = 5u;
+        combine_config.additive_identity = "0";
+
+        const auto                 slots = sac_tile_slots(config);
+        std::vector<std::uint32_t> keys(slots);
+        std::vector<std::int32_t>  values(slots);
+        for (std::size_t i = 0; i < slots; ++i) {
+            const uint row = static_cast<uint>(i / 7u);
+            const uint col = static_cast<uint>((i * 5u) % 11u);
+            keys[i]        = (row << combine_config.col_bits) | col;
+            values[i]      = static_cast<std::int32_t>((i % 19u) + 1u);
+        }
+        keys[slots - 1u]   = ~std::uint32_t(0);
+        values[slots - 1u] = 0;
+
+        const auto default_res  = run_device_helper_case<std::uint32_t, std::int32_t>(config, combine_config, keys, values);
+        const auto fallback_res = run_device_helper_case<std::uint32_t, std::int32_t>(config, combine_config, keys, values, 0);
+        expect_combine_result(config, combine_config, keys, values, plus_cpu, std::int32_t(0), default_res);
+        expect_combine_result(config, combine_config, keys, values, plus_cpu, std::int32_t(0), fallback_res);
+        EXPECT_EQ(default_res.count, fallback_res.count);
+        EXPECT_EQ(default_res.keys, fallback_res.keys);
+        EXPECT_EQ(default_res.values, fallback_res.values);
+        EXPECT_EQ(default_res.states, fallback_res.states);
+    }
+
+    const auto                  config64 = make_sort_config(64, 64u, 4u, 14u);
+    SortAndCombineCombineConfig combine64;
+    combine64.col_bits                 = 5u;
+    combine64.additive_identity        = "0";
+    const auto                 slots64 = sac_tile_slots(config64);
+    std::vector<std::uint64_t> keys64(slots64);
+    std::vector<std::int32_t>  values64(slots64);
+    for (std::size_t i = 0; i < slots64; ++i) {
+        const std::uint64_t row = static_cast<std::uint64_t>(i / 6u);
+        const std::uint64_t col = static_cast<std::uint64_t>((i * 3u) % 9u);
+        keys64[i]               = (row << combine64.col_bits) | col;
+        values64[i]             = static_cast<std::int32_t>((i % 13u) + 1u);
+    }
+    const auto split64    = run_combine_case(config64, combine64, spla::PLUS_INT, keys64, values64, plus_cpu, std::int32_t(0));
+    const auto default64  = run_device_helper_case<std::uint64_t, std::int32_t>(config64, combine64, keys64, values64);
+    const auto fallback64 = run_device_helper_case<std::uint64_t, std::int32_t>(config64, combine64, keys64, values64, 0);
+    expect_combine_result(config64, combine64, keys64, values64, plus_cpu, std::int32_t(0), split64);
+    EXPECT_EQ(default64.count, split64.count);
+    EXPECT_EQ(default64.keys, split64.keys);
+    EXPECT_EQ(default64.values, split64.values);
+    EXPECT_EQ(default64.states, split64.states);
+    EXPECT_EQ(fallback64.count, split64.count);
+    EXPECT_EQ(fallback64.keys, split64.keys);
+    EXPECT_EQ(fallback64.values, split64.values);
+    EXPECT_EQ(fallback64.states, split64.states);
 }
 
 SPLA_GTEST_MAIN_WITH_FINALIZE

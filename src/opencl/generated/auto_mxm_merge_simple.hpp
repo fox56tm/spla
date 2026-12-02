@@ -1407,6 +1407,10 @@ __kernel void wd_consumer_smoke_kernel(__global const int* g_counts,
 
 #endif
 
+#if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
+#pragma OPENCL EXTENSION cl_khr_subgroups : enable
+#endif
+
 #if SAC_KEY_BITS == 64
 typedef ulong SacKey;
 #else
@@ -1449,15 +1453,21 @@ SPLA_DEFINE_BLOCK_RADIX_SORT(spla_sac_radix_sort,
                              SAC_EXCHANGE_ADDR,
                              SAC_EXCHANGE_SLOTS)
 
+#if (SAC_THREADS > 32u)
+#define SAC_SCAN_PART_SLOTS SAC_THREADS
+#else
+#define SAC_SCAN_PART_SLOTS 32u
+#endif
+
 typedef union {
     SacRadixSortScratch radix_sort;
     struct {
         uint           states[SAC_THREADS];
         SacKey         indices[SAC_THREADS];
         SAC_VALUE_TYPE values[SAC_THREADS];
-        uint           part_states[32u];
-        SacKey         part_indices[32u];
-        SAC_VALUE_TYPE part_values[32u];
+        uint           part_states[SAC_SCAN_PART_SLOTS];
+        SacKey         part_indices[SAC_SCAN_PART_SLOTS];
+        SAC_VALUE_TYPE part_values[SAC_SCAN_PART_SLOTS];
     } scan;
     SacKey first[SAC_THREADS + 1u];
 } SacScratch;
@@ -1522,6 +1532,70 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
     for (uint i = 1; i < SAC_ELEMENTS_PER_THREAD; ++i) {
         aggregate = spla_sac_combine_op(aggregate, entries[i], col_bits, dynamic_col_bits);
     }
+
+#if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
+    // CUB WarpScanSmem (HasIdentity = false) + BlockScanWarpScans using portable cl_khr_subgroups:
+    // 1) Intra-subgroup inclusive scan of SacEntry in scratch->scan.{states,indices,values}.
+    // 2) Publish inclusive lane results and subgroup aggregates to scratch->scan.part_* across 1 barrier.
+    // 3) Compute subgroup prefixes and block aggregate in registers, then scan per-thread entries[].
+    const uint sg_id   = get_sub_group_id();
+    const uint sg_lid  = get_sub_group_local_id();
+    const uint sg_size = get_sub_group_size();
+    const uint num_sg  = get_num_sub_groups();
+
+    SacEntry partial = aggregate;
+    for (uint step = 0u; (1u << step) < sg_size; ++step) {
+        const uint offset = 1u << step;
+        scratch->scan.states[thread_id]  = partial.state;
+        scratch->scan.indices[thread_id] = partial.index;
+        scratch->scan.values[thread_id]  = partial.value;
+        sub_group_barrier(CLK_LOCAL_MEM_FENCE);
+        if (sg_lid >= offset) {
+            const SacEntry addend = spla_sac_make_entry(scratch->scan.states[thread_id - offset],
+                                                        scratch->scan.indices[thread_id - offset],
+                                                        scratch->scan.values[thread_id - offset]);
+            partial = spla_sac_combine_op(addend, partial, col_bits, dynamic_col_bits);
+        }
+        sub_group_barrier(CLK_LOCAL_MEM_FENCE);
+    }
+
+    scratch->scan.states[thread_id]  = partial.state;
+    scratch->scan.indices[thread_id] = partial.index;
+    scratch->scan.values[thread_id]  = partial.value;
+    if (sg_lid == sg_size - 1u) {
+        scratch->scan.part_states[sg_id]  = partial.state;
+        scratch->scan.part_indices[sg_id] = partial.index;
+        scratch->scan.part_values[sg_id]  = partial.value;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    SacEntry accumulate = spla_sac_make_entry(scratch->scan.part_states[0u],
+                                              scratch->scan.part_indices[0u],
+                                              scratch->scan.part_values[0u]);
+    SacEntry sg_prefix  = accumulate;
+    for (uint s = 1u; s < num_sg; ++s) {
+        if (sg_id == s) {
+            sg_prefix = accumulate;
+        }
+        const SacEntry addend = spla_sac_make_entry(scratch->scan.part_states[s],
+                                                    scratch->scan.part_indices[s],
+                                                    scratch->scan.part_values[s]);
+        accumulate = spla_sac_combine_op(accumulate, addend, col_bits, dynamic_col_bits);
+    }
+
+    SacEntry running = entries[0];
+    if (sg_lid > 0u) {
+        const SacEntry lane_exclusive = spla_sac_make_entry(scratch->scan.states[thread_id - 1u],
+                                                            scratch->scan.indices[thread_id - 1u],
+                                                            scratch->scan.values[thread_id - 1u]);
+        const SacEntry seed = sg_id == 0u
+                                    ? lane_exclusive
+                                    : spla_sac_combine_op(sg_prefix, lane_exclusive, col_bits, dynamic_col_bits);
+        running = spla_sac_combine_op(seed, entries[0], col_bits, dynamic_col_bits);
+    } else if (sg_id > 0u) {
+        running = spla_sac_combine_op(sg_prefix, entries[0], col_bits, dynamic_col_bits);
+    }
+#else
     // 2-level inclusive raking scan (CUB BlockScanRaking pattern) over SAC_THREADS SacEntry aggregates.
     scratch->scan.states[thread_id]  = aggregate.state;
     scratch->scan.indices[thread_id] = aggregate.index;
@@ -1615,6 +1689,8 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
                                                                 scratch->scan.values[thread_id - 1u]);
     SacEntry running = thread_id == 0u ? entries[0]
                                        : spla_sac_combine_op(seed, entries[0], col_bits, dynamic_col_bits);
+#endif
+
     entries[0] = running;
     for (uint i = 1; i < SAC_ELEMENTS_PER_THREAD; ++i) {
         running    = spla_sac_combine_op(running, entries[i], col_bits, dynamic_col_bits);

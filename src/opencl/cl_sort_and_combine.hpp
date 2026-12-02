@@ -117,6 +117,12 @@ namespace spla {
             return std::max(sizeof(std::uint32_t), sac_key_bytes(config));
         }
 
+        /**
+         * @brief Computes local-memory bytes reserved for `SacScratch::scan` (at least `2 * threads + 1`
+         * `SacEntry` tuples, covering `states/indices/values[SAC_THREADS]` plus `part_*[SAC_SCAN_PART_SLOTS]`
+         * used by both the `SPLA_HAS_SUBGROUPS == 1` `WarpScanSmem`/`BlockScanWarpScans` path and the
+         * `SPLA_HAS_SUBGROUPS == 0` 2-level raking fallback).
+         */
         static inline std::size_t sac_scan_local_bytes(const SortAndCombineConfig& config) {
             const auto entry_bytes = sizeof(std::uint32_t) + sac_key_bytes(config) + sac_value_bytes(config);
             return (2u * static_cast<std::size_t>(config.threads) + 1u) * entry_bytes;
