@@ -450,6 +450,10 @@ namespace spla {
                     .set_source(source_mxm_compute_spgemm_part);
         }
 
+        /**
+         * @brief Dispatches `spla_mxm_compute_spgemm_part_kernel` with non-aliasing (`restrict`) read-only A/B inputs
+         * and barrier-synchronized local scratch.
+         */
         static inline Status compute_spgemm_part(cl::CommandQueue&               queue,
                                                  const ComputeSpgemmPartConfig&  config,
                                                  const ComputeSpgemmPartBuffers& buffers) {

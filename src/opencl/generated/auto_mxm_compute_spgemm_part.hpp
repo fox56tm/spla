@@ -310,7 +310,7 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
 // 2) Last lane of each subgroup stores its aggregate to local scratch (1 barrier).
 // 3) Each thread accumulates preceding subgroup aggregates into sg_prefix and block_aggregate.
 #define SPLA_DEFINE_BLOCK_SCAN_SCALAR(name, type, op, sg_scan_exc, identity) \
-    static inline type name(volatile __local type* scratch,                  \
+    static inline type name(__local type* scratch,                           \
                             const type             input,                    \
                             type*                  block_aggregate,          \
                             const uint             threads,                  \
@@ -352,7 +352,7 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
 // - For threads > 32: 32 raking threads upsweep segments (saving last element in register),
 //   thread 0 scans 32 segment aggregates in-place, 32 raking threads downsweep segments (4 barriers).
 #define SPLA_DEFINE_BLOCK_SCAN_SCALAR(name, type, op, sg_scan_exc, identity) \
-    static inline type name(volatile __local type* scratch,                  \
+    static inline type name(__local type* scratch,                           \
                             const type             input,                    \
                             type*                  block_aggregate,          \
                             const uint             threads,                  \
@@ -428,7 +428,7 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
 
 #define SPLA_DEFINE_BLOCK_SCAN_SUBGROUP(name, scalar_name, type, op, sg_scan_exc, identity) \
     SPLA_DEFINE_BLOCK_SCAN_SCALAR(scalar_name, type, op, sg_scan_exc, identity)    \
-    void name(volatile __local type* values,                                       \
+    void name(__local type* values,                                                \
               const uint             size,                                         \
               const uint             threads,                                      \
               const uint             local_id) {                                   \
@@ -483,7 +483,7 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
 #endif
 
 #define SPLA_DEFINE_BLOCK_SCAN_RAKING(name, type, op, identity)                    \
-    void name(volatile __local type* values,                                       \
+    void name(__local type* values,                                                \
               const uint             size,                                         \
               const uint             threads,                                      \
               const uint             local_id) {                                   \
@@ -1372,7 +1372,7 @@ static inline void spla_mxm_update_max_value_array_full_local(__local UPDATE_VAL
     } name;
 
 #define SPLA_DEFINE_BLOCK_RADIX_SORT(func, scratch_type, key_type, payload_type, threads, items, exchange_addr, slots) \
-    static void func(volatile __local scratch_type* scratch,                                                        \
+    static void func(__local scratch_type* scratch,                                                                 \
                      key_type                          keys[items],                                                  \
                      payload_type                      payloads[items],                                              \
                      const uint                        sort_bits,                                                    \
@@ -1542,7 +1542,7 @@ static inline SacEntry spla_sac_combine_op(SacEntry a, SacEntry b, const uint co
     return spla_sac_make_entry(new_state, b.index, SAC_ADD_VALUES(addend, b.value));
 }
 
-static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
+static uint spla_sac_combine_entries(__local SacScratch* scratch,
                                      SacKey                       keys[SAC_ELEMENTS_PER_THREAD],
                                      SAC_VALUE_TYPE               values[SAC_ELEMENTS_PER_THREAD],
                                       SacEntry                     entries[SAC_ELEMENTS_PER_THREAD],
@@ -1739,24 +1739,24 @@ static uint spla_sac_combine_entries(volatile __local SacScratch* scratch,
     return spla_sac_memoffset(accumulate.state) + 1u;
 }
 
-static uint spla_sac_sort_and_combine_entries(volatile __local SacScratch* scratch,
-                                               SacKey                       keys[SAC_ELEMENTS_PER_THREAD],
-                                               SAC_VALUE_TYPE               values[SAC_ELEMENTS_PER_THREAD],
-                                               SacEntry                     entries[SAC_ELEMENTS_PER_THREAD],
-                                               const uint                   sort_bits,
-                                               const uint                   thread_id) {
-    spla_sac_radix_sort((volatile __local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
+static uint spla_sac_sort_and_combine_entries(__local SacScratch* scratch,
+                                               SacKey              keys[SAC_ELEMENTS_PER_THREAD],
+                                               SAC_VALUE_TYPE      values[SAC_ELEMENTS_PER_THREAD],
+                                               SacEntry            entries[SAC_ELEMENTS_PER_THREAD],
+                                               const uint          sort_bits,
+                                               const uint          thread_id) {
+    spla_sac_radix_sort((__local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
     return spla_sac_combine_entries(scratch, keys, values, entries, 0u, 0u, thread_id);
 }
 
-static uint spla_sac_sort_and_combine_entries_with_col_bits(volatile __local SacScratch* scratch,
-                                                            SacKey                       keys[SAC_ELEMENTS_PER_THREAD],
-                                                            SAC_VALUE_TYPE               values[SAC_ELEMENTS_PER_THREAD],
-                                                            SacEntry entries[SAC_ELEMENTS_PER_THREAD],
-                                                            const uint sort_bits,
-                                                            const uint col_bits,
-                                                            const uint thread_id) {
-    spla_sac_radix_sort((volatile __local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
+static uint spla_sac_sort_and_combine_entries_with_col_bits(__local SacScratch* scratch,
+                                                             SacKey              keys[SAC_ELEMENTS_PER_THREAD],
+                                                             SAC_VALUE_TYPE      values[SAC_ELEMENTS_PER_THREAD],
+                                                             SacEntry            entries[SAC_ELEMENTS_PER_THREAD],
+                                                             const uint          sort_bits,
+                                                             const uint          col_bits,
+                                                             const uint          thread_id) {
+    spla_sac_radix_sort((__local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
     return spla_sac_combine_entries(scratch, keys, values, entries, col_bits, 1u, thread_id);
 }
 
@@ -1768,11 +1768,11 @@ static uint spla_sac_sort_and_combine_entries_with_col_bits(volatile __local Sac
 #define WD_INT_MIN SPLA_INT_MIN
 #endif
 
-void wd_scan_sum(volatile __local int* values, const uint lid) {
+void wd_scan_sum(__local int* values, const uint lid) {
     spla_block_scan_sum_int(values, WD_SCAN_SUM_SIZE, WD_THREADS, lid);
 }
 
-void wd_scan_max(volatile __local int* values, const uint lid) {
+void wd_scan_max(__local int* values, const uint lid) {
     spla_block_scan_max_int(values, WD_SCAN_MAX_SIZE, WD_THREADS, lid);
 }
 
@@ -1833,10 +1833,10 @@ __kernel void wd_max_scan_kernel(__global const int* g_values, __global int* g_r
     }
 }
 
-void wd_initialize(volatile __local int* work_sum,
-                   volatile __local int* scan,
-                   __private int*        thread_work_count,
-                   const uint            lid) {
+void wd_initialize(__local int*   work_sum,
+                   __local int*   scan,
+                   __private int* thread_work_count,
+                   const uint     lid) {
 #if WD_BLOCKIN == 0
     if (WD_ELEMENTS_PER_THREAD_IN > 1) {
         for (uint i = 0; i < WD_ELEMENTS_PER_THREAD_IN; ++i) {
@@ -1901,12 +1901,12 @@ __kernel void wd_initialize_kernel(__global const int* g_counts,
     }
 }
 
-int wd_assign_prepare(volatile __local int* work_sum,
-                      volatile __local int* work_offsets,
-                      volatile __local int* scan,
-                      __private int*        work_element_out,
-                      const int             num_distribute,
-                      const uint            lid) {
+int wd_assign_prepare(__local int*   work_sum,
+                      __local int*   work_offsets,
+                      __local int*   scan,
+                      __private int* work_element_out,
+                      const int      num_distribute,
+                      const uint     lid) {
     for (uint i = 0; i < WD_MAX_ELEMENTS_PER_THREAD_OUT; ++i) {
         work_offsets[LM_ADDR(i * WD_THREADS + lid)] = 0;
     }
@@ -1943,7 +1943,7 @@ int wd_assign_prepare(volatile __local int* work_sum,
     return limit;
 }
 
-void wd_assign_consume(volatile __local int* work_sum, const int limit, const uint lid) {
+void wd_assign_consume(__local int* work_sum, const int limit, const uint lid) {
     barrier(CLK_LOCAL_MEM_FENCE);
 
     for (uint i = 0; i < WD_ELEMENTS_PER_THREAD_IN; ++i) {
@@ -1953,13 +1953,13 @@ void wd_assign_consume(volatile __local int* work_sum, const int limit, const ui
     barrier(CLK_LOCAL_MEM_FENCE);
 }
 
-int wd_assign_striped(volatile __local int* work_sum,
-                      volatile __local int* work_offsets,
-                      volatile __local int* scan,
-                      __private int*        work_element_out,
-                      __private int*        within_element_id,
-                      const int             num_distribute,
-                      const uint            lid) {
+int wd_assign_striped(__local int*   work_sum,
+                      __local int*   work_offsets,
+                      __local int*   scan,
+                      __private int* work_element_out,
+                      __private int* within_element_id,
+                      const int      num_distribute,
+                      const uint     lid) {
     const int limit = wd_assign_prepare(work_sum, work_offsets, scan, work_element_out, num_distribute, lid);
 
     for (uint i = 0; i < WD_MAX_ELEMENTS_PER_THREAD_OUT; ++i) {
@@ -1984,13 +1984,13 @@ int wd_assign_striped(volatile __local int* work_sum,
     return out_elements;
 }
 
-int wd_assign_blocked(volatile __local int* work_sum,
-                      volatile __local int* work_offsets,
-                      volatile __local int* scan,
-                      __private int*        work_element_out,
-                      __private int*        within_element_id,
-                      const int             num_distribute,
-                      const uint            lid) {
+int wd_assign_blocked(__local int*   work_sum,
+                      __local int*   work_offsets,
+                      __local int*   scan,
+                      __private int* work_element_out,
+                      __private int* within_element_id,
+                      const int      num_distribute,
+                      const uint     lid) {
     const int limit = wd_assign_prepare(work_sum, work_offsets, scan, work_element_out, num_distribute, lid);
 
     int out_elements = WD_MAX_ELEMENTS_PER_THREAD_OUT;
@@ -2051,11 +2051,11 @@ WD_ASSIGN_KERNEL(wd_assign_blocked_kernel, wd_assign_blocked)
 
 #undef WD_ASSIGN_KERNEL
 
-int wd_work_available(volatile __local int* work_sum) {
+int wd_work_available(__local int* work_sum) {
     return work_sum[LM_ADDR(WD_THREADS * WD_ELEMENTS_PER_THREAD_IN)];
 }
 
-void wd_remove_work(volatile __local int* work_sum, const int amount, const uint lid) {
+void wd_remove_work(__local int* work_sum, const int amount, const uint lid) {
     for (uint i = 0; i < WD_ELEMENTS_PER_THREAD_IN; ++i) {
         const uint slot = lid + i * WD_THREADS;
         work_sum[LM_ADDR(slot + 1u)] = max(0, work_sum[LM_ADDR(slot + 1u)] - amount);
@@ -2276,7 +2276,7 @@ static inline SacKey csp_make_key(const CspIndex row,
     return (key_row << col_bits) | key_col;
 }
 
-static uint csp_find_direct_row_between(volatile __local CspCommon* common, const uint prev_row, const uint next_row) {
+static uint csp_find_direct_row_between(__local CspCommon* common, const uint prev_row, const uint next_row) {
     if (next_row <= prev_row) {
         return 0xFFFFFFFFu;
     }
@@ -2305,7 +2305,7 @@ static uint csp_find_direct_row_between(volatile __local CspCommon* common, cons
 
 // Streams [start, start + emitted) directly from register entries[i] through comb.current in
 // CSP_TEMP_ITEMS_PER_BLOCK batches, capturing min/max rows and first/last row counts in parallel.
-static inline int csp_emit_chunk_range(volatile __local CspCommon* common,
+static inline int csp_emit_chunk_range(__local CspCommon*          common,
                                        __private const SacEntry*   entries,
                                        const uint                  key_col_bits,
                                        __global uchar*             chunks,
@@ -2462,12 +2462,12 @@ static inline int csp_emit_chunk_range(volatile __local CspCommon* common,
     return 1;
 }
 
-__kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE*         values_a,
-                                                  __global const CspIndex*              indices_a,
-                                                  __global const uint*                  offsets_a,
-                                                  __global const CSP_RIGHT_TYPE*        values_b,
-                                                  __global const CspIndex*              indices_b,
-                                                  __global const uint*                  offsets_b,
+__kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE*  restrict values_a,
+                                                  __global const CspIndex*       restrict indices_a,
+                                                  __global const uint*           restrict offsets_a,
+                                                  __global const CSP_RIGHT_TYPE* restrict values_b,
+                                                  __global const CspIndex*       restrict indices_b,
+                                                  __global const uint*           restrict offsets_b,
                                                   __global const uint*                  starting_ids,
                                                   __global const uint*                  nnz,
                                                   const uint                            rows,

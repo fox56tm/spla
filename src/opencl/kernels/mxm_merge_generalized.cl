@@ -401,7 +401,7 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
             keys[i]    = slot < (uint) common.num_chunks ? common.sort_keys[slot] : (ChunkSortType) ~0;
             payload[i] = slot;
         }
-        spla_mgg_sort_index((volatile __local MggIndexSortScratch*) &scratch.index_sort,
+        spla_mgg_sort_index((__local MggIndexSortScratch*) &scratch.index_sort,
                             keys,
                             payload,
                             MGG_KEY_BITS,
@@ -592,7 +592,7 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
         }
         barrier(CLK_LOCAL_MEM_FENCE);
 
-        const uint num_out = spla_sac_sort_and_combine_entries((volatile __local SacScratch*) &scratch.sac,
+        const uint num_out = spla_sac_sort_and_combine_entries((__local SacScratch*) &scratch.sac,
                                                                keys,
                                                                values,
                                                                entries,

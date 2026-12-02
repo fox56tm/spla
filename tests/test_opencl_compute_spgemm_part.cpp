@@ -2498,4 +2498,15 @@ TEST(OpenCLMxmComputeSpgemmPart, MultiBatchStreamingFirstCountAndSplitBoundary) 
     EXPECT_EQ(res2.row_counts[3], r3_len);
 }
 
+TEST(OpenCLMxmComputeSpgemmPart, RestrictAndNonVolatileLocalKernelSignatures) {
+    const std::string csp_src(source_mxm_compute_spgemm_part);
+    EXPECT_NE(csp_src.find("restrict values_a"), std::string::npos);
+    EXPECT_NE(csp_src.find("restrict indices_a"), std::string::npos);
+    EXPECT_NE(csp_src.find("restrict offsets_a"), std::string::npos);
+    EXPECT_NE(csp_src.find("restrict values_b"), std::string::npos);
+    EXPECT_NE(csp_src.find("restrict indices_b"), std::string::npos);
+    EXPECT_NE(csp_src.find("restrict offsets_b"), std::string::npos);
+    EXPECT_EQ(csp_src.find("volatile __local CspCommon"), std::string::npos);
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE

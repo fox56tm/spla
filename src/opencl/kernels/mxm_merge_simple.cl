@@ -277,7 +277,7 @@ __kernel void spla_mxm_merge_simple_kernel(__global const uint*  block_offsets,
     }
 
     SacEntry entries[MS_ELEMENTS_PER_THREAD];
-    const uint num_out = spla_sac_sort_and_combine_entries((volatile __local SacScratch*) &scratch.sac,
+    const uint num_out = spla_sac_sort_and_combine_entries((__local SacScratch*) &scratch.sac,
                                                            keys,
                                                            values,
                                                            entries,

@@ -490,7 +490,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
         } else {
             keys[0] = (ChunkSortType) ~0;
         }
-        spla_mmc_sort_index((volatile __local MmcIndexSortScratch*) &scratch.index_sort, keys, payload, MMC_KEY_BITS, lid);
+        spla_mmc_sort_index((__local MmcIndexSortScratch*) &scratch.index_sort, keys, payload, MMC_KEY_BITS, lid);
         common.indexing[lid] = payload[0];
     }
     barrier(CLK_LOCAL_MEM_FENCE);
@@ -548,7 +548,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
                 }
             }
 
-            spla_mmc_sort_samples((volatile __local MmcSampleSortScratch*) &scratch.sample_sort,
+            spla_mmc_sort_samples((__local MmcSampleSortScratch*) &scratch.sample_sort,
                                   ids,
                                   payloads,
                                   MMC_KEY_BITS,
@@ -783,7 +783,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
         }
         barrier(CLK_LOCAL_MEM_FENCE);
 
-        const uint num_out = spla_sac_sort_and_combine_entries((volatile __local SacScratch*) &scratch.sac,
+        const uint num_out = spla_sac_sort_and_combine_entries((__local SacScratch*) &scratch.sac,
                                                                keys,
                                                                values,
                                                                entries,

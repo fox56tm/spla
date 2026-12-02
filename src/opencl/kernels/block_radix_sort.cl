@@ -55,7 +55,7 @@
     } name;
 
 #define SPLA_DEFINE_BLOCK_RADIX_SORT(func, scratch_type, key_type, payload_type, threads, items, exchange_addr, slots) \
-    static void func(volatile __local scratch_type* scratch,                                                        \
+    static void func(__local scratch_type* scratch,                                                                 \
                      key_type                          keys[items],                                                  \
                      payload_type                      payloads[items],                                              \
                      const uint                        sort_bits,                                                    \

@@ -50,7 +50,7 @@
 // 2) Last lane of each subgroup stores its aggregate to local scratch (1 barrier).
 // 3) Each thread accumulates preceding subgroup aggregates into sg_prefix and block_aggregate.
 #define SPLA_DEFINE_BLOCK_SCAN_SCALAR(name, type, op, sg_scan_exc, identity) \
-    static inline type name(volatile __local type* scratch,                  \
+    static inline type name(__local type* scratch,                           \
                             const type             input,                    \
                             type*                  block_aggregate,          \
                             const uint             threads,                  \
@@ -92,7 +92,7 @@
 // - For threads > 32: 32 raking threads upsweep segments (saving last element in register),
 //   thread 0 scans 32 segment aggregates in-place, 32 raking threads downsweep segments (4 barriers).
 #define SPLA_DEFINE_BLOCK_SCAN_SCALAR(name, type, op, sg_scan_exc, identity) \
-    static inline type name(volatile __local type* scratch,                  \
+    static inline type name(__local type* scratch,                           \
                             const type             input,                    \
                             type*                  block_aggregate,          \
                             const uint             threads,                  \
@@ -168,7 +168,7 @@
 
 #define SPLA_DEFINE_BLOCK_SCAN_SUBGROUP(name, scalar_name, type, op, sg_scan_exc, identity) \
     SPLA_DEFINE_BLOCK_SCAN_SCALAR(scalar_name, type, op, sg_scan_exc, identity)    \
-    void name(volatile __local type* values,                                       \
+    void name(__local type* values,                                                \
               const uint             size,                                         \
               const uint             threads,                                      \
               const uint             local_id) {                                   \
@@ -223,7 +223,7 @@
 #endif
 
 #define SPLA_DEFINE_BLOCK_SCAN_RAKING(name, type, op, identity)                    \
-    void name(volatile __local type* values,                                       \
+    void name(__local type* values,                                                \
               const uint             size,                                         \
               const uint             threads,                                      \
               const uint             local_id) {                                   \

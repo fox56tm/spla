@@ -260,7 +260,7 @@ static inline SacKey csp_make_key(const CspIndex row,
     return (key_row << col_bits) | key_col;
 }
 
-static uint csp_find_direct_row_between(volatile __local CspCommon* common, const uint prev_row, const uint next_row) {
+static uint csp_find_direct_row_between(__local CspCommon* common, const uint prev_row, const uint next_row) {
     if (next_row <= prev_row) {
         return 0xFFFFFFFFu;
     }
@@ -289,7 +289,7 @@ static uint csp_find_direct_row_between(volatile __local CspCommon* common, cons
 
 // Streams [start, start + emitted) directly from register entries[i] through comb.current in
 // CSP_TEMP_ITEMS_PER_BLOCK batches, capturing min/max rows and first/last row counts in parallel.
-static inline int csp_emit_chunk_range(volatile __local CspCommon* common,
+static inline int csp_emit_chunk_range(__local CspCommon*          common,
                                        __private const SacEntry*   entries,
                                        const uint                  key_col_bits,
                                        __global uchar*             chunks,
@@ -446,12 +446,12 @@ static inline int csp_emit_chunk_range(volatile __local CspCommon* common,
     return 1;
 }
 
-__kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE*         values_a,
-                                                  __global const CspIndex*              indices_a,
-                                                  __global const uint*                  offsets_a,
-                                                  __global const CSP_RIGHT_TYPE*        values_b,
-                                                  __global const CspIndex*              indices_b,
-                                                  __global const uint*                  offsets_b,
+__kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE*  restrict values_a,
+                                                  __global const CspIndex*       restrict indices_a,
+                                                  __global const uint*           restrict offsets_a,
+                                                  __global const CSP_RIGHT_TYPE* restrict values_b,
+                                                  __global const CspIndex*       restrict indices_b,
+                                                  __global const uint*           restrict offsets_b,
                                                   __global const uint*                  starting_ids,
                                                   __global const uint*                  nnz,
                                                   const uint                            rows,

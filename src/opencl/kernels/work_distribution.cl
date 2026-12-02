@@ -33,11 +33,11 @@
 #define WD_INT_MIN SPLA_INT_MIN
 #endif
 
-void wd_scan_sum(volatile __local int* values, const uint lid) {
+void wd_scan_sum(__local int* values, const uint lid) {
     spla_block_scan_sum_int(values, WD_SCAN_SUM_SIZE, WD_THREADS, lid);
 }
 
-void wd_scan_max(volatile __local int* values, const uint lid) {
+void wd_scan_max(__local int* values, const uint lid) {
     spla_block_scan_max_int(values, WD_SCAN_MAX_SIZE, WD_THREADS, lid);
 }
 
@@ -98,10 +98,10 @@ __kernel void wd_max_scan_kernel(__global const int* g_values, __global int* g_r
     }
 }
 
-void wd_initialize(volatile __local int* work_sum,
-                   volatile __local int* scan,
-                   __private int*        thread_work_count,
-                   const uint            lid) {
+void wd_initialize(__local int*   work_sum,
+                   __local int*   scan,
+                   __private int* thread_work_count,
+                   const uint     lid) {
 #if WD_BLOCKIN == 0
     if (WD_ELEMENTS_PER_THREAD_IN > 1) {
         for (uint i = 0; i < WD_ELEMENTS_PER_THREAD_IN; ++i) {
@@ -166,12 +166,12 @@ __kernel void wd_initialize_kernel(__global const int* g_counts,
     }
 }
 
-int wd_assign_prepare(volatile __local int* work_sum,
-                      volatile __local int* work_offsets,
-                      volatile __local int* scan,
-                      __private int*        work_element_out,
-                      const int             num_distribute,
-                      const uint            lid) {
+int wd_assign_prepare(__local int*   work_sum,
+                      __local int*   work_offsets,
+                      __local int*   scan,
+                      __private int* work_element_out,
+                      const int      num_distribute,
+                      const uint     lid) {
     for (uint i = 0; i < WD_MAX_ELEMENTS_PER_THREAD_OUT; ++i) {
         work_offsets[LM_ADDR(i * WD_THREADS + lid)] = 0;
     }
@@ -208,7 +208,7 @@ int wd_assign_prepare(volatile __local int* work_sum,
     return limit;
 }
 
-void wd_assign_consume(volatile __local int* work_sum, const int limit, const uint lid) {
+void wd_assign_consume(__local int* work_sum, const int limit, const uint lid) {
     barrier(CLK_LOCAL_MEM_FENCE);
 
     for (uint i = 0; i < WD_ELEMENTS_PER_THREAD_IN; ++i) {
@@ -218,13 +218,13 @@ void wd_assign_consume(volatile __local int* work_sum, const int limit, const ui
     barrier(CLK_LOCAL_MEM_FENCE);
 }
 
-int wd_assign_striped(volatile __local int* work_sum,
-                      volatile __local int* work_offsets,
-                      volatile __local int* scan,
-                      __private int*        work_element_out,
-                      __private int*        within_element_id,
-                      const int             num_distribute,
-                      const uint            lid) {
+int wd_assign_striped(__local int*   work_sum,
+                      __local int*   work_offsets,
+                      __local int*   scan,
+                      __private int* work_element_out,
+                      __private int* within_element_id,
+                      const int      num_distribute,
+                      const uint     lid) {
     const int limit = wd_assign_prepare(work_sum, work_offsets, scan, work_element_out, num_distribute, lid);
 
     for (uint i = 0; i < WD_MAX_ELEMENTS_PER_THREAD_OUT; ++i) {
@@ -249,13 +249,13 @@ int wd_assign_striped(volatile __local int* work_sum,
     return out_elements;
 }
 
-int wd_assign_blocked(volatile __local int* work_sum,
-                      volatile __local int* work_offsets,
-                      volatile __local int* scan,
-                      __private int*        work_element_out,
-                      __private int*        within_element_id,
-                      const int             num_distribute,
-                      const uint            lid) {
+int wd_assign_blocked(__local int*   work_sum,
+                      __local int*   work_offsets,
+                      __local int*   scan,
+                      __private int* work_element_out,
+                      __private int* within_element_id,
+                      const int      num_distribute,
+                      const uint     lid) {
     const int limit = wd_assign_prepare(work_sum, work_offsets, scan, work_element_out, num_distribute, lid);
 
     int out_elements = WD_MAX_ELEMENTS_PER_THREAD_OUT;
@@ -316,11 +316,11 @@ WD_ASSIGN_KERNEL(wd_assign_blocked_kernel, wd_assign_blocked)
 
 #undef WD_ASSIGN_KERNEL
 
-int wd_work_available(volatile __local int* work_sum) {
+int wd_work_available(__local int* work_sum) {
     return work_sum[LM_ADDR(WD_THREADS * WD_ELEMENTS_PER_THREAD_IN)];
 }
 
-void wd_remove_work(volatile __local int* work_sum, const int amount, const uint lid) {
+void wd_remove_work(__local int* work_sum, const int amount, const uint lid) {
     for (uint i = 0; i < WD_ELEMENTS_PER_THREAD_IN; ++i) {
         const uint slot = lid + i * WD_THREADS;
         work_sum[LM_ADDR(slot + 1u)] = max(0, work_sum[LM_ADDR(slot + 1u)] - amount);
