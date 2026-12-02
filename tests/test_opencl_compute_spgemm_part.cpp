@@ -2527,4 +2527,128 @@ TEST(OpenCLMxmComputeSpgemmPart, ScanMaxAndUnpaddedLinearSmemSizing) {
     EXPECT_EQ(bytes, 15040u);
 }
 
+TEST(OpenCLMxmComputeSpgemmPart, AccumulatesSmallMultiRowChunksUpToTempItemsPerBlock) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    const uint wave_size = accelerator->get_wave_size();
+    ASSERT_GE(wave_size, 8u);
+    ASSERT_LE(wave_size, accelerator->get_max_wgs());
+
+    auto config                       = make_config<int>();
+    config.threads                    = wave_size;
+    config.nnz_per_thread             = 4u;
+    config.input_elements_per_thread  = 1u;
+    config.retain_elements_per_thread = 1u;
+    config.merge_max_path_options     = 1u;
+
+    const uint        first_rows = wave_size / 2u;
+    const uint        rows       = first_rows + 2u;
+    std::vector<uint> offsets_a(rows + 1u, 0u);
+    std::vector<uint> indices_a;
+    std::vector<int>  values_a;
+    for (uint r = 0u; r < first_rows; ++r) {
+        offsets_a[r] = static_cast<uint>(indices_a.size());
+        for (uint k = 0u; k < 4u; ++k) {
+            indices_a.push_back(r);
+            values_a.push_back(1);
+        }
+    }
+    offsets_a[first_rows] = static_cast<uint>(indices_a.size());
+    indices_a.push_back(first_rows);
+    values_a.push_back(2);
+    offsets_a[first_rows + 1u] = static_cast<uint>(indices_a.size());
+    indices_a.push_back(first_rows + 1u);
+    values_a.push_back(3);
+    offsets_a[rows] = static_cast<uint>(indices_a.size());
+
+    std::vector<uint> offsets_b(rows + 1u, 0u);
+    std::vector<uint> indices_b(rows, 0u);
+    std::vector<int>  values_b(rows, 0);
+    for (uint r = 0u; r < rows; ++r) {
+        offsets_b[r] = r;
+        indices_b[r] = r;
+        values_b[r]  = 1;
+    }
+    offsets_b[rows] = rows;
+
+    const RunResult result = run_kernel<int>(offsets_a, indices_a, values_a,
+                                             offsets_b, indices_b, values_b,
+                                             0u, rows - 1u, rows, 0u, 0u, config);
+    ASSERT_EQ(result.completion[0], kDone);
+    ASSERT_EQ(result.run_flags[0], 0u);
+    // Iteration 1 deduplicates to wave_size / 2 < CSP_TEMP_ITEMS_PER_BLOCK, so both iterations flush in 1 chunk.
+    ASSERT_EQ(result.pointer_alloc, 1u);
+    const ChunkInfo chunk = find_chunk(result, 0u, false);
+    EXPECT_EQ(chunk.num, rows);
+    for (uint r = 0u; r < rows; ++r) {
+        EXPECT_EQ(result.row_counts[r], 1u);
+    }
+}
+
+TEST(OpenCLMxmComputeSpgemmPart, InteriorRowsWriteDirectRowCountsAcrossMultiBatchChunk) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
+    const uint wave_size = accelerator->get_wave_size();
+    ASSERT_LE(wave_size, accelerator->get_max_wgs());
+
+    auto config                       = make_config<int>();
+    config.threads                    = wave_size;
+    config.nnz_per_thread             = 4u;
+    config.input_elements_per_thread  = 4u;
+    config.retain_elements_per_thread = 1u;
+
+    const uint batch_items = config.threads * config.retain_elements_per_thread;
+    // 5 rows spanning > 2 batches: row 0 (min), rows 1..3 (strictly interior), row 4 (max)
+    const std::vector<uint> row_lens  = {3u, batch_items + 2u, batch_items / 2u + 1u, 4u, 2u};
+    const uint              rows      = static_cast<uint>(row_lens.size());
+    const std::vector<uint> offsets_a = {0u, 1u, 2u, 3u, 4u, 5u};
+    const std::vector<uint> indices_a = {0u, 1u, 2u, 3u, 4u};
+    const std::vector<int>  values_a  = {1, 2, 3, 4, 5};
+    std::vector<uint>       offsets_b(rows + 1u, 0u);
+    std::vector<uint>       indices_b;
+    std::vector<int>        values_b;
+    uint                    max_col = 0u;
+    for (uint r = 0u; r < rows; ++r) {
+        offsets_b[r] = static_cast<uint>(indices_b.size());
+        for (uint c = 0u; c < row_lens[r]; ++c) {
+            indices_b.push_back(c);
+            values_b.push_back(static_cast<int>(c + 1u));
+            max_col = std::max(max_col, c);
+        }
+    }
+    offsets_b[rows] = static_cast<uint>(indices_b.size());
+    offsets_b.resize(max_col + 2u, offsets_b[rows]);
+
+    auto&          queue      = accelerator->get_queue_default();
+    constexpr uint pool_bytes = 16384u;
+    auto           buffers    = make_buffers<int>(queue, config, offsets_a, indices_a, values_a,
+                                                  offsets_b, indices_b, values_b, 0u, rows - 1u,
+                                                  1000u, 0u, 0u, pool_bytes, kPointerCapacity, kOutputRows);
+
+    // Pre-seed boundary rows (0, 4) and interior rows (1..3): boundary rows must atomic_add,
+    // while strictly interior rows must overwrite directly with rcount.
+    std::vector<uint> seed_counts(kOutputRows, 0u);
+    seed_counts[0] = 100u;
+    seed_counts[1] = 999u;
+    seed_counts[2] = 999u;
+    seed_counts[3] = 999u;
+    seed_counts[4] = 200u;
+    queue.enqueueWriteBuffer(buffers.output_row_count, CL_TRUE, 0,
+                             seed_counts.size() * sizeof(uint), seed_counts.data());
+
+    ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, buffers), spla::Status::Ok);
+    const RunResult result = read_result(queue, config, buffers, pool_bytes, kPointerCapacity, kOutputRows);
+    ASSERT_EQ(result.completion[0], kDone);
+    ASSERT_EQ(result.run_flags[0], 0u);
+    ASSERT_EQ(result.pointer_alloc, 1u);
+
+    EXPECT_EQ(result.row_counts[0], 100u + row_lens[0]);
+    EXPECT_EQ(result.row_counts[1], row_lens[1]);
+    EXPECT_EQ(result.row_counts[2], row_lens[2]);
+    EXPECT_EQ(result.row_counts[3], row_lens[3]);
+    EXPECT_EQ(result.row_counts[4], 200u + row_lens[4]);
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE

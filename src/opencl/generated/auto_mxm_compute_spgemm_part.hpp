@@ -2319,7 +2319,8 @@ static uint csp_find_direct_row_between(__local CspCommon* common, const uint pr
 }
 
 // Streams [start, start + emitted) directly from register entries[i] through comb.current in
-// CSP_TEMP_ITEMS_PER_BLOCK batches, capturing min/max rows and first/last row counts in parallel.
+// CSP_TEMP_ITEMS_PER_BLOCK batches, capturing min/max rows before streaming so strictly interior
+// rows publish output_row_count[row] directly without atomic_add.
 static inline int csp_emit_chunk_range(__local CspCommon*          common,
                                        __private const SacEntry*   entries,
                                        const uint                  key_col_bits,
@@ -2365,6 +2366,27 @@ static inline int csp_emit_chunk_range(__local CspCommon*          common,
             chunk_counter[group]     = common->chunk_counter;
         }
     }
+    #pragma unroll
+    for (uint i = 0u; i < CSP_MERGE_ELEMENTS_PER_THREAD; ++i) {
+        const uint state = entries[i].state;
+        if (entries[i].index == (SacKey) -1 || (state & 0x1u) == 0u) {
+            continue;
+        }
+        const uint poffset = spla_sac_memoffset(state);
+        if (poffset == start || poffset + 1u == emitted_end) {
+            const CspIndex              local_row   = (CspIndex) (entries[i].index >> key_col_bits);
+            const AROW_ENCODED_ROW_TYPE encoded_row = (AROW_ENCODED_ROW_TYPE) (common->min_row + local_row);
+            if (poffset == start) {
+                common->min_broken_row = encoded_row;
+            }
+            if (poffset + 1u == emitted_end) {
+                common->max_broken_row  = encoded_row;
+                common->emit_last_count = (state & CSP_SAC_ROW_END_FLAG) != 0u
+                                                  ? (state >> CSP_SAC_ROW_COUNT_SHIFT)
+                                                  : 0u;
+            }
+        }
+    }
     barrier(CLK_LOCAL_MEM_FENCE);
 
     if (common->chunk_start_offset == CHUNK_INVALID_OFFSET) {
@@ -2397,10 +2419,6 @@ static inline int csp_emit_chunk_range(__local CspCommon*          common,
                 common->comb.current.col_ids[pwrite]         = common->min_col + local_col;
                 common->comb.current.values[pwrite]          = entries[i].value;
                 common->temp.emit.row_counts[LM_ADDR(pwrite)] = row_cnt;
-                // Capture min_broken_row at writeout == 0 before the batch barrier so all batches compare safely.
-                if (written == start && pwrite == 0u) {
-                    common->min_broken_row = encoded_row;
-                }
             }
         }
         barrier(CLK_LOCAL_MEM_FENCE);
@@ -2414,16 +2432,16 @@ static inline int csp_emit_chunk_range(__local CspCommon*          common,
                 const uint                rcount      = common->temp.emit.row_counts[LM_ADDR(slot)];
                 val_start[writeout]                   = common->comb.current.values[slot];
                 index_start[writeout]                 = (ChunkIndex) common->comb.current.col_ids[slot];
-                if (writeout == emitted - 1u) {
-                    common->max_broken_row  = encoded_row;
-                    common->emit_last_count = rcount;
-                }
                 if (rcount != 0u) {
                     if (common->emit_first_count == 0u && encoded_row == common->min_broken_row) {
                         common->emit_first_count = rcount;
                     }
                     if (row < rows) {
-                        atomic_add(output_row_count + row, rcount);
+                        if (encoded_row != common->min_broken_row && encoded_row != common->max_broken_row) {
+                            output_row_count[row] = rcount;
+                        } else {
+                            atomic_add(output_row_count + row, rcount);
+                        }
                     }
                 }
             }
@@ -2885,8 +2903,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         barrier(CLK_LOCAL_MEM_FENCE);
 
         const int workavailable = wd_work_available(common.work_sum);
-        const int emit_now      = common.temp_data >= CSP_TEMP_ITEMS_PER_BLOCK || workavailable <= 0 ||
-                             common.last_row_count < common.temp_data;
+        const int emit_now      = common.temp_data >= CSP_TEMP_ITEMS_PER_BLOCK || workavailable <= 0;
 
         if (emit_now != 0) {
             const uint emit_total = workavailable > 0 && common.last_row_count < CSP_TEMP_ITEMS_PER_BLOCK

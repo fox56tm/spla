@@ -51,7 +51,7 @@
 
 ---
 
-### S3: Merge trailing radix-sort pass barrier, unroll inner loops, and pad `SAC_EXCHANGE_ADDR` for `>= 4`
+### S3: Merge trailing radix-sort pass barrier, unroll inner loops, and pad `SAC_EXCHANGE_ADDR` for `>= 4` [done 04b6c151]
 
 **Code:**
 - `src/opencl/kernels/block_radix_sort.cl`:

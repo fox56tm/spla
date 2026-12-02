@@ -456,8 +456,9 @@ namespace spla {
         }
 
         /**
-         * @brief Dispatches `spla_mxm_compute_spgemm_part_kernel` with non-aliasing (`restrict`) read-only A/B inputs
-         * and barrier-synchronized local scratch.
+         * @brief Dispatches `spla_mxm_compute_spgemm_part_kernel` with non-aliasing (`restrict`) read-only A/B inputs,
+         * barrier-synchronized local scratch, chunk accumulation up to `CSP_TEMP_ITEMS_PER_BLOCK`, and direct
+         * non-atomic `output_row_count` writes for strictly interior rows.
          */
         static inline Status compute_spgemm_part(cl::CommandQueue&               queue,
                                                  const ComputeSpgemmPartConfig&  config,
