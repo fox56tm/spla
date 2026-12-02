@@ -759,6 +759,7 @@ TEST(sort_and_combine, combine_entries_uses_subgroups_warp_scan_smem) {
     const std::string sac_src = source_sort_and_combine_device;
 
     EXPECT_NE(sac_src.find("cl_khr_subgroups"), std::string::npos);
+    EXPECT_NE(sac_src.find("#ifdef cl_khr_subgroups"), std::string::npos);
     EXPECT_NE(sac_src.find("sub_group_barrier(CLK_LOCAL_MEM_FENCE)"), std::string::npos);
     EXPECT_NE(sac_src.find("scratch->scan.part_states[sg_id]"), std::string::npos);
     EXPECT_NE(sac_src.find("SPLA_HAS_SUBGROUPS"), std::string::npos);
@@ -769,6 +770,9 @@ TEST(sort_and_combine, combine_multi_subgroup_and_fallback_equivalence) {
     if (!ensure_opencl()) {
         GTEST_SKIP() << "OpenCL accelerator is not available";
     }
+
+    const auto* accelerator = spla::get_acc_cl();
+    ASSERT_NE(accelerator, nullptr);
 
     const auto plus_cpu = [](std::int32_t a, std::int32_t b) { return a + b; };
     for (const uint threads : {32u, 64u, 128u, 256u}) {
@@ -800,6 +804,14 @@ TEST(sort_and_combine, combine_multi_subgroup_and_fallback_equivalence) {
         EXPECT_EQ(default_res.keys, fallback_res.keys);
         EXPECT_EQ(default_res.values, fallback_res.values);
         EXPECT_EQ(default_res.states, fallback_res.states);
+
+        if (accelerator->has_subgroups()) {
+            const auto subgroup_res = run_device_helper_case<std::uint32_t, std::int32_t>(config, combine_config, keys, values, 1);
+            EXPECT_EQ(subgroup_res.count, default_res.count);
+            EXPECT_EQ(subgroup_res.keys, default_res.keys);
+            EXPECT_EQ(subgroup_res.values, default_res.values);
+            EXPECT_EQ(subgroup_res.states, default_res.states);
+        }
     }
 
     const auto                  config64 = make_sort_config(64, 64u, 4u, 14u);

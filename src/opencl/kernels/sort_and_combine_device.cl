@@ -5,7 +5,9 @@
 #include "common_func.cl"
 
 #if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
+#ifdef cl_khr_subgroups
 #pragma OPENCL EXTENSION cl_khr_subgroups : enable
+#endif
 #endif
 
 #if SAC_KEY_BITS == 64

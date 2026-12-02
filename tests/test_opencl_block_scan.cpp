@@ -3,9 +3,11 @@
 #include <spla.hpp>
 
 #include <opencl/cl_block_scan.hpp>
+#include <opencl/generated/auto_block_scan.hpp>
 #include <opencl/generated/auto_work_distribution.hpp>
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <vector>
@@ -287,6 +289,102 @@ TEST(block_scan, subgroup_detection_and_program_builder) {
     int has_subgroups_flag = -1;
     queue.enqueueReadBuffer(out_buf, CL_TRUE, 0, sizeof(int), &has_subgroups_flag);
     EXPECT_EQ(has_subgroups_flag, accelerator->has_subgroups() ? 1 : 0);
+
+    const std::string block_scan_src = source_block_scan;
+    EXPECT_NE(block_scan_src.find("#ifdef cl_khr_subgroups"), std::string::npos);
+
+    struct CLNameVersionProbe {
+        cl_version version;
+        char       name[64];
+    };
+    const auto query_name_versions = [](cl_device_id dev, cl_device_info param) {
+        std::size_t bytes = 0;
+        if (::clGetDeviceInfo(dev, param, 0, nullptr, &bytes) != CL_SUCCESS ||
+            bytes < sizeof(CLNameVersionProbe) ||
+            (bytes % sizeof(CLNameVersionProbe)) != 0) {
+            return std::vector<CLNameVersionProbe>{};
+        }
+        std::vector<CLNameVersionProbe> entries(bytes / sizeof(CLNameVersionProbe));
+        if (::clGetDeviceInfo(dev, param, bytes, entries.data(), nullptr) != CL_SUCCESS) {
+            return std::vector<CLNameVersionProbe>{};
+        }
+        return entries;
+    };
+
+    const cl_device_id dev                 = accelerator->get_device()();
+    const auto         all_clc_versions    = query_name_versions(dev, 0x1066 /* CL_DEVICE_OPENCL_C_ALL_VERSIONS */);
+    bool               reports_opencl_c_30 = false;
+    for (const auto& ver : all_clc_versions) {
+        if (CL_VERSION_MAJOR(ver.version) >= 3) {
+            reports_opencl_c_30 = true;
+            break;
+        }
+    }
+    if (reports_opencl_c_30) {
+        EXPECT_GE(accelerator->get_opencl_c_major(), 3u);
+    }
+
+    const auto clc_features           = query_name_versions(dev, 0x106F /* CL_DEVICE_OPENCL_C_FEATURES */);
+    bool       has_opencl_c_subgroups = false;
+    for (const auto& feature : clc_features) {
+        if (std::strncmp(feature.name, "__opencl_c_subgroups", sizeof(feature.name)) == 0) {
+            has_opencl_c_subgroups = true;
+            break;
+        }
+    }
+    cl_uint max_num_sub_groups = 0;
+    if (reports_opencl_c_30 && has_opencl_c_subgroups &&
+        ::clGetDeviceInfo(dev, 0x105C /* CL_DEVICE_MAX_NUM_SUB_GROUPS */, sizeof(cl_uint), &max_num_sub_groups, nullptr) ==
+                CL_SUCCESS &&
+        max_num_sub_groups > 0) {
+        EXPECT_TRUE(accelerator->has_subgroups());
+        EXPECT_EQ(has_subgroups_flag, 1);
+    }
+
+    if (accelerator->has_subgroups()) {
+        spla::CLProgramBuilder explicit_builder;
+        explicit_builder.set_name("probe_subgroups_enabled")
+                .add_define("SPLA_HAS_SUBGROUPS", 1)
+                .set_source(kProbeSource)
+                .acquire();
+
+        auto explicit_kernel = explicit_builder.make_kernel("probe_subgroups");
+        explicit_kernel.setArg(0, out_buf);
+        queue.enqueueNDRangeKernel(explicit_kernel, cl::NDRange(), cl::NDRange(1), cl::NDRange(1));
+        queue.enqueueReadBuffer(out_buf, CL_TRUE, 0, sizeof(int), &has_subgroups_flag);
+        EXPECT_EQ(has_subgroups_flag, 1);
+
+        const uint       scan_threads = std::min<uint>(64u, accelerator->get_max_wgs());
+        const uint       scan_size    = scan_threads * 4u;
+        std::vector<int> scan_input(scan_size);
+        for (uint i = 0; i < scan_size; ++i) {
+            scan_input[i] = static_cast<int>((i % 7u) + 1u);
+        }
+        cl::Buffer in_scan_buf(accelerator->get_context(),
+                               CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
+                               scan_size * sizeof(int),
+                               scan_input.data());
+        cl::Buffer out_scan_buf(accelerator->get_context(), CL_MEM_WRITE_ONLY, scan_size * sizeof(int));
+
+        spla::CLProgramBuilder scan_builder;
+        scan_builder.set_name("block_scan_subgroups_enabled")
+                .add_define("SPLA_HAS_SUBGROUPS", 1)
+                .add_define("BS_THREADS", static_cast<int>(scan_threads))
+                .add_define("BS_SIZE", static_cast<int>(scan_size))
+                .add_define("WARP_SIZE", static_cast<int>(accelerator->get_wave_size()))
+                .add_define("LM_NUM_MEM_BANKS", static_cast<int>(accelerator->get_num_of_mem_banks()))
+                .set_source(source_block_scan)
+                .acquire();
+
+        auto scan_kernel = scan_builder.make_kernel("spla_block_scan_sum_int_kernel");
+        scan_kernel.setArg(0, in_scan_buf);
+        scan_kernel.setArg(1, out_scan_buf);
+        queue.enqueueNDRangeKernel(scan_kernel, cl::NDRange(), cl::NDRange(scan_threads), cl::NDRange(scan_threads));
+
+        std::vector<int> scan_output(scan_size, 0);
+        queue.enqueueReadBuffer(out_scan_buf, CL_TRUE, 0, scan_size * sizeof(int), scan_output.data());
+        EXPECT_EQ(scan_output, exclusive_sum(scan_input));
+    }
 
     spla::CLProgramBuilder fallback_builder;
     fallback_builder.set_name("probe_subgroups_fallback")

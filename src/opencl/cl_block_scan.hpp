@@ -50,7 +50,7 @@ namespace spla {
         }
 
         /**
-         * @brief Runs block-level exclusive scan on int buffer (BlockScanWarpScans when cl_khr_subgroups is available, else 2-level BlockScanRaking).
+         * @brief Runs block-level exclusive scan on int buffer (BlockScanWarpScans when OpenCL 2.x cl_khr_subgroups or OpenCL 3.0 __opencl_c_subgroups is available, else 2-level BlockScanRaking).
          */
         static inline Status run_block_scan_int(cl::CommandQueue&      queue,
                                                 const BlockScanConfig& config,

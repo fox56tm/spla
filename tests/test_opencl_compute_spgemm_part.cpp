@@ -2297,6 +2297,8 @@ TEST(OpenCLMxmComputeSpgemmPart, SubgroupAndFallbackEquivalenceWithDirectSplit) 
     ASSERT_NE(accelerator, nullptr);
     ASSERT_GE(accelerator->get_max_wgs(), kThreads);
 
+    EXPECT_NE(std::string(source_mxm_compute_spgemm_part).find("#ifdef cl_khr_subgroups"), std::string::npos);
+
     const auto limits = spla::cl_mxm::current_compute_spgemm_part_limits();
     auto       config = make_config<int>();
 
@@ -2313,64 +2315,71 @@ TEST(OpenCLMxmComputeSpgemmPart, SubgroupAndFallbackEquivalenceWithDirectSplit) 
     ASSERT_EQ(default_result.completion[0], kDone);
     ASSERT_EQ(default_result.run_flags[0], 0u);
 
-    auto& queue   = accelerator->get_queue_default();
-    auto  buffers = make_buffers<int>(queue, config, offsets_a, indices_a, values_a,
-                                      offsets_b, indices_b, values_b, 0u, 3u, 3u, 0u, 0u);
-    ASSERT_EQ(spla::cl_mxm::validate_compute_spgemm_part_config(config, limits, buffers.rows, buffers.cols),
-              spla::Status::Ok);
-    ASSERT_EQ(spla::cl_mxm::validate_compute_spgemm_part_buffers(config, buffers), spla::Status::Ok);
+    auto&      queue              = accelerator->get_queue_default();
+    const auto run_with_subgroups = [&](int has_subgroups) {
+        auto buffers = make_buffers<int>(queue, config, offsets_a, indices_a, values_a,
+                                         offsets_b, indices_b, values_b, 0u, 3u, 3u, 0u, 0u);
+        EXPECT_EQ(spla::cl_mxm::validate_compute_spgemm_part_config(config, limits, buffers.rows, buffers.cols),
+                  spla::Status::Ok);
+        EXPECT_EQ(spla::cl_mxm::validate_compute_spgemm_part_buffers(config, buffers), spla::Status::Ok);
 
-    spla::CLProgramBuilder builder;
-    builder.add_define("SPLA_HAS_SUBGROUPS", 0);
-    spla::cl_mxm::setup_compute_spgemm_part_builder(builder, config, limits, buffers.rows, buffers.cols).acquire();
-    auto kernel = builder.make_kernel("spla_mxm_compute_spgemm_part_kernel");
-    kernel.setArg(0, buffers.values_a);
-    kernel.setArg(1, buffers.indices_a);
-    kernel.setArg(2, buffers.offsets_a);
-    kernel.setArg(3, buffers.values_b);
-    kernel.setArg(4, buffers.indices_b);
-    kernel.setArg(5, buffers.offsets_b);
-    kernel.setArg(6, buffers.starting_ids);
-    kernel.setArg(7, buffers.nnz);
-    kernel.setArg(8, buffers.rows);
-    kernel.setArg(9, buffers.chunks);
-    kernel.setArg(10, buffers.chunk_alloc);
-    kernel.setArg(11, buffers.chunk_worst_case);
-    kernel.setArg(12, buffers.chunk_size);
-    kernel.setArg(13, buffers.chunks_pointers);
-    kernel.setArg(14, buffers.chunk_pointer_alloc);
-    kernel.setArg(15, buffers.chunk_pointer_capacity);
-    kernel.setArg(16, buffers.output_row_count);
-    kernel.setArg(17, buffers.output_row_list_heads);
-    kernel.setArg(18, buffers.output_row_chunk_count);
-    kernel.setArg(19, buffers.shared_rows_tracker);
-    kernel.setArg(20, buffers.shared_rows_alloc);
-    kernel.setArg(21, buffers.expected_row_overlap);
-    kernel.setArg(22, buffers.expected_row_overlap_inv);
-    kernel.setArg(23, buffers.run_flags);
-    kernel.setArg(24, buffers.completion_status);
-    kernel.setArg(25, buffers.chunk_counter);
-    kernel.setArg(26, buffers.chunk_pointer_position);
-    kernel.setArg(27, buffers.direct_indices_base);
-    kernel.setArg(28, buffers.direct_values_base);
-    kernel.setArg(29, spla::cl_mxm::csp_cut_off(config, buffers.cut_off));
-    kernel.setArg(30, config.status_mask);
-    kernel.setArg(31, buffers.segment);
+        spla::CLProgramBuilder builder;
+        builder.add_define("SPLA_HAS_SUBGROUPS", has_subgroups);
+        spla::cl_mxm::setup_compute_spgemm_part_builder(builder, config, limits, buffers.rows, buffers.cols).acquire();
+        auto kernel = builder.make_kernel("spla_mxm_compute_spgemm_part_kernel");
+        kernel.setArg(0, buffers.values_a);
+        kernel.setArg(1, buffers.indices_a);
+        kernel.setArg(2, buffers.offsets_a);
+        kernel.setArg(3, buffers.values_b);
+        kernel.setArg(4, buffers.indices_b);
+        kernel.setArg(5, buffers.offsets_b);
+        kernel.setArg(6, buffers.starting_ids);
+        kernel.setArg(7, buffers.nnz);
+        kernel.setArg(8, buffers.rows);
+        kernel.setArg(9, buffers.chunks);
+        kernel.setArg(10, buffers.chunk_alloc);
+        kernel.setArg(11, buffers.chunk_worst_case);
+        kernel.setArg(12, buffers.chunk_size);
+        kernel.setArg(13, buffers.chunks_pointers);
+        kernel.setArg(14, buffers.chunk_pointer_alloc);
+        kernel.setArg(15, buffers.chunk_pointer_capacity);
+        kernel.setArg(16, buffers.output_row_count);
+        kernel.setArg(17, buffers.output_row_list_heads);
+        kernel.setArg(18, buffers.output_row_chunk_count);
+        kernel.setArg(19, buffers.shared_rows_tracker);
+        kernel.setArg(20, buffers.shared_rows_alloc);
+        kernel.setArg(21, buffers.expected_row_overlap);
+        kernel.setArg(22, buffers.expected_row_overlap_inv);
+        kernel.setArg(23, buffers.run_flags);
+        kernel.setArg(24, buffers.completion_status);
+        kernel.setArg(25, buffers.chunk_counter);
+        kernel.setArg(26, buffers.chunk_pointer_position);
+        kernel.setArg(27, buffers.direct_indices_base);
+        kernel.setArg(28, buffers.direct_values_base);
+        kernel.setArg(29, spla::cl_mxm::csp_cut_off(config, buffers.cut_off));
+        kernel.setArg(30, config.status_mask);
+        kernel.setArg(31, buffers.segment);
 
-    const auto block_count = spla::cl_mxm::compute_spgemm_part_block_count(config, buffers.nnz_count);
-    queue.enqueueNDRangeKernel(kernel,
-                               cl::NullRange,
-                               cl::NDRange(static_cast<std::size_t>(block_count) * config.threads),
-                               cl::NDRange(config.threads));
+        const auto block_count = spla::cl_mxm::compute_spgemm_part_block_count(config, buffers.nnz_count);
+        queue.enqueueNDRangeKernel(kernel,
+                                   cl::NullRange,
+                                   cl::NDRange(static_cast<std::size_t>(block_count) * config.threads),
+                                   cl::NDRange(config.threads));
 
-    const RunResult fallback_result = read_result(queue, config, buffers, kPoolBytes, kPointerCapacity, kOutputRows);
-    EXPECT_EQ(fallback_result.completion, default_result.completion);
-    EXPECT_EQ(fallback_result.run_flags, default_result.run_flags);
-    EXPECT_EQ(fallback_result.pointer_alloc, default_result.pointer_alloc);
-    EXPECT_EQ(fallback_result.chunk_alloc, default_result.chunk_alloc);
-    EXPECT_EQ(fallback_result.row_counts, default_result.row_counts);
-    EXPECT_EQ(fallback_result.row_chunk_counts, default_result.row_chunk_counts);
-    EXPECT_EQ(fallback_result.pool, default_result.pool);
+        const RunResult actual = read_result(queue, config, buffers, kPoolBytes, kPointerCapacity, kOutputRows);
+        EXPECT_EQ(actual.completion, default_result.completion);
+        EXPECT_EQ(actual.run_flags, default_result.run_flags);
+        EXPECT_EQ(actual.pointer_alloc, default_result.pointer_alloc);
+        EXPECT_EQ(actual.chunk_alloc, default_result.chunk_alloc);
+        EXPECT_EQ(actual.row_counts, default_result.row_counts);
+        EXPECT_EQ(actual.row_chunk_counts, default_result.row_chunk_counts);
+        EXPECT_EQ(actual.pool, default_result.pool);
+    };
+
+    run_with_subgroups(0);
+    if (accelerator->has_subgroups()) {
+        run_with_subgroups(1);
+    }
 }
 
 TEST(OpenCLMxmComputeSpgemmPart, MultiBatchStreamingFirstCountAndSplitBoundary) {

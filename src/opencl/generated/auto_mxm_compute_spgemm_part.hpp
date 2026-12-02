@@ -296,7 +296,9 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
 #endif
 
 #if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
+#ifdef cl_khr_subgroups
 #pragma OPENCL EXTENSION cl_khr_subgroups : enable
+#endif
 #endif
 
 #define SPLA_BLOCK_SCAN_RAKING_THREADS 32u
@@ -1442,7 +1444,9 @@ static inline void spla_mxm_update_max_value_array_full_local(__local UPDATE_VAL
 #endif
 
 #if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
+#ifdef cl_khr_subgroups
 #pragma OPENCL EXTENSION cl_khr_subgroups : enable
+#endif
 #endif
 
 #if SAC_KEY_BITS == 64
@@ -2162,7 +2166,9 @@ __kernel void wd_consumer_smoke_kernel(__global const int* g_counts,
 }
 
 #if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
-    #pragma OPENCL EXTENSION cl_khr_subgroups : enable
+    #ifdef cl_khr_subgroups
+        #pragma OPENCL EXTENSION cl_khr_subgroups : enable
+    #endif
 #endif
 
 typedef union {

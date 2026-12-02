@@ -541,7 +541,9 @@ static inline bool spla_direct_chunk_alloc(__global uint*  chunk_alloc,
 #endif
 
 #if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
+#ifdef cl_khr_subgroups
 #pragma OPENCL EXTENSION cl_khr_subgroups : enable
+#endif
 #endif
 
 #define SPLA_BLOCK_SCAN_RAKING_THREADS 32u
@@ -1408,7 +1410,9 @@ __kernel void wd_consumer_smoke_kernel(__global const int* g_counts,
 #endif
 
 #if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
+#ifdef cl_khr_subgroups
 #pragma OPENCL EXTENSION cl_khr_subgroups : enable
+#endif
 #endif
 
 #if SAC_KEY_BITS == 64

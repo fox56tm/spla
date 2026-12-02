@@ -32,9 +32,39 @@
 #include <opencl/cl_counter.hpp>
 #include <opencl/cl_program_cache.hpp>
 
+#include <cstring>
 #include <sstream>
 
 namespace spla {
+
+    namespace {
+
+        constexpr cl_device_info kClDeviceMaxNumSubGroups    = 0x105C;
+        constexpr cl_device_info kClDeviceOpenclCAllVersions = 0x1066;
+        constexpr cl_device_info kClDeviceOpenclCFeatures    = 0x106F;
+
+        struct CLNameVersion {
+            cl_version version;
+            char       name[64];
+        };
+
+        std::vector<CLNameVersion> query_device_name_versions(cl_device_id device, cl_device_info param) {
+            std::size_t bytes = 0;
+            if (::clGetDeviceInfo(device, param, 0, nullptr, &bytes) != CL_SUCCESS ||
+                bytes < sizeof(CLNameVersion) ||
+                (bytes % sizeof(CLNameVersion)) != 0) {
+                return {};
+            }
+
+            std::vector<CLNameVersion> entries(bytes / sizeof(CLNameVersion));
+            if (::clGetDeviceInfo(device, param, bytes, entries.data(), nullptr) != CL_SUCCESS) {
+                return {};
+            }
+
+            return entries;
+        }
+
+    }// namespace
 
     CLAccelerator::CLAccelerator()  = default;
     CLAccelerator::~CLAccelerator() = default;
@@ -189,6 +219,16 @@ namespace spla {
             }
         }
 
+        const auto all_clc_versions = query_device_name_versions(m_device(), kClDeviceOpenclCAllVersions);
+        for (const auto& entry : all_clc_versions) {
+            const uint major = static_cast<uint>(CL_VERSION_MAJOR(entry.version));
+            const uint minor = static_cast<uint>(CL_VERSION_MINOR(entry.version));
+            if (major > m_opencl_c_major || (major == m_opencl_c_major && minor > m_opencl_c_minor)) {
+                m_opencl_c_major = major;
+                m_opencl_c_minor = minor;
+            }
+        }
+
         const std::string  extensions = m_device.getInfo<CL_DEVICE_EXTENSIONS>();
         std::istringstream ext_stream(extensions);
         std::string        ext_token;
@@ -199,7 +239,29 @@ namespace spla {
                 break;
             }
         }
-        m_has_subgroups = has_khr_subgroups && (m_opencl_c_major > 2 || (m_opencl_c_major == 2 && m_opencl_c_minor >= 0));
+
+        const auto clc_features           = query_device_name_versions(m_device(), kClDeviceOpenclCFeatures);
+        bool       has_opencl_c_subgroups = false;
+        for (const auto& feature : clc_features) {
+            if (std::strncmp(feature.name, "__opencl_c_subgroups", sizeof(feature.name)) == 0) {
+                has_opencl_c_subgroups = true;
+                break;
+            }
+        }
+
+        cl_uint      max_num_sub_groups = 0;
+        const cl_int max_sg_status      = ::clGetDeviceInfo(m_device(),
+                                                            kClDeviceMaxNumSubGroups,
+                                                            sizeof(cl_uint),
+                                                            &max_num_sub_groups,
+                                                            nullptr);
+        const bool   max_subgroups_ok   = (max_sg_status != CL_SUCCESS) || (max_num_sub_groups > 0);
+
+        const bool supports_clc_20_plus = m_opencl_c_major > 2 || (m_opencl_c_major == 2 && m_opencl_c_minor >= 0);
+        const bool supports_clc_30_plus = m_opencl_c_major >= 3;
+        m_has_subgroups                 = max_subgroups_ok &&
+                          ((supports_clc_20_plus && has_khr_subgroups) ||
+                           (supports_clc_30_plus && has_opencl_c_subgroups));
 
         std::stringstream desc;
         desc << "OpenCL Acc " << m_platform.getInfo<CL_PLATFORM_NAME>()

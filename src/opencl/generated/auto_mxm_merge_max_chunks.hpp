@@ -195,7 +195,9 @@ uint lower_bound_local(const uint          x,
 #endif
 
 #if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
+#ifdef cl_khr_subgroups
 #pragma OPENCL EXTENSION cl_khr_subgroups : enable
+#endif
 #endif
 
 #define SPLA_BLOCK_SCAN_RAKING_THREADS 32u
@@ -1472,7 +1474,9 @@ __kernel void wd_consumer_smoke_kernel(__global const int* g_counts,
 
 
 #if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
+#ifdef cl_khr_subgroups
 #pragma OPENCL EXTENSION cl_khr_subgroups : enable
+#endif
 #endif
 
 #if SAC_KEY_BITS == 64

@@ -101,11 +101,11 @@ namespace spla {
         [[nodiscard]] bool               is_amd() const { return m_is_amd; }
         [[nodiscard]] bool               is_intel() const { return m_is_intel; }
         [[nodiscard]] bool               is_img() const { return m_is_img; }
-        /** @return True if device supports OpenCL C >= 2.0 and cl_khr_subgroups */
+        /** @return True if device supports subgroups (OpenCL C >= 2.0 with cl_khr_subgroups, or OpenCL C >= 3.0 with __opencl_c_subgroups) */
         [[nodiscard]] bool has_subgroups() const { return m_has_subgroups; }
-        /** @return Supported OpenCL C major version */
+        /** @return Highest supported OpenCL C major version (including OpenCL 3.0+ from CL_DEVICE_OPENCL_C_ALL_VERSIONS) */
         [[nodiscard]] uint get_opencl_c_major() const { return m_opencl_c_major; }
-        /** @return Supported OpenCL C minor version */
+        /** @return Highest supported OpenCL C minor version */
         [[nodiscard]] uint get_opencl_c_minor() const { return m_opencl_c_minor; }
 
     private:

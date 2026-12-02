@@ -150,7 +150,9 @@ typedef uint CspIndex;
 #include "work_distribution.cl"
 
 #if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
-    #pragma OPENCL EXTENSION cl_khr_subgroups : enable
+    #ifdef cl_khr_subgroups
+        #pragma OPENCL EXTENSION cl_khr_subgroups : enable
+    #endif
 #endif
 
 typedef union {
