@@ -2316,7 +2316,7 @@ TEST(OpenCLMxmComputeSpgemmPart, SubgroupAndFallbackEquivalenceWithDirectSplit) 
     ASSERT_EQ(default_result.run_flags[0], 0u);
 
     auto&      queue              = accelerator->get_queue_default();
-    const auto run_with_subgroups = [&](int has_subgroups) {
+    const auto run_with_subgroups = [&](int has_subgroups, int has_shuffle_relative) {
         auto buffers = make_buffers<int>(queue, config, offsets_a, indices_a, values_a,
                                          offsets_b, indices_b, values_b, 0u, 3u, 3u, 0u, 0u);
         EXPECT_EQ(spla::cl_mxm::validate_compute_spgemm_part_config(config, limits, buffers.rows, buffers.cols),
@@ -2325,6 +2325,7 @@ TEST(OpenCLMxmComputeSpgemmPart, SubgroupAndFallbackEquivalenceWithDirectSplit) 
 
         spla::CLProgramBuilder builder;
         builder.add_define("SPLA_HAS_SUBGROUPS", has_subgroups);
+        builder.add_define("SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE", has_shuffle_relative);
         spla::cl_mxm::setup_compute_spgemm_part_builder(builder, config, limits, buffers.rows, buffers.cols).acquire();
         auto kernel = builder.make_kernel("spla_mxm_compute_spgemm_part_kernel");
         kernel.setArg(0, buffers.values_a);
@@ -2376,9 +2377,12 @@ TEST(OpenCLMxmComputeSpgemmPart, SubgroupAndFallbackEquivalenceWithDirectSplit) 
         EXPECT_EQ(actual.pool, default_result.pool);
     };
 
-    run_with_subgroups(0);
+    run_with_subgroups(0, 0);
     if (accelerator->has_subgroups()) {
-        run_with_subgroups(1);
+        run_with_subgroups(1, 0);
+        if (accelerator->has_subgroup_shuffle_relative()) {
+            run_with_subgroups(1, 1);
+        }
     }
 }
 

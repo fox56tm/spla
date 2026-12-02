@@ -73,7 +73,7 @@
 
 ---
 
-### S4: Accumulate chunks up to `CSP_TEMP_ITEMS_PER_BLOCK` and skip `atomic_add` on strictly interior rows
+### S4: Accumulate chunks up to `CSP_TEMP_ITEMS_PER_BLOCK` and skip `atomic_add` on strictly interior rows [done b3246531]
 
 **Code:**
 - `src/opencl/kernels/mxm_compute_spgemm_part.cl`:
@@ -93,7 +93,7 @@
 
 ---
 
-### S5: Detect `cl_khr_subgroup_shuffle_relative` and use register-only `sub_group_shuffle_up` scan in `spla_sac_combine_entries`
+### S5: Detect `cl_khr_subgroup_shuffle_relative` and use register-only `sub_group_shuffle_up` scan in `spla_sac_combine_entries` [done]
 
 **Code:**
 - `src/opencl/cl_accelerator.hpp` & `src/opencl/cl_accelerator.cpp`:

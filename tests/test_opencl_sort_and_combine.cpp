@@ -255,7 +255,8 @@ static CombineRunResult<Key, Value> run_device_helper_case(const SortAndCombineC
                                                            const SortAndCombineCombineConfig& combine_config,
                                                            const std::vector<Key>&            keys,
                                                            const std::vector<Value>&          values,
-                                                           int                                force_has_subgroups = -1) {
+                                                           int                                force_has_subgroups        = -1,
+                                                           int                                force_has_shuffle_relative = -1) {
     auto*      accelerator = spla::get_acc_cl();
     auto&      queue       = accelerator->get_queue_default();
     auto       context     = queue.getInfo<CL_QUEUE_CONTEXT>();
@@ -272,6 +273,9 @@ static CombineRunResult<Key, Value> run_device_helper_case(const SortAndCombineC
     spla::CLProgramBuilder builder;
     if (force_has_subgroups >= 0) {
         builder.add_define("SPLA_HAS_SUBGROUPS", force_has_subgroups);
+    }
+    if (force_has_shuffle_relative >= 0) {
+        builder.add_define("SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE", force_has_shuffle_relative);
     }
     builder.set_name("sort_and_combine_device_helper_test")
             .add_define("SAC_KEY_BITS", static_cast<int>(config.key_bits))
@@ -770,6 +774,9 @@ TEST(sort_and_combine, combine_entries_uses_subgroups_warp_scan_smem) {
     EXPECT_NE(sac_src.find("SAC_SCAN_PART_SLOTS"), std::string::npos);
     EXPECT_NE(sac_src.find("SAC_ELEMENTS_PER_THREAD >= 4"), std::string::npos);
     EXPECT_NE(sac_src.find("_Pragma(\"unroll\")"), std::string::npos);
+    EXPECT_NE(sac_src.find("SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE"), std::string::npos);
+    EXPECT_NE(sac_src.find("cl_khr_subgroup_shuffle_relative"), std::string::npos);
+    EXPECT_NE(sac_src.find("sub_group_shuffle_up"), std::string::npos);
 }
 
 TEST(sort_and_combine, combine_multi_subgroup_and_fallback_equivalence) {
@@ -812,11 +819,21 @@ TEST(sort_and_combine, combine_multi_subgroup_and_fallback_equivalence) {
         EXPECT_EQ(default_res.states, fallback_res.states);
 
         if (accelerator->has_subgroups()) {
-            const auto subgroup_res = run_device_helper_case<std::uint32_t, std::int32_t>(config, combine_config, keys, values, 1);
-            EXPECT_EQ(subgroup_res.count, default_res.count);
-            EXPECT_EQ(subgroup_res.keys, default_res.keys);
-            EXPECT_EQ(subgroup_res.values, default_res.values);
-            EXPECT_EQ(subgroup_res.states, default_res.states);
+            const auto subgroup_slm_res = run_device_helper_case<std::uint32_t, std::int32_t>(
+                    config, combine_config, keys, values, 1, 0);
+            EXPECT_EQ(subgroup_slm_res.count, default_res.count);
+            EXPECT_EQ(subgroup_slm_res.keys, default_res.keys);
+            EXPECT_EQ(subgroup_slm_res.values, default_res.values);
+            EXPECT_EQ(subgroup_slm_res.states, default_res.states);
+
+            if (accelerator->has_subgroup_shuffle_relative()) {
+                const auto subgroup_shfl_res = run_device_helper_case<std::uint32_t, std::int32_t>(
+                        config, combine_config, keys, values, 1, 1);
+                EXPECT_EQ(subgroup_shfl_res.count, default_res.count);
+                EXPECT_EQ(subgroup_shfl_res.keys, default_res.keys);
+                EXPECT_EQ(subgroup_shfl_res.values, default_res.values);
+                EXPECT_EQ(subgroup_shfl_res.states, default_res.states);
+            }
         }
     }
 
@@ -835,7 +852,7 @@ TEST(sort_and_combine, combine_multi_subgroup_and_fallback_equivalence) {
     }
     const auto split64    = run_combine_case(config64, combine64, spla::PLUS_INT, keys64, values64, plus_cpu, std::int32_t(0));
     const auto default64  = run_device_helper_case<std::uint64_t, std::int32_t>(config64, combine64, keys64, values64);
-    const auto fallback64 = run_device_helper_case<std::uint64_t, std::int32_t>(config64, combine64, keys64, values64, 0);
+    const auto fallback64 = run_device_helper_case<std::uint64_t, std::int32_t>(config64, combine64, keys64, values64, 0, 0);
     expect_combine_result(config64, combine64, keys64, values64, plus_cpu, std::int32_t(0), split64);
     EXPECT_EQ(default64.count, split64.count);
     EXPECT_EQ(default64.keys, split64.keys);
@@ -845,6 +862,51 @@ TEST(sort_and_combine, combine_multi_subgroup_and_fallback_equivalence) {
     EXPECT_EQ(fallback64.keys, split64.keys);
     EXPECT_EQ(fallback64.values, split64.values);
     EXPECT_EQ(fallback64.states, split64.states);
+
+    if (accelerator->has_subgroups()) {
+        const auto slm64 = run_device_helper_case<std::uint64_t, std::int32_t>(config64, combine64, keys64, values64, 1, 0);
+        EXPECT_EQ(slm64.count, split64.count);
+        EXPECT_EQ(slm64.keys, split64.keys);
+        EXPECT_EQ(slm64.values, split64.values);
+        EXPECT_EQ(slm64.states, split64.states);
+        if (accelerator->has_subgroup_shuffle_relative()) {
+            const auto shfl64 = run_device_helper_case<std::uint64_t, std::int32_t>(config64, combine64, keys64, values64, 1, 1);
+            EXPECT_EQ(shfl64.count, split64.count);
+            EXPECT_EQ(shfl64.keys, split64.keys);
+            EXPECT_EQ(shfl64.values, split64.values);
+            EXPECT_EQ(shfl64.states, split64.states);
+        }
+    }
+
+    // Verify 64-bit ulong and 32-bit float values under subgroup shuffle-up scan
+    if (accelerator->has_subgroups() && accelerator->has_subgroup_shuffle_relative()) {
+        const auto                 config_ulong = make_sort_config(32, 32u, 4u, 14u, SortAndCombineValueType::ULong);
+        const auto                 slots_u      = sac_tile_slots(config_ulong);
+        std::vector<std::uint32_t> keys_u(slots_u);
+        std::vector<std::uint64_t> vals_u(slots_u);
+        for (std::size_t i = 0; i < slots_u; ++i) {
+            keys_u[i] = static_cast<std::uint32_t>(((i / 5u) << combine64.col_bits) | ((i * 3u) % 7u));
+            vals_u[i] = (1ULL << 40u) + static_cast<std::uint64_t>(i + 1u);
+        }
+        const auto shfl_u = run_device_helper_case<std::uint32_t, std::uint64_t>(config_ulong, combine64, keys_u, vals_u, 1, 1);
+        const auto slm_u  = run_device_helper_case<std::uint32_t, std::uint64_t>(config_ulong, combine64, keys_u, vals_u, 1, 0);
+        EXPECT_EQ(shfl_u.count, slm_u.count);
+        EXPECT_EQ(shfl_u.keys, slm_u.keys);
+        EXPECT_EQ(shfl_u.values, slm_u.values);
+        EXPECT_EQ(shfl_u.states, slm_u.states);
+
+        const auto         config_flt = make_sort_config(32, 32u, 4u, 14u, SortAndCombineValueType::Float);
+        std::vector<float> vals_f(slots_u);
+        for (std::size_t i = 0; i < slots_u; ++i) {
+            vals_f[i] = static_cast<float>(i + 1u) * 0.5f;
+        }
+        const auto shfl_f = run_device_helper_case<std::uint32_t, float>(config_flt, combine64, keys_u, vals_f, 1, 1);
+        const auto slm_f  = run_device_helper_case<std::uint32_t, float>(config_flt, combine64, keys_u, vals_f, 1, 0);
+        EXPECT_EQ(shfl_f.count, slm_f.count);
+        EXPECT_EQ(shfl_f.keys, slm_f.keys);
+        EXPECT_EQ(shfl_f.values, slm_f.values);
+        EXPECT_EQ(shfl_f.states, slm_f.states);
+    }
 }
 
 SPLA_GTEST_MAIN_WITH_FINALIZE

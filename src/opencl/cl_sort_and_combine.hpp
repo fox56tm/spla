@@ -124,7 +124,8 @@ namespace spla {
         /**
          * @brief Computes local-memory bytes reserved for `SacScratch::scan` (at least `2 * threads + 1`
          * `SacEntry` tuples, covering `states/indices/values[SAC_THREADS]` plus `part_*[SAC_SCAN_PART_SLOTS]`
-         * used by both the `SPLA_HAS_SUBGROUPS == 1` `WarpScanSmem`/`BlockScanWarpScans` path and the
+         * used by the `SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE == 1` register-only `sub_group_shuffle_up` path,
+         * the `SPLA_HAS_SUBGROUPS == 1` `WarpScanSmem`/`BlockScanWarpScans` SLM path, and the
          * `SPLA_HAS_SUBGROUPS == 0` 2-level raking fallback).
          */
         static inline std::size_t sac_scan_local_bytes(const SortAndCombineConfig& config) {

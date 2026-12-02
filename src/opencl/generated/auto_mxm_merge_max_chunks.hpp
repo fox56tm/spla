@@ -1486,6 +1486,11 @@ __kernel void wd_consumer_smoke_kernel(__global const int* g_counts,
 #ifdef cl_khr_subgroups
 #pragma OPENCL EXTENSION cl_khr_subgroups : enable
 #endif
+#if defined(SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE) && (SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE == 1)
+#ifdef cl_khr_subgroup_shuffle_relative
+#pragma OPENCL EXTENSION cl_khr_subgroup_shuffle_relative : enable
+#endif
+#endif
 #endif
 
 #if SAC_KEY_BITS == 64
@@ -1621,6 +1626,23 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
     const uint num_sg  = get_num_sub_groups();
 
     SacEntry partial = aggregate;
+#if defined(SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE) && (SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE == 1)
+    // Register-only intra-subgroup inclusive scan via cl_khr_subgroup_shuffle_relative (no SLM or sub_group_barrier).
+    for (uint step = 0u; (1u << step) < sg_size; ++step) {
+        const uint           offset     = 1u << step;
+        const uint           shfl_state = sub_group_shuffle_up(partial.state, offset);
+        const SacKey         shfl_index = sub_group_shuffle_up(partial.index, offset);
+        const SAC_VALUE_TYPE shfl_value = sub_group_shuffle_up(partial.value, offset);
+        if (sg_lid >= offset) {
+            const SacEntry addend = spla_sac_make_entry(shfl_state, shfl_index, shfl_value);
+            partial               = spla_sac_combine_op(addend, partial, col_bits, dynamic_col_bits);
+        }
+    }
+    const uint           prev_state     = sub_group_shuffle_up(partial.state, 1u);
+    const SacKey         prev_index     = sub_group_shuffle_up(partial.index, 1u);
+    const SAC_VALUE_TYPE prev_value     = sub_group_shuffle_up(partial.value, 1u);
+    const SacEntry       lane_exclusive = spla_sac_make_entry(prev_state, prev_index, prev_value);
+#else
     for (uint step = 0u; (1u << step) < sg_size; ++step) {
         const uint offset = 1u << step;
         scratch->scan.states[thread_id]  = partial.state;
@@ -1639,6 +1661,7 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
     scratch->scan.states[thread_id]  = partial.state;
     scratch->scan.indices[thread_id] = partial.index;
     scratch->scan.values[thread_id]  = partial.value;
+#endif
     if (sg_lid == sg_size - 1u) {
         scratch->scan.part_states[sg_id]  = partial.state;
         scratch->scan.part_indices[sg_id] = partial.index;
@@ -1662,9 +1685,11 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
 
     SacEntry running = entries[0];
     if (sg_lid > 0u) {
+#if !(defined(SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE) && (SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE == 1))
         const SacEntry lane_exclusive = spla_sac_make_entry(scratch->scan.states[thread_id - 1u],
                                                             scratch->scan.indices[thread_id - 1u],
                                                             scratch->scan.values[thread_id - 1u]);
+#endif
         const SacEntry seed = sg_id == 0u
                                     ? lane_exclusive
                                     : spla_sac_combine_op(sg_prefix, lane_exclusive, col_bits, dynamic_col_bits);

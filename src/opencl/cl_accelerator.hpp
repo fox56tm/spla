@@ -103,6 +103,8 @@ namespace spla {
         [[nodiscard]] bool               is_img() const { return m_is_img; }
         /** @return True if device supports subgroups (OpenCL C >= 2.0 with cl_khr_subgroups, or OpenCL C >= 3.0 with __opencl_c_subgroups) */
         [[nodiscard]] bool has_subgroups() const { return m_has_subgroups; }
+        /** @return True if device supports subgroups and `cl_khr_subgroup_shuffle_relative` (`sub_group_shuffle_up`) */
+        [[nodiscard]] bool has_subgroup_shuffle_relative() const { return m_has_subgroup_shuffle_relative; }
         /** @return Highest supported OpenCL C major version (including OpenCL 3.0+ from CL_DEVICE_OPENCL_C_ALL_VERSIONS) */
         [[nodiscard]] uint get_opencl_c_major() const { return m_opencl_c_major; }
         /** @return Highest supported OpenCL C minor version */
@@ -123,21 +125,22 @@ namespace spla {
         std::string m_suffix = "__cl";
         std::string m_vendor_name;
         std::string m_vendor_code;
-        uint        m_vendor_id        = 0;
-        uint        m_max_cu           = 0;
-        uint        m_max_wgs          = 0;
-        uint        m_max_local_mem    = 0;
-        uint        m_addr_align       = 128;
-        uint        m_default_wgs      = 64;
-        uint        m_wave_size        = 32;
-        uint        m_num_of_mem_banks = 32;
-        bool        m_is_nvidia        = false;
-        bool        m_is_amd           = false;
-        bool        m_is_intel         = false;
-        bool        m_is_img           = false;
-        uint        m_opencl_c_major   = 1;
-        uint        m_opencl_c_minor   = 2;
-        bool        m_has_subgroups    = false;
+        uint        m_vendor_id                     = 0;
+        uint        m_max_cu                        = 0;
+        uint        m_max_wgs                       = 0;
+        uint        m_max_local_mem                 = 0;
+        uint        m_addr_align                    = 128;
+        uint        m_default_wgs                   = 64;
+        uint        m_wave_size                     = 32;
+        uint        m_num_of_mem_banks              = 32;
+        bool        m_is_nvidia                     = false;
+        bool        m_is_amd                        = false;
+        bool        m_is_intel                      = false;
+        bool        m_is_img                        = false;
+        uint        m_opencl_c_major                = 1;
+        uint        m_opencl_c_minor                = 2;
+        bool        m_has_subgroups                 = false;
+        bool        m_has_subgroup_shuffle_relative = false;
 
         ankerl::svector<cl::CommandQueue, 2> m_queues;
     };

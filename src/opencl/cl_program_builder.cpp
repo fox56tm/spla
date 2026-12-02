@@ -70,23 +70,33 @@ namespace spla {
         CLAccelerator*  acc   = get_acc_cl();
         CLProgramCache* cache = acc->get_cache();
 
-        bool has_subgroups_define = false;
-        bool use_subgroups        = false;
+        bool has_subgroups_define   = false;
+        bool use_subgroups          = false;
+        bool has_shuffle_rel_define = false;
+        bool use_shuffle_rel        = false;
         for (const auto& entry : m_defines) {
             if (entry.first == "SPLA_HAS_SUBGROUPS") {
                 has_subgroups_define = true;
                 use_subgroups        = (entry.second == "1");
-                break;
+            } else if (entry.first == "SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE") {
+                has_shuffle_rel_define = true;
+                use_shuffle_rel        = (entry.second == "1");
             }
         }
         if (!has_subgroups_define) {
             use_subgroups = acc->has_subgroups();
+        }
+        if (!has_shuffle_rel_define) {
+            use_shuffle_rel = use_subgroups && acc->has_subgroup_shuffle_relative();
         }
 
         std::stringstream cache_key;
         cache_key << m_name;
         if (!has_subgroups_define) {
             cache_key << "SPLA_HAS_SUBGROUPS" << (use_subgroups ? "1" : "0");
+        }
+        if (!has_shuffle_rel_define) {
+            cache_key << "SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE" << (use_shuffle_rel ? "1" : "0");
         }
         for (auto& entry : m_defines) cache_key << entry.first << entry.second;
         for (auto& entry : m_functions) cache_key << entry.first << entry.second->get_name();
@@ -104,6 +114,9 @@ namespace spla {
 
         if (!has_subgroups_define) {
             builder << "#define SPLA_HAS_SUBGROUPS " << (use_subgroups ? "1" : "0") << "\n";
+        }
+        if (!has_shuffle_rel_define) {
+            builder << "#define SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE " << (use_shuffle_rel ? "1" : "0") << "\n";
         }
         for (const auto& define : m_defines) {
             builder << "#define " << define.first << " " << define.second << "\n";

@@ -193,9 +193,10 @@ namespace spla {
             m_wave_size   = 8;
         }
 
-        m_opencl_c_major = 1;
-        m_opencl_c_minor = 2;
-        m_has_subgroups  = false;
+        m_opencl_c_major                = 1;
+        m_opencl_c_minor                = 2;
+        m_has_subgroups                 = false;
+        m_has_subgroup_shuffle_relative = false;
 
         const std::string opencl_c_ver = m_device.getInfo<CL_DEVICE_OPENCL_C_VERSION>();
         const std::size_t prefix_pos   = opencl_c_ver.find("OpenCL C ");
@@ -232,11 +233,13 @@ namespace spla {
         const std::string  extensions = m_device.getInfo<CL_DEVICE_EXTENSIONS>();
         std::istringstream ext_stream(extensions);
         std::string        ext_token;
-        bool               has_khr_subgroups = false;
+        bool               has_khr_subgroups                 = false;
+        bool               has_khr_subgroup_shuffle_relative = false;
         while (ext_stream >> ext_token) {
             if (ext_token == "cl_khr_subgroups") {
                 has_khr_subgroups = true;
-                break;
+            } else if (ext_token == "cl_khr_subgroup_shuffle_relative") {
+                has_khr_subgroup_shuffle_relative = true;
             }
         }
 
@@ -262,6 +265,7 @@ namespace spla {
         m_has_subgroups                 = max_subgroups_ok &&
                           ((supports_clc_20_plus && has_khr_subgroups) ||
                            (supports_clc_30_plus && has_opencl_c_subgroups));
+        m_has_subgroup_shuffle_relative = m_has_subgroups && has_khr_subgroup_shuffle_relative;
 
         std::stringstream desc;
         desc << "OpenCL Acc " << m_platform.getInfo<CL_PLATFORM_NAME>()
@@ -271,7 +275,8 @@ namespace spla {
              << " wave:" << m_wave_size
              << " mwgs:" << m_max_wgs
              << " clc:" << m_opencl_c_major << "." << m_opencl_c_minor
-             << " subgroups:" << (m_has_subgroups ? 1 : 0);
+             << " subgroups:" << (m_has_subgroups ? 1 : 0)
+             << " sg_shuffle_rel:" << (m_has_subgroup_shuffle_relative ? 1 : 0);
 
         m_description = desc.str();
 
