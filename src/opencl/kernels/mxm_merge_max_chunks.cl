@@ -260,7 +260,7 @@ typedef struct {
 } MxMMergeMaxChunksSample;
 
 typedef struct {
-    int work_sum[LM_SIZE(MMC_THREADS + 1u)];
+    int work_sum[MMC_THREADS + 1u];
     int scan_sum[LM_SIZE(WD_SCAN_SUM_SIZE)];
     int work_offsets[LM_SIZE(MMC_TILE)];
     int scan_max[LM_SIZE(MMC_TILE)];

@@ -2509,4 +2509,22 @@ TEST(OpenCLMxmComputeSpgemmPart, RestrictAndNonVolatileLocalKernelSignatures) {
     EXPECT_EQ(csp_src.find("volatile __local CspCommon"), std::string::npos);
 }
 
+TEST(OpenCLMxmComputeSpgemmPart, ScanMaxAndUnpaddedLinearSmemSizing) {
+    const std::string csp_src(source_mxm_compute_spgemm_part);
+    EXPECT_NE(csp_src.find("#define CSP_COMBINE_SCAN_ITEMS        (CSP_THREADS + 1u)"), std::string::npos);
+    EXPECT_NE(csp_src.find("CspIndex              a_col_ids[CSP_NNZ_PER_BLOCK];"), std::string::npos);
+    EXPECT_NE(csp_src.find("CSP_LEFT_TYPE         a_values[CSP_NNZ_PER_BLOCK];"), std::string::npos);
+    EXPECT_NE(csp_src.find("int                   work_sum[CSP_NNZ_PER_BLOCK + 1u];"), std::string::npos);
+
+    spla::cl_mxm::ComputeSpgemmPartLimits limits;
+    limits.max_wgs       = 256u;
+    limits.max_local_mem = 65536u;
+    limits.mem_banks     = 32u;
+    limits.wave_size     = 32u;
+    limits.max_cu        = 8u;
+    const auto config    = make_config<int>();
+    const auto bytes     = spla::cl_mxm::compute_spgemm_part_local_memory_bytes(config, limits, 16u, 4u);
+    EXPECT_EQ(bytes, 15040u);
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE

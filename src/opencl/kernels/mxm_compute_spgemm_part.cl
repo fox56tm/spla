@@ -98,7 +98,7 @@ typedef uint CspIndex;
 #else
     #define CSP_CURRENT_ROW_SLOTS CSP_TEMP_ITEMS_PER_BLOCK
 #endif
-#define CSP_COMBINE_SCAN_ITEMS        512u
+#define CSP_COMBINE_SCAN_ITEMS        (CSP_THREADS + 1u)
 #define CSP_MERGE_ELEMENTS_PER_THREAD CSP_COMBINE_ELEMENTS_PER_THREAD
 #define CSP_SAC_ROW_END_FLAG          0x10000u
 #define CSP_SAC_ROW_COUNT_SHIFT       17u
@@ -157,9 +157,9 @@ typedef uint CspIndex;
 
 typedef union {
     struct {
-        AROW_ENCODED_ROW_TYPE row_ids[LM_SIZE(CSP_CURRENT_ROW_SLOTS)];
-        CspIndex              col_ids[LM_SIZE(CSP_TEMP_ITEMS_PER_BLOCK)];
-        CSP_VALUE_TYPE        values[LM_SIZE(CSP_TEMP_ITEMS_PER_BLOCK)];
+        AROW_ENCODED_ROW_TYPE row_ids[CSP_CURRENT_ROW_SLOTS];
+        CspIndex              col_ids[CSP_TEMP_ITEMS_PER_BLOCK];
+        CSP_VALUE_TYPE        values[CSP_TEMP_ITEMS_PER_BLOCK];
     } current;
     struct {
         uint direct_flags[LM_SIZE(CSP_NNZ_PER_BLOCK)];
@@ -191,11 +191,11 @@ typedef union {
 typedef struct {
     AROW_INDEX_TYPE       arow_row_ids[LM_SIZE(CSP_NNZ_PER_BLOCK)];
     AROW_REFERENCE_TYPE   arow_references[LM_SIZE(CSP_NNZ_PER_BLOCK)];
-    CspIndex              a_col_ids[LM_SIZE(CSP_NNZ_PER_BLOCK)];
-    CSP_LEFT_TYPE         a_values[LM_SIZE(CSP_NNZ_PER_BLOCK)];
+    CspIndex              a_col_ids[CSP_NNZ_PER_BLOCK];
+    CSP_LEFT_TYPE         a_values[CSP_NNZ_PER_BLOCK];
     CspCombData           comb;
     CspTempMem            temp;
-    int                   work_sum[LM_SIZE(CSP_NNZ_PER_BLOCK + 1u)];
+    int                   work_sum[CSP_NNZ_PER_BLOCK + 1u];
     CspIndex              min_col;
     CspIndex              max_col;
     CspIndex              min_row;
@@ -355,7 +355,6 @@ static inline int csp_emit_chunk_range(__local CspCommon*          common,
             const uint poffset = spla_sac_memoffset(state);
             if (poffset >= written && poffset < batch_end) {
                 const uint                  pwrite      = poffset - written;
-                const uint                  addr        = LM_ADDR(pwrite);
                 const SacKey                index       = entries[i].index;
                 const CspIndex              local_row   = (CspIndex) (index >> key_col_bits);
                 const CspIndex              local_col   = (CspIndex) (index & CSP_KEY_MASK(key_col_bits));
@@ -363,10 +362,10 @@ static inline int csp_emit_chunk_range(__local CspCommon*          common,
                 const uint                  row_cnt     = (state & CSP_SAC_ROW_END_FLAG) != 0u
                                                                   ? (state >> CSP_SAC_ROW_COUNT_SHIFT)
                                                                   : 0u;
-                common->comb.current.row_ids[addr] = encoded_row;
-                common->comb.current.col_ids[addr] = common->min_col + local_col;
-                common->comb.current.values[addr]  = entries[i].value;
-                common->temp.emit.row_counts[addr] = row_cnt;
+                common->comb.current.row_ids[pwrite]         = encoded_row;
+                common->comb.current.col_ids[pwrite]         = common->min_col + local_col;
+                common->comb.current.values[pwrite]          = entries[i].value;
+                common->temp.emit.row_counts[LM_ADDR(pwrite)] = row_cnt;
                 // Capture min_broken_row at writeout == 0 before the batch barrier so all batches compare safely.
                 if (written == start && pwrite == 0u) {
                     common->min_broken_row = encoded_row;
@@ -379,12 +378,11 @@ static inline int csp_emit_chunk_range(__local CspCommon*          common,
             const uint slot     = i * CSP_THREADS + lid;
             const uint writeout = (written - start) + slot;
             if (writeout < emitted) {
-                const uint                addr        = LM_ADDR(slot);
-                const AROW_ENCODED_ROW_TYPE encoded_row = common->comb.current.row_ids[addr];
+                const AROW_ENCODED_ROW_TYPE encoded_row = common->comb.current.row_ids[slot];
                 const uint                row         = (uint) spla_arow_decode_row(common->arow_row_ids, encoded_row);
-                const uint                rcount      = common->temp.emit.row_counts[addr];
-                val_start[writeout]                   = common->comb.current.values[addr];
-                index_start[writeout]                 = (ChunkIndex) common->comb.current.col_ids[addr];
+                const uint                rcount      = common->temp.emit.row_counts[LM_ADDR(slot)];
+                val_start[writeout]                   = common->comb.current.values[slot];
+                index_start[writeout]                 = (ChunkIndex) common->comb.current.col_ids[slot];
                 if (writeout == emitted - 1u) {
                     common->max_broken_row  = encoded_row;
                     common->emit_last_count = rcount;
@@ -570,8 +568,8 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
             const uint global_position = group_nnz_start + position;
             const uint row_valid       = common.comb.setup.direct_flags[LM_ADDR(position)];
             if (row_valid == 0u) {
-                common.a_col_ids[LM_ADDR(position)]               = (CspIndex) -1;
-                common.a_values[LM_ADDR(position)]                = values_a[global_position];
+                common.a_col_ids[position]                        = (CspIndex) -1;
+                common.a_values[position]                         = values_a[global_position];
                 common.comb.setup.direct_flags[LM_ADDR(position)] = 0u;
                 thread_work[i]                                    = 0;
                 continue;
@@ -587,8 +585,8 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                 b_length = 0u;
             }
             const uint direct                                 = b_length >= cut_off ? 1u : 0u;
-            common.a_col_ids[LM_ADDR(position)]               = column;
-            common.a_values[LM_ADDR(position)]                = values_a[global_position];
+            common.a_col_ids[position]                        = column;
+            common.a_values[position]                         = values_a[global_position];
             common.comb.setup.direct_flags[LM_ADDR(position)] = direct;
             thread_work[i]                                    = direct != 0u ? 0 : (int) b_length;
             local_direct_rows += direct;
@@ -602,7 +600,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                 direct_slots[i]   = atomic_add(&common.chunk_pointer_position, 1u);
             }
         } else {
-            common.a_col_ids[LM_ADDR(position)]               = (CspIndex) -1;
+            common.a_col_ids[position]                        = (CspIndex) -1;
             common.comb.setup.direct_flags[LM_ADDR(position)] = 0u;
             thread_work[i]                                    = 0;
         }
@@ -652,7 +650,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                 if (common.comb.setup.direct_flags[LM_ADDR(position)] == 0u) {
                     continue;
                 }
-                const uint                  column         = (uint) common.a_col_ids[LM_ADDR(position)];
+                const uint                  column         = (uint) common.a_col_ids[position];
                 const uint                  b_begin        = offsets_b[column];
                 const uint                  b_num          = offsets_b[column + 1u] - b_begin;
                 const ulong                 indices_offset = (ulong) b_begin * (ulong) sizeof(CspIndex);
@@ -669,7 +667,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                                             (ChunkIndex) row,
                                             indices_offset,
                                             values_offset,
-                                            (CHUNK_MULTIPLIER_TYPE) common.a_values[LM_ADDR(position)],
+                                            (CHUNK_MULTIPLIER_TYPE) common.a_values[position],
                                             sort_key);
                     chunks_pointers[common.pointer_base + direct_slots[i]] =
                             spla_chunk_pack_pointer(common.segment, (uint) direct_offsets[i]);
@@ -706,8 +704,8 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
             const uint target     = is_direct != 0u
                                             ? direct_pos
                                             : common.direct_chunk_rows + (position - direct_pos);
-            common.temp.setup.compact.columns[LM_ADDR(target)] = common.a_col_ids[LM_ADDR(position)];
-            common.temp.setup.compact.values[LM_ADDR(target)]  = common.a_values[LM_ADDR(position)];
+            common.temp.setup.compact.columns[LM_ADDR(target)] = common.a_col_ids[position];
+            common.temp.setup.compact.values[LM_ADDR(target)]  = common.a_values[position];
             common.temp.setup.compact.rows[LM_ADDR(target)] =
                     spla_arow_get_encoded_row(common.arow_row_ids, common.arow_references, position);
             common.temp.setup.compact.work[LM_ADDR(target)] = thread_work[i];
@@ -715,9 +713,9 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         barrier(CLK_LOCAL_MEM_FENCE);
 
         for (uint i = 0u; i < CSP_NNZ_PER_THREAD; ++i) {
-            const uint position                 = lid + i * CSP_THREADS;
-            common.a_col_ids[LM_ADDR(position)] = common.temp.setup.compact.columns[LM_ADDR(position)];
-            common.a_values[LM_ADDR(position)]  = common.temp.setup.compact.values[LM_ADDR(position)];
+            const uint position        = lid + i * CSP_THREADS;
+            common.a_col_ids[position] = common.temp.setup.compact.columns[LM_ADDR(position)];
+            common.a_values[position]  = common.temp.setup.compact.values[LM_ADDR(position)];
             spla_arow_store_encoded_row(common.arow_row_ids, common.arow_references, position,
                                         common.temp.setup.compact.rows[LM_ADDR(position)]);
             thread_work[i] = common.temp.setup.compact.work[LM_ADDR(position)];
@@ -759,20 +757,20 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         for (uint i = 0u; i < CSP_COMBINE_ELEMENTS_PER_THREAD; ++i) {
             if (i < (uint) assigned) {
                 const uint aentry    = (uint) local_entry[i];
-                const uint fetch_row = (uint) common.a_col_ids[LM_ADDR(aentry)];
+                const uint fetch_row = (uint) common.a_col_ids[aentry];
                 const uint b_index   = offsets_b[fetch_row] + (uint) element_b[i];
                 row[i]               = spla_arow_get_encoded_row(common.arow_row_ids,
                                                                  common.arow_references,
                                                                  aentry);
                 col[i]               = (CspIndex) indices_b[b_index];
-                val[i]               = (CSP_VALUE_TYPE) CSP_MUL(common.a_values[LM_ADDR(aentry)], values_b[b_index]);
+                val[i]               = (CSP_VALUE_TYPE) CSP_MUL(common.a_values[aentry], values_b[b_index]);
             } else {
                 const int slot = (int) (i * CSP_THREADS + lid) - ((int) CSP_COMBINE_ITEMS - (int) common.temp_data);
                 if (slot >= 0) {
                     const uint access = (uint) slot;
-                    row[i]            = common.comb.current.row_ids[LM_ADDR(access)];
-                    col[i]            = common.comb.current.col_ids[LM_ADDR(access)];
-                    val[i]            = common.comb.current.values[LM_ADDR(access)];
+                    row[i]            = common.comb.current.row_ids[access];
+                    col[i]            = common.comb.current.col_ids[access];
+                    val[i]            = common.comb.current.values[access];
                     element_b[i]      = 1;
                 } else {
                     element_b[i] = -1;
@@ -904,13 +902,13 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                                               ? (uint) common.max_row
                                               : min((uint) (last_idx >> key_col_bits) + (uint) common.min_row,
                                                     (uint) common.max_row);
-                common.comb.current.row_ids[LM_ADDR(lid + 1u)] = (AROW_ENCODED_ROW_TYPE) last_row;
+                common.comb.current.row_ids[lid + 1u] = (AROW_ENCODED_ROW_TYPE) last_row;
                 if (lid == 0u) {
-                    common.comb.current.row_ids[LM_ADDR(0u)] = (AROW_ENCODED_ROW_TYPE) common.min_row;
+                    common.comb.current.row_ids[0u] = (AROW_ENCODED_ROW_TYPE) common.min_row;
                 }
                 barrier(CLK_LOCAL_MEM_FENCE);
 
-                uint prev_row = (uint) common.comb.current.row_ids[LM_ADDR(lid)];
+                uint prev_row = (uint) common.comb.current.row_ids[lid];
                 #pragma unroll
                 for (uint i = 0u; i < CSP_MERGE_ELEMENTS_PER_THREAD; ++i) {
                     const SacKey idx = entries[i].index;
@@ -1040,13 +1038,12 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                     const uint poffset = spla_sac_memoffset(state);
                     if (poffset >= emitted_total) {
                         const uint     slot      = poffset - emitted_total;
-                        const uint     addr      = LM_ADDR(slot);
                         const SacKey   index     = entries[i].index;
                         const CspIndex local_row = (CspIndex) (index >> key_col_bits);
                         const CspIndex local_col = (CspIndex) (index & CSP_KEY_MASK(key_col_bits));
-                        common.comb.current.row_ids[addr] = (AROW_ENCODED_ROW_TYPE) (common.min_row + local_row);
-                        common.comb.current.col_ids[addr] = common.min_col + local_col;
-                        common.comb.current.values[addr]  = entries[i].value;
+                        common.comb.current.row_ids[slot] = (AROW_ENCODED_ROW_TYPE) (common.min_row + local_row);
+                        common.comb.current.col_ids[slot] = common.min_col + local_col;
+                        common.comb.current.values[slot]  = entries[i].value;
                     }
                 }
             }
@@ -1065,13 +1062,12 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                     continue;
                 }
                 const uint     poffset   = spla_sac_memoffset(state);
-                const uint     addr      = LM_ADDR(poffset);
                 const SacKey   index     = entries[i].index;
                 const CspIndex local_row = (CspIndex) (index >> key_col_bits);
                 const CspIndex local_col = (CspIndex) (index & CSP_KEY_MASK(key_col_bits));
-                common.comb.current.row_ids[addr] = (AROW_ENCODED_ROW_TYPE) (common.min_row + local_row);
-                common.comb.current.col_ids[addr] = common.min_col + local_col;
-                common.comb.current.values[addr]  = entries[i].value;
+                common.comb.current.row_ids[poffset] = (AROW_ENCODED_ROW_TYPE) (common.min_row + local_row);
+                common.comb.current.col_ids[poffset] = common.min_col + local_col;
+                common.comb.current.values[poffset]  = entries[i].value;
             }
         }
 

@@ -2,7 +2,7 @@
 
 ## Subtasks
 
-### S1: Drop `volatile` on `__local` pointers and add `restrict` to read-only `__global const` kernel parameters
+### S1: Drop `volatile` on `__local` pointers and add `restrict` to read-only `__global const` kernel parameters [done f85dca9b]
 
 **Code:**
 - `src/opencl/kernels/block_scan.cl`, `src/opencl/kernels/block_radix_sort.cl`, `src/opencl/kernels/sort_and_combine_device.cl`, `src/opencl/kernels/work_distribution.cl`, `src/opencl/kernels/mxm_compute_spgemm_part.cl`:

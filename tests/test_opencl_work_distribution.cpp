@@ -527,7 +527,7 @@ TEST(config, default_matches_galatic) {
     EXPECT_EQ(work_offsets_slots(config), 384u);
     EXPECT_EQ(scan_sum_pow2(config), 256u);
     EXPECT_EQ(scan_max_pow2(config), 512u);
-    EXPECT_EQ(local_memory_bytes(config), 5812u);
+    EXPECT_EQ(local_memory_bytes(config), 5780u);
     EXPECT_EQ(validate_config(config), spla::Status::Ok);
 }
 

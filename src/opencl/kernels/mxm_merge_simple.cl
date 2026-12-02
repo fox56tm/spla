@@ -72,7 +72,7 @@ typedef struct {
 } MxMMergeSimpleLoad;
 
 typedef struct {
-    int work_sum[LM_SIZE(MS_THREADS * 2u + 1u)];
+    int work_sum[MS_THREADS * 2u + 1u];
     int scan_sum[LM_SIZE(WD_SCAN_SUM_SIZE)];
     int work_offsets[LM_SIZE(MS_THREADS * MS_ELEMENTS_PER_THREAD)];
     int scan_max[LM_SIZE(WD_SCAN_MAX_SIZE)];

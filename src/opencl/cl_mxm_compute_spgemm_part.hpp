@@ -215,7 +215,8 @@ namespace spla {
 
         /**
          * @brief Computes workgroup local-memory footprint for `CspCommon`, aliasing mutually exclusive setup,
-         * work-distribution, sort-and-combine, and CSP_TEMP_ITEMS_PER_BLOCK streaming emit buffers.
+         * work-distribution (`scan_max` sized to `threads + 1`), sort-and-combine, and streaming emit buffers,
+         * with unpadded linear arrays for `a_col_ids`, `a_values`, `comb.current.*`, and `work_sum`.
          */
         static inline std::size_t compute_spgemm_part_local_memory_bytes(const ComputeSpgemmPartConfig& config,
                                                                          const ComputeSpgemmPartLimits& limits,
@@ -226,20 +227,24 @@ namespace spla {
                 return 0u;
             }
 
-            const auto nnz_slots = local_memory_slots(csp_nnz_per_block(config), limits.mem_banks);
-            const auto retain_slots =
-                    local_memory_slots(static_cast<std::size_t>(config.threads) * config.retain_elements_per_thread,
-                                       limits.mem_banks);
+            const auto nnz_raw_slots = static_cast<std::size_t>(csp_nnz_per_block(config));
+            const auto nnz_slots     = local_memory_slots(nnz_raw_slots, limits.mem_banks);
+            const auto retain_raw_slots =
+                    static_cast<std::size_t>(config.threads) * config.retain_elements_per_thread;
+            const auto retain_slots = local_memory_slots(retain_raw_slots, limits.mem_banks);
             const auto stage_slots =
                     local_memory_slots(static_cast<std::size_t>(config.threads) *
                                                csp_combine_elements_per_thread(config),
                                        limits.mem_banks);
+            const auto current_row_slots_raw =
+                    std::max(retain_raw_slots, static_cast<std::size_t>(config.threads) + 1u);
             const auto current_row_slots =
                     std::max(retain_slots,
                              local_memory_slots(static_cast<std::size_t>(config.threads) + 1u,
                                                 limits.mem_banks));
             const auto work_slots = stage_slots;
-            const auto scan_slots = local_memory_slots(512u, limits.mem_banks);
+            const auto scan_slots =
+                    local_memory_slots(static_cast<std::size_t>(config.threads) + 1u, limits.mem_banks);
 
             const auto mode           = compute_spgemm_part_sort_type_mode(config, rows, cols,
                                                                            csp_nnz_per_block(config));
@@ -251,12 +256,13 @@ namespace spla {
                             : index_bytes;
             const auto encoded_row_bytes = mode == 1u ? sizeof(std::uint32_t) : index_bytes;
 
-            const auto flattened_a_bytes = nnz_slots * (2u * index_bytes + reference_bytes +
-                                                        csp_type_bytes(config.left_type));
+            const auto flattened_a_bytes =
+                    nnz_slots * (index_bytes + reference_bytes) +
+                    nnz_raw_slots * (index_bytes + csp_type_bytes(config.left_type));
 
             const auto comb_current_bytes =
-                    current_row_slots * encoded_row_bytes +
-                    retain_slots * (index_bytes + csp_type_bytes(config.value_type));
+                    current_row_slots_raw * encoded_row_bytes +
+                    retain_raw_slots * (index_bytes + csp_type_bytes(config.value_type));
             const auto comb_setup_bytes = nnz_slots * sizeof(std::uint32_t);
             const auto comb_bytes       = std::max(comb_current_bytes, comb_setup_bytes);
 
@@ -271,8 +277,7 @@ namespace spla {
             const auto temp_bytes      = std::max(
                     {temp_setup_bytes, temp_work_dist_bytes, temp_sac_bytes, temp_emit_bytes});
 
-            const auto work_sum_slots = local_memory_slots(
-                    static_cast<std::size_t>(csp_nnz_per_block(config)) + 1u, limits.mem_banks);
+            const auto work_sum_slots = nnz_raw_slots + 1u;
             const auto work_sum_bytes = work_sum_slots * sizeof(std::int32_t);
 
             const auto scalar_bytes = 20u * sizeof(std::uint32_t) + 2u * encoded_row_bytes +

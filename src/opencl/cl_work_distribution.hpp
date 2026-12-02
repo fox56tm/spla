@@ -74,8 +74,12 @@ namespace spla {
             return mem_banks == 0 ? slots : slots + slots / mem_banks;
         }
 
+        /**
+         * @brief Computes workgroup local-memory footprint for `work_distribution.cl`, keeping `work_sum` unpadded
+         * and applying bank-conflict padding to `scan_sum`, `work_offsets`, and `scan_max`.
+         */
         static inline std::size_t local_memory_bytes(const WorkDistributionConfig& config, uint mem_banks = 32) {
-            const std::size_t slots = local_memory_slots(work_sum_slots(config), mem_banks) +
+            const std::size_t slots = work_sum_slots(config) +
                                       local_memory_slots(scan_sum_pow2(config), mem_banks) +
                                       local_memory_slots(work_offsets_slots(config), mem_banks) +
                                       local_memory_slots(scan_max_pow2(config), mem_banks);
