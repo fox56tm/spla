@@ -795,7 +795,7 @@ namespace spla {
                 auto restart_counts       = cl_mxm_uninit_buffer<uint>(allocator, max_restart_slots);
                 auto restart_num_chunks   = cl_mxm_uninit_buffer<uint>(allocator, merge_offsets.shared_rows_max_chunks);
                 auto restart_samples      = cl_mxm_uninit_buffer<uint>(allocator, sample_slots);
-                auto restart_paths        = cl_mxm_uninit_buffer<uint>(allocator, path_slots);
+                auto restart_paths        = cl_mxm_buffer<uint>(allocator, queue, path_slots, 0u);
 
                 auto simple_block_offsets    = cl_mxm_sub_buffer(per_block_offsets,
                                                                  static_cast<std::size_t>(num_shared_rows) * 3u * sizeof(uint),
