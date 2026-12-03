@@ -1,18 +1,15 @@
-# Detailed plan: #316 OpenCL mxm: move output_count and sample_ids to private memory in MergeMaxChunks
+# Detailed plan: #318 Fix nested conditional barriers and SLM OOB write in spla_mxm_merge_max_chunks_kernel
 
 ## Subtasks
 
-### S1: Move `output_count` and `sample_ids` to `__private` per-thread arrays in `mxm_merge_max_chunks.cl` [done]
+### S1: Fix nested conditional barriers in `spla_mmc_load_restart` and OOB SLM write to `common.indexing` [done]
 
 **Code:**
 - `src/opencl/kernels/mxm_merge_max_chunks.cl`:
-  - Remove `output_count` and `sample_ids` from `MxMMergeMaxChunksSample`.
-  - Declare `uint output_count[MMC_LENGTH_SAMPLES_PER_THREAD];` and `uint sample_ids[MMC_LENGTH_SAMPLES_PER_THREAD];` as `__private` per-thread arrays inside `if (!common.completed)` in `spla_mxm_merge_max_chunks_kernel`.
-  - Update all references in `spla_mxm_merge_max_chunks_kernel` from `scratch.sample.output_count[LM_ADDR(...)]` and `scratch.sample.sample_ids[LM_ADDR(...)]` to `output_count[...]` and `sample_ids[...]`.
-  - Add barrier between reading `down_stream_count[lid + 1]` and writing `down_stream_count[lid]` in the propagation loop.
-  - Fix `scratch.sample.paths` / `path_input` indexing to match `spla_mmc_scan_path` blocked layout (`lid * path_items + i`, `path_items = MMC_PATH_SCAN_SIZE / MMC_THREADS`).
-  - Replace `spla_mmc_local_atomic_add` CAS loop (which had `|| previous == updated` and dropped simultaneous equal additions) with `atomic_add(target, value)`.
+  - Load `common.num_chunks = (int) restart_num_chunks[block];` and `common.completed = 0u;` for `lid == 0u` in the `else if (lid == 0u)` branch of the initial metadata setup before `barrier(CLK_LOCAL_MEM_FENCE);` (matching `GALATIC/include/device/acSpGEMM_MergeMaxChunks.cuh` L293-298).
+  - Remove the `lid == 0u` load of `common->num_chunks`/`common->completed`, the `restart_num_chunks` parameter, and both `barrier(CLK_LOCAL_MEM_FENCE)` calls from `spla_mmc_load_restart`, so no barriers remain inside the nested `if (!common.completed) { if (common.restart >= MMC_RESTART_FIRST_ITERATION) { ... } }` branch; the existing `barrier(CLK_LOCAL_MEM_FENCE)` after the `if/else` synchronizes `common` before `spla_mmc_load_samples`.
+  - Guard `common.indexing[i] = payload[0];` with `for (uint i = lid; i < MMC_MAX_CHUNKS; i += MMC_THREADS)` (matching `GALATIC/include/device/acSpGEMM_MergeMaxChunks.cuh` L319-322) so threads `lid = 16..127` do not write out of bounds past `common.indexing` into `scratch`.
 - Regenerate `src/opencl/generated/auto_mxm_merge_max_chunks.hpp` via `python3 generate.py`.
 - `tests/test_opencl_mxm_merge_max_chunks.cpp`:
-  - Add a regression test with larger chunks so sample propagation across workgroup threads exercises `output_count` and `sample_ids` without hanging or corrupting results.
-- Update `tasks/global_plan.md` (`Closes #316` in S1 commit).
+  - Verify existing tests pass on Intel OpenCL Graphics; add/verify a restart + multi-chunk regression test if not already covered.
+- Update `tasks/global_plan.md` (`[done #318]` and `Closes #318` in S1 commit).

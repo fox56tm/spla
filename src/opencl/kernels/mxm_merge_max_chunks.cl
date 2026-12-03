@@ -291,16 +291,9 @@ static void spla_mmc_load_restart(volatile __local MxMMergeMaxChunksCommon* comm
                                   __global const ulong*                   restart_values,
                                   __global const uint*                    restart_value_kind,
                                   __global const MMC_LEFT_TYPE*           restart_multiplier,
-                                  __global const uint*                    restart_num_chunks,
                                   const uint                              block,
                                   const uint                              lid,
                                   const uint                              threads) {
-    if (lid == 0u) {
-        common->num_chunks = (int) restart_num_chunks[block];
-        common->completed  = 0u;
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-
     for (uint wip = lid; wip < (uint) common->num_chunks; wip += threads) {
         const uint slot = block * MMC_MAX_CHUNKS + wip;
         common->element_count[wip] = restart_element_count[slot];
@@ -311,7 +304,6 @@ static void spla_mmc_load_restart(volatile __local MxMMergeMaxChunksCommon* comm
         common->multiplier[wip]    = restart_multiplier[slot];
         common->indexing[wip]      = wip;
     }
-    barrier(CLK_LOCAL_MEM_FENCE);
 }
 
 static void spla_mmc_write_restart(volatile __local MxMMergeMaxChunksCommon* common,
@@ -491,6 +483,9 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
         if (common.restart == MMC_RESTART_OFF) {
             restart_num_chunks[block] = chunk_slots;
         }
+    } else if (lid == 0u) {
+        common.num_chunks = (int) restart_num_chunks[block];
+        common.completed  = 0u;
     }
     barrier(CLK_LOCAL_MEM_FENCE);
 
@@ -508,7 +503,9 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
             keys[0] = (ChunkSortType) ~0;
         }
         spla_mmc_sort_index((__local MmcIndexSortScratch*) &scratch.index_sort, keys, payload, MMC_KEY_BITS, lid);
-        common.indexing[lid] = payload[0];
+        for (uint i = lid; i < MMC_MAX_CHUNKS; i += MMC_THREADS) {
+            common.indexing[i] = payload[0];
+        }
     }
     barrier(CLK_LOCAL_MEM_FENCE);
 
@@ -521,7 +518,6 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
                                   restart_chunk_values,
                                   restart_chunk_values_kind,
                                   restart_multiplier,
-                                  restart_num_chunks,
                                   block,
                                   lid,
                                   MMC_THREADS);

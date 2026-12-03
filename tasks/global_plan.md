@@ -51,6 +51,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T42 | #314 | Fix intra-workgroup `counts`/`scan_sum` race in `spla_mxm_merge_simple_kernel` | [done #314] |
 | T43 | #315 | OpenCL mxm: fix chunk pool estimation and multi-segment row-list pointers | [done #315] |
 | T44 | #316 | OpenCL mxm: move output_count and sample_ids to private memory in MergeMaxChunks | [done #316] |
+| T45 | #318 | Fix nested conditional barriers and SLM OOB write in spla_mxm_merge_max_chunks_kernel | [done #318] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -203,6 +204,8 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T41 was completed on `feature/313-optimize-compute-spgemm-part-and-sac` with `(313-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T42 was completed on `feature/314-fix-merge-simple-counts-race` with `(314-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T43 was completed on `feature/315-multi-segment-row-list-pointers` with `(315-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
+- T44 was completed on `feature/316-merge-max-chunks-private-mem` with `(316-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
+- T45 runs on `feature/318-fix-merge-max-chunks-barriers-slm` with `(318-S<n>)` subtask commits and fast-forward merges into `mxm-opencl`.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.
