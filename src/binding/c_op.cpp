@@ -266,6 +266,9 @@ spla_OpBinary spla_OpBinary_BXOR_UINT() {
 spla_OpBinary spla_OpBinary_MIN_PAIR() {
     return as_ptr<spla_OpBinary_t>(spla::MIN_PAIR.ref_and_get());
 }
+spla_OpBinary spla_OpBinary_PLUS_PAIR() {
+    return as_ptr<spla_OpBinary_t>(spla::PLUS_PAIR.ref_and_get());
+}
 spla_OpBinary spla_OpBinary_MUL_PAIR() {
     return as_ptr<spla_OpBinary_t>(spla::MUL_PAIR.ref_and_get());
 }

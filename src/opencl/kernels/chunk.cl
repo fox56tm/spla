@@ -224,11 +224,6 @@ static inline uint spla_chunk_first_count_cleared(__global const uchar* header) 
     return spla_chunk_first_count(header) & ~(CHUNK_STARTING_OFFSET_FLAG | CHUNK_CONSUMED_FLAG);
 }
 
-static inline CHUNK_VALUE_TYPE spla_chunk_multiplier(__global const uchar* header) {
-    (void)header;
-    return (CHUNK_VALUE_TYPE)1;
-}
-
 static inline int spla_chunk_is_direct(__global const uchar* header) {
     return spla_chunk_last_count(header) == CHUNK_DIRECT_LAST_COUNT;
 }

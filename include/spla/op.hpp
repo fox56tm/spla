@@ -194,6 +194,7 @@ namespace spla {
     SPLA_API extern ref_ptr<OpBinary> BXOR_UINT;
 
     SPLA_API extern ref_ptr<OpBinary> MIN_PAIR;
+    SPLA_API extern ref_ptr<OpBinary> PLUS_PAIR;
     SPLA_API extern ref_ptr<OpBinary> MUL_PAIR;
 
     //////////////////////////////// Select ////////////////////////////////

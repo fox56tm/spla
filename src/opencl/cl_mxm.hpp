@@ -14,6 +14,7 @@
 #include <opencl/cl_formats.hpp>
 #include <opencl/cl_mxm_pipeline.hpp>
 
+#include <cmath>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -32,6 +33,17 @@ namespace spla {
                 text += ".0";
             }
             return text + "f";
+        } else if constexpr (std::is_same<T, Pair>::value) {
+            auto fmt_float = [](float f) -> std::string {
+                if (std::isinf(f)) {
+                    return f < 0.0f ? "-INFINITY" : "INFINITY";
+                }
+                if (std::isnan(f)) {
+                    return "NAN";
+                }
+                return cl_mxm_identity_literal(f);
+            };
+            return "make_pair(" + fmt_float(value.weight) + ", " + std::to_string(value.vertex) + ")";
         } else if constexpr (std::is_same<T, uint>::value) {
             return std::to_string(value) + "u";
         } else {

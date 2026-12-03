@@ -427,7 +427,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
             uint         base      = 0u;
             ulong        index_rel = 0ul;
             ulong        value_rel = 0ul;
-            MMC_LEFT_TYPE multiplier = (MMC_LEFT_TYPE) 1;
+            MMC_LEFT_TYPE multiplier = MMC_ADDITIVE_IDENTITY;
             uint         value_kind  = 1u;
             uint         index_kind  = 0u;
 
@@ -798,7 +798,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
                                                 CHUNK_MULTI_SEGMENT_ARGS);
             } else {
                 keys[i]   = (SacKey) ~0;
-                values[i] = (MMC_VALUE_TYPE) MMC_ADDITIVE_IDENTITY;
+                values[i] = MMC_ADDITIVE_IDENTITY;
             }
         }
         barrier(CLK_LOCAL_MEM_FENCE);

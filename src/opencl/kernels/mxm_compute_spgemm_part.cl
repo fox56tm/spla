@@ -851,7 +851,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                 values[i] = val[i];
             } else {
                 keys[i]   = (SacKey) -1;
-                values[i] = (CSP_VALUE_TYPE) CSP_ADDITIVE_IDENTITY;
+                values[i] = CSP_ADDITIVE_IDENTITY;
             }
         }
 

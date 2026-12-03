@@ -125,6 +125,7 @@ namespace spla {
     ref_ptr<OpBinary> BXOR_UINT;
 
     ref_ptr<OpBinary> MIN_PAIR;
+    ref_ptr<OpBinary> PLUS_PAIR;
     ref_ptr<OpBinary> MUL_PAIR;
 
     //////////////////////////////////////////////////////////////////////////////
@@ -253,14 +254,18 @@ namespace spla {
         DECL_OP_BIN_S(BXOR_UINT, BXOR, T_UINT, { return a ^ b; });
 
         MUL_PAIR = OpBinary::make_pair(
-                "MUL_PAIR", "(a, b) make_pair(a.weight, b.vertex)",
+                "MUL_PAIR", "(struct Pair a, struct Pair b) { return make_pair(a.weight, b.vertex); }",
                 [](Pair a, Pair b) { return Pair(a.weight, b.vertex); });
-        MIN_PAIR = OpBinary::make_pair("MIN_PAIR", "(a, b) min_pair(a, b)",
+        MIN_PAIR = OpBinary::make_pair("MIN_PAIR", "(struct Pair a, struct Pair b) { return min_pair(a, b); }",
                                        [](Pair a, Pair b) {
                                            if (a.weight == b.weight)
                                                return a.vertex < b.vertex ? a : b;
                                            return a.weight < b.weight ? a : b;
                                        });
+        PLUS_PAIR = OpBinary::make_pair("PLUS_PAIR", "(struct Pair a, struct Pair b) { return plus_pair(a, b); }",
+                                        [](Pair a, Pair b) {
+                                            return Pair(a.weight + b.weight, a.vertex + b.vertex);
+                                        });
 
         DECL_OP_SELECT(EQZERO_INT, EQZERO, T_INT, { return a == 0; });
         DECL_OP_SELECT(EQZERO_UINT, EQZERO, T_UINT, { return a == 0; });

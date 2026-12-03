@@ -22,7 +22,8 @@ namespace spla {
             Int   = 0,
             UInt  = 1,
             Float = 2,
-            ULong = 3
+            ULong = 3,
+            Pair  = 4
         };
 
         static inline Status sort_and_combine_value_type(const ref_ptr<Type>&     type,
@@ -39,6 +40,8 @@ namespace spla {
                 result = SortAndCombineValueType::Float;
             } else if (cpp_type == "ulong") {
                 result = SortAndCombineValueType::ULong;
+            } else if (cpp_type == "struct Pair") {
+                result = SortAndCombineValueType::Pair;
             } else {
                 return Status::InvalidArgument;
             }
@@ -92,6 +95,8 @@ namespace spla {
                     return sizeof(float);
                 case SortAndCombineValueType::ULong:
                     return sizeof(std::uint64_t);
+                case SortAndCombineValueType::Pair:
+                    return sizeof(Pair);
                 default:
                     return 0;
             }
@@ -156,6 +161,8 @@ namespace spla {
                             "ULONG", "ulong", "ulong", "64-bit unsigned integer", 100);
                     return type.as<Type>();
                 }
+                case SortAndCombineValueType::Pair:
+                    return PAIR;
                 default:
                     return ref_ptr<Type>();
             }
@@ -181,7 +188,7 @@ namespace spla {
                 return Status::NoAcceleration;
             }
             const auto tile = sac_tile_slots(config);
-            if ((config.key_bits != 32 && config.key_bits != 64) || config.value_type > SortAndCombineValueType::ULong ||
+            if ((config.key_bits != 32 && config.key_bits != 64) || config.value_type > SortAndCombineValueType::Pair ||
                 !sac_is_power_of_two(config.threads) || !sac_is_power_of_two(config.elements_per_thread) ||
                 config.threads > accelerator->get_max_wgs() || tile == 0 || tile > 65535u ||
                 config.sort_bits > config.key_bits || tile > static_cast<std::size_t>(std::numeric_limits<int>::max())) {

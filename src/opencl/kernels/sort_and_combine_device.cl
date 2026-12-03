@@ -99,12 +99,26 @@ static inline int spla_sac_same_row(SacKey a, SacKey b, const uint col_bits, con
                                   : (SAC_SAME_ROW(a, b) ? 1 : 0);
 }
 
+#if defined(SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE) && (SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE == 1)
+static inline SAC_VALUE_TYPE spla_sac_shuffle_up_value(const SAC_VALUE_TYPE val, const uint delta) {
+    union {
+        SAC_VALUE_TYPE v;
+        uint           w[sizeof(SAC_VALUE_TYPE) / sizeof(uint)];
+    } src, dst;
+    src.v = val;
+    for (uint k = 0u; k < (uint) (sizeof(SAC_VALUE_TYPE) / sizeof(uint)); ++k) {
+        dst.w[k] = sub_group_shuffle_up(src.w[k], delta);
+    }
+    return dst.v;
+}
+#endif
+
 static inline SacEntry spla_sac_combine_op(SacEntry a, SacEntry b, const uint col_bits, const uint dynamic_col_bits) {
     const uint new_state =
             (spla_sac_same_row(a.index, b.index, col_bits, dynamic_col_bits) ? (a.state & 0xfffefffeu)
                                                                              : (a.state & 0xfffeu)) +
             b.state;
-    const SAC_VALUE_TYPE addend = SAC_SAME_ELEMENT(a.index, b.index) ? a.value : (SAC_VALUE_TYPE)(SAC_ADDITIVE_IDENTITY);
+    const SAC_VALUE_TYPE addend = SAC_SAME_ELEMENT(a.index, b.index) ? a.value : SAC_ADDITIVE_IDENTITY;
     return spla_sac_make_entry(new_state, b.index, SAC_ADD_VALUES(addend, b.value));
 }
 
@@ -154,7 +168,7 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
         const uint           offset     = 1u << step;
         const uint           shfl_state = sub_group_shuffle_up(partial.state, offset);
         const SacKey         shfl_index = sub_group_shuffle_up(partial.index, offset);
-        const SAC_VALUE_TYPE shfl_value = sub_group_shuffle_up(partial.value, offset);
+        const SAC_VALUE_TYPE shfl_value = spla_sac_shuffle_up_value(partial.value, offset);
         if (sg_lid >= offset) {
             const SacEntry addend = spla_sac_make_entry(shfl_state, shfl_index, shfl_value);
             partial               = spla_sac_combine_op(addend, partial, col_bits, dynamic_col_bits);
@@ -162,7 +176,7 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
     }
     const uint           prev_state     = sub_group_shuffle_up(partial.state, 1u);
     const SacKey         prev_index     = sub_group_shuffle_up(partial.index, 1u);
-    const SAC_VALUE_TYPE prev_value     = sub_group_shuffle_up(partial.value, 1u);
+    const SAC_VALUE_TYPE prev_value     = spla_sac_shuffle_up_value(partial.value, 1u);
     const SacEntry       lane_exclusive = spla_sac_make_entry(prev_state, prev_index, prev_value);
 #else
     for (uint step = 0u; (1u << step) < sg_size; ++step) {

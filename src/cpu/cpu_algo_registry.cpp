@@ -160,6 +160,7 @@ namespace spla {
         g_registry->add(MAKE_KEY_CPU_0("mxm", INT), std::make_shared<Algo_mxm_cpu<T_INT>>());
         g_registry->add(MAKE_KEY_CPU_0("mxm", UINT), std::make_shared<Algo_mxm_cpu<T_UINT>>());
         g_registry->add(MAKE_KEY_CPU_0("mxm", FLOAT), std::make_shared<Algo_mxm_cpu<T_FLOAT>>());
+        g_registry->add(MAKE_KEY_CPU_0("mxm", PAIR), std::make_shared<Algo_mxm_cpu<T_PAIR>>());
 
         // algorithm intersect
         g_registry->add(MAKE_KEY_CPU_0("intersect", INT), std::make_shared<Algo_intersect_cpu<T_INT>>());

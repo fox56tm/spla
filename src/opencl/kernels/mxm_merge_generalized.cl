@@ -346,7 +346,7 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
             ulong      value_rel = 0ul;
             uint       index_kind = 0u;
             uint       value_kind = 1u;
-            MGG_LEFT_TYPE multiplier = (MGG_LEFT_TYPE) 1;
+            MGG_LEFT_TYPE multiplier = MGG_ADDITIVE_IDENTITY;
 
             common.sort_keys[chunk_slots] = spla_chunk_sort_key(header);
 
@@ -618,7 +618,7 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
                                                 CHUNK_MULTI_SEGMENT_ARGS);
             } else {
                 keys[i]   = (SacKey) ~0;
-                values[i] = (MGG_VALUE_TYPE) MGG_ADDITIVE_IDENTITY;
+                values[i] = MGG_ADDITIVE_IDENTITY;
             }
         }
         barrier(CLK_LOCAL_MEM_FENCE);

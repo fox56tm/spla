@@ -292,7 +292,7 @@ __kernel void spla_mxm_merge_simple_kernel(__global const uint*  block_offsets,
             const MS_INDEX_TYPE reduced = column - common.min_column_id[LM_ADDR(source_row[i])];
             keys[i] = ((SacKey) source_row[i] << MS_COL_BITS) | ((SacKey) reduced & column_mask);
         } else {
-            values[i] = (MS_VALUE_TYPE) (MS_ADDITIVE_IDENTITY);
+            values[i] = MS_ADDITIVE_IDENTITY;
             keys[i]   = (SacKey) ~0;
         }
     }

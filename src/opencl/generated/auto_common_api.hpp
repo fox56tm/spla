@@ -25,6 +25,10 @@ struct Pair min_pair(struct Pair a, struct Pair b) {
     return a.weight < b.weight ? a : b;
 }
 
+struct Pair plus_pair(struct Pair a, struct Pair b) {
+    return make_pair(a.weight + b.weight, a.vertex + b.vertex);
+}
+
 int pair_always(struct Pair a) {
     return 1;
 }

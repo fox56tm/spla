@@ -97,6 +97,7 @@ namespace spla {
         g_registry->add(MAKE_KEY_CL_0("mxm", INT), std::make_shared<Algo_mxm_cl<T_INT>>());
         g_registry->add(MAKE_KEY_CL_0("mxm", UINT), std::make_shared<Algo_mxm_cl<T_UINT>>());
         g_registry->add(MAKE_KEY_CL_0("mxm", FLOAT), std::make_shared<Algo_mxm_cl<T_FLOAT>>());
+        g_registry->add(MAKE_KEY_CL_0("mxm", PAIR), std::make_shared<Algo_mxm_cl<T_PAIR>>());
 
         // algorithm mxmT_masked
         g_registry->add(MAKE_KEY_CL_0("mxmT_masked", INT), std::make_shared<Algo_mxmT_masked_cl<T_INT>>());
