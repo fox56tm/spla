@@ -1020,4 +1020,80 @@ TEST(chunk, shared_row_concurrent_list) {
     EXPECT_EQ(offsets, expected);
 }
 
+TEST(chunk, shared_row_multi_segment_pack_and_link) {
+    if (!ensure_opencl() || !has_int64_base_atomics()) {
+        GTEST_SKIP() << "OpenCL 64-bit base atomics are not available";
+    }
+
+    auto*       acc = spla::get_acc_cl();
+    std::string src = source_chunk;
+    src += R"(
+__kernel void test_row_ptr_multi_seg(__global uchar* chunks,
+                                     __global ulong* heads,
+                                     __global uint*  tracker,
+                                     __global uint*  alloc,
+                                     __global uint*  out) {
+    const uint row = 0u;
+    const uint seg1 = 1u;
+    const uint off1 = 0x40u;
+    const ulong prev_ptr = spla_chunk_pack_row_pointer(seg1, off1, 1) | 1ul;
+    heads[row] = prev_ptr;
+
+    spla_chunk_add_potentially_shared_row(row, chunks, 0x80ul, 0, heads, tracker, alloc, 0, 2u);
+
+    const ulong head = heads[row];
+    const ulong next = spla_chunk_read_next_back(spla_chunk_header(chunks, 0x80u));
+    out[0] = spla_chunk_row_pointer_segment(head);
+    out[1] = spla_chunk_row_pointer_offset(head);
+    out[2] = (uint)spla_chunk_row_pointer_is_first(head);
+    out[3] = spla_chunk_row_pointer_segment(next);
+    out[4] = spla_chunk_row_pointer_offset(next);
+    out[5] = (uint)spla_chunk_row_pointer_is_first(next);
+}
+)";
+
+    spla::CLProgramBuilder builder;
+    builder.set_name("test_chunk_multi_seg")
+            .add_type("CHUNK_VALUE_TYPE", spla::get_ttype<int>().as<spla::Type>())
+            .add_define("CHUNK_INDEX_BITS", 32)
+            .add_define("CHUNK_MULTI_SEGMENT", 1)
+            .set_source(src.c_str())
+            .acquire();
+
+    cl::Buffer buf_chunks(acc->get_context(), CL_MEM_READ_WRITE, 256u);
+    cl::Buffer buf_heads(acc->get_context(), CL_MEM_READ_WRITE, sizeof(std::uint64_t));
+    cl::Buffer buf_tracker(acc->get_context(), CL_MEM_READ_WRITE, 4u * sizeof(uint));
+    cl::Buffer buf_alloc(acc->get_context(), CL_MEM_READ_WRITE, sizeof(uint));
+    cl::Buffer buf_out(acc->get_context(), CL_MEM_READ_WRITE, 6u * sizeof(uint));
+
+    cl::CommandQueue queue = acc->get_queue_default();
+    const uint       zero  = 0u;
+    queue.enqueueFillBuffer(buf_chunks, static_cast<unsigned char>(0), 0u, 256u);
+    queue.enqueueFillBuffer(buf_alloc, zero, 0u, sizeof(uint));
+
+    auto kernel = builder.make_kernel("test_row_ptr_multi_seg");
+    kernel.setArg(0, buf_chunks);
+    kernel.setArg(1, buf_heads);
+    kernel.setArg(2, buf_tracker);
+    kernel.setArg(3, buf_alloc);
+    kernel.setArg(4, buf_out);
+    queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(1), cl::NDRange(1));
+
+    std::vector<uint> out(6u, 0u);
+    uint              alloc_val   = 0u;
+    uint              tracker_val = 99u;
+    queue.enqueueReadBuffer(buf_out, CL_TRUE, 0u, 6u * sizeof(uint), out.data());
+    queue.enqueueReadBuffer(buf_alloc, CL_TRUE, 0u, sizeof(uint), &alloc_val);
+    queue.enqueueReadBuffer(buf_tracker, CL_TRUE, 0u, sizeof(uint), &tracker_val);
+
+    EXPECT_EQ(out[0], 2u);
+    EXPECT_EQ(out[1], 0x80u);
+    EXPECT_EQ(out[2], 0u);
+    EXPECT_EQ(out[3], 1u);
+    EXPECT_EQ(out[4], 0x40u);
+    EXPECT_EQ(out[5], 1u);
+    EXPECT_EQ(alloc_val, 1u);
+    EXPECT_EQ(tracker_val, 0u);
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE

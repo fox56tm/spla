@@ -46,6 +46,9 @@
 #ifndef CHUNK_INDEX_BITS
 #define CHUNK_INDEX_BITS 32
 #endif
+#ifndef CHUNK_MULTI_SEGMENT
+#define CHUNK_MULTI_SEGMENT 0
+#endif
 
 #if CHUNK_INDEX_BITS == 64
 typedef ulong __attribute__((aligned(1))) ChunkIndex;
@@ -261,6 +264,32 @@ static inline int spla_chunk_shared_row_should_add_list(const ulong next, const 
     return (next & 1ul) != 0 ? 1 : 0;
 }
 
+static inline ulong spla_chunk_pack_row_pointer(const uint segment, const uint offset, const int first_row) {
+#if CHUNK_MULTI_SEGMENT
+    return (((ulong) segment) << 32) | (ulong) offset | (first_row != 0 ? 2ul : 0ul);
+#else
+    (void) segment;
+    return (ulong) offset | (first_row != 0 ? 2ul : 0ul);
+#endif
+}
+
+static inline uint spla_chunk_row_pointer_segment(const ulong ptr) {
+#if CHUNK_MULTI_SEGMENT
+    return (uint) (ptr >> 32);
+#else
+    (void) ptr;
+    return 0u;
+#endif
+}
+
+static inline uint spla_chunk_row_pointer_offset(const ulong ptr) {
+    return (uint) (ptr & ~3ul);
+}
+
+static inline int spla_chunk_row_pointer_is_first(const ulong ptr) {
+    return (ptr & 2ul) != 0ul ? 1 : 0;
+}
+
 #ifdef cl_khr_int64_base_atomics
 static inline void spla_chunk_add_potentially_shared_row(const uint row,
                                                          __global uchar* chunks,
@@ -269,8 +298,17 @@ static inline void spla_chunk_add_potentially_shared_row(const uint row,
                                                          __global ulong* output_row_list_heads,
                                                          __global uint* shared_rows_tracker,
                                                          __global uint* shared_rows_alloc,
-                                                         const int force_addlist) {
-    const ulong encoded = chunk_offset | (first_row != 0 ? 2ul : 0ul);
+                                                         const int force_addlist
+#if CHUNK_MULTI_SEGMENT
+                                                         ,
+                                                         const uint segment
+#endif
+) {
+#if CHUNK_MULTI_SEGMENT
+    const ulong encoded = spla_chunk_pack_row_pointer(segment, (uint) chunk_offset, first_row);
+#else
+    const ulong encoded = spla_chunk_pack_row_pointer(0u, (uint) chunk_offset, first_row);
+#endif
     volatile __global ulong* head = (volatile __global ulong*) (output_row_list_heads + row);
 
     mem_fence(CLK_GLOBAL_MEM_FENCE);

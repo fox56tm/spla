@@ -454,7 +454,12 @@ static inline int csp_emit_chunk_range(__local CspCommon*          common,
                                                   output_row_list_heads,
                                                   shared_rows_tracker,
                                                   shared_rows_alloc,
-                                                  0);
+                                                  0
+#if CHUNK_MULTI_SEGMENT
+                                                  ,
+                                                  common->segment
+#endif
+            );
             atomic_add(output_row_chunk_count + row, 1u);
         }
     }
@@ -696,7 +701,12 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                                                           output_row_list_heads,
                                                           shared_rows_tracker,
                                                           shared_rows_alloc,
-                                                          1);
+                                                          1
+#if CHUNK_MULTI_SEGMENT
+                                                          ,
+                                                          common.segment
+#endif
+                    );
                     atomic_add(output_row_chunk_count + row, 1u);
                     if (CSP_INPUT_ELEMENTS_PER_THREAD * CSP_THREADS * CSP_MERGE_MAX_PATH_OPTIONS >= b_num) {
                         atomic_or(output_row_chunk_count + row, CSP_MAX_CHUNKS_CASE);

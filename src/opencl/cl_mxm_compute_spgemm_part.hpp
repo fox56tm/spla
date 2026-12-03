@@ -423,6 +423,7 @@ namespace spla {
             const auto row_bits = csp_row_bits(config, mode, rows, csp_nnz_per_block(config));
             const auto col_bits = csp_col_bits(cols);
             return builder.set_name("mxm_compute_spgemm_part")
+                    .add_define("CHUNK_MULTI_SEGMENT", 1)
                     .add_define("CSP_THREADS", std::to_string(config.threads) + "u")
                     .add_define("CSP_NNZ_PER_THREAD", std::to_string(config.nnz_per_thread) + "u")
                     .add_define("CSP_INPUT_ELEMENTS_PER_THREAD",
