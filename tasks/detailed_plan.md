@@ -10,7 +10,7 @@
 - **Tests**:
   - Add `tests/test_opencl_buffer_pool.cpp` (registered in `tests/CMakeLists.txt`) covering best-fit `acquire`, `release` / `release_all` / `ScopeGuard` reuse without releasing `cl_mem`, `cl_mem_flags` separation, `sub-buffer` creation on top-level pooled buffers, limit eviction, and `clear()`.
 
-### S2: Integrate `CLBufferPool` into `mxm` pipeline and merge queue safety [pending]
+### S2: Integrate `CLBufferPool` into `mxm` pipeline and merge queue safety [done]
 - **Code**:
   - Update `src/opencl/cl_mxm_pipeline.hpp` (`multiply_unfiltered`, `multiply`, `ClMxmStaging`, `ClMxmMergeQueues`, `cl_mxm_grow`) to acquire all temporary `mxm` buffers (including `num_merge_blocks`, `ChunkPool`, `WorkSplitState`, `ClMxmStatus`, merge scratch/restart buffers, `prefix_sum`/`assign_combine_scan` carries, and `ClMxmStaging` via `CL_MEM_READ_WRITE | CL_MEM_ALLOC_HOST_PTR`) from `CLAccelerator::get_buffer_pool()`, while keeping `R.Ap`/`R.Aj`/`R.Ax` owned by `CLCsr<T>` (`cl_csr_resize`).
   - Update `src/opencl/cl_mxm_work_split.hpp`, `src/opencl/cl_mxm_assign_combine_blocks.hpp`, and `src/opencl/cl_mxm_assign_combine_scan.hpp` so `dummy` buffers are allocated through `CLAlloc*` (`CLBufferPool`) instead of direct `cl::Buffer` calls.

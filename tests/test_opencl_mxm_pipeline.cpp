@@ -2,6 +2,7 @@
 
 #include <spla.hpp>
 
+#include <opencl/cl_alloc_general.hpp>
 #include <opencl/cl_format_csr.hpp>
 #include <opencl/cl_mxm_pipeline.hpp>
 
@@ -509,6 +510,95 @@ TEST(mxm_pipeline, skips_merge_when_no_shared_rows) {
             {{2u, 7.0f}},
     };
     run_product(A, B, 3u, 3u, 3u, 0.0f);
+}
+
+TEST(mxm_pipeline, reuses_buffer_pool_and_keeps_output_unpooled) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* acc = spla::get_acc_cl();
+    ASSERT_NE(acc, nullptr);
+    auto* pool = acc->get_buffer_pool();
+    ASSERT_NE(pool, nullptr);
+
+    pool->clear();
+
+    auto&                   queue = acc->get_queue_default();
+    const RowEntries<float> A     = {{{0u, 1.0f}, {2u, 2.0f}}, {{1u, 3.0f}}, {{0u, 4.0f}, {2u, 5.0f}}};
+    const RowEntries<float> B     = {{{0u, 1.0f}, {1u, 2.0f}}, {{1u, 1.0f}, {2u, 3.0f}}, {{0u, 2.0f}, {2u, 1.0f}}};
+    spla::CLCsr<float>      cl_a;
+    spla::CLCsr<float>      cl_b;
+    spla::CLCsr<float>      cl_r1;
+    spla::CLCsr<float>      cl_r2;
+    make_csr<float>(A, cl_a);
+    make_csr<float>(B, cl_b);
+
+    ASSERT_EQ(spla::cl_mxm::multiply<float>(queue,
+                                            cl_a,
+                                            cl_b,
+                                            cl_r1,
+                                            3u,
+                                            3u,
+                                            3u,
+                                            3u,
+                                            spla::MULT_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
+                                            spla::PLUS_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
+                                            "0.0f"),
+              spla::Status::Ok);
+
+    const auto entries_after_first = pool->entry_count();
+    const auto bytes_after_first   = pool->total_bytes();
+    EXPECT_GT(entries_after_first, 0u);
+    EXPECT_EQ(pool->active_count(), 0u);
+    EXPECT_EQ(pool->free_count(), entries_after_first);
+
+    ASSERT_EQ(spla::cl_mxm::multiply<float>(queue,
+                                            cl_a,
+                                            cl_b,
+                                            cl_r2,
+                                            3u,
+                                            3u,
+                                            3u,
+                                            3u,
+                                            spla::MULT_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
+                                            spla::PLUS_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
+                                            "0.0f"),
+              spla::Status::Ok);
+
+    EXPECT_EQ(pool->entry_count(), entries_after_first);
+    EXPECT_EQ(pool->total_bytes(), bytes_after_first);
+    EXPECT_EQ(pool->active_count(), 0u);
+
+    EXPECT_NE(cl_r1.Ap.get(), cl_r2.Ap.get());
+    EXPECT_NE(cl_r1.Aj.get(), cl_r2.Aj.get());
+    EXPECT_NE(cl_r1.Ax.get(), cl_r2.Ax.get());
+
+    pool->clear();
+    EXPECT_EQ(pool->entry_count(), 0u);
+    EXPECT_NE(cl_r1.Ap.get(), nullptr);
+    EXPECT_NE(cl_r1.Aj.get(), nullptr);
+    EXPECT_NE(cl_r1.Ax.get(), nullptr);
+    expect_dense_eq(read_dense<float>(cl_r1, 3u, 3u, queue, 0.0f),
+                    read_dense<float>(cl_r2, 3u, 3u, queue, 0.0f));
+}
+
+TEST(mxm_pipeline, synchronizes_merge_queues_on_early_exit) {
+    ASSERT_TRUE(ensure_opencl());
+    auto* acc = spla::get_acc_cl();
+    ASSERT_NE(acc, nullptr);
+    auto& queue = acc->get_queue_default();
+
+    const uint pattern = 0x12345678u;
+    cl::Buffer buf(acc->get_context(), CL_MEM_READ_WRITE, sizeof(uint));
+    queue.enqueueFillBuffer(buf, 0u, 0u, sizeof(uint));
+
+    {
+        spla::cl_mxm::ClMxmMergeQueues merge_queues(queue);
+        merge_queues.wait_for_source(queue);
+        merge_queues.simple().enqueueFillBuffer(buf, pattern, 0u, sizeof(uint));
+    }
+
+    uint observed = 0u;
+    queue.enqueueReadBuffer(buf, CL_TRUE, 0u, sizeof(uint), &observed);
+    EXPECT_EQ(observed, pattern);
 }
 
 SPLA_GTEST_MAIN_WITH_FINALIZE

@@ -147,7 +147,7 @@ namespace spla {
                     return buffer;
                 }
                 if (dummy.get() == nullptr) {
-                    dummy = cl::Buffer(queue.getInfo<CL_QUEUE_CONTEXT>(), CL_MEM_READ_WRITE, sizeof(uint));
+                    dummy = allocator->alloc(sizeof(uint));
                 }
                 return dummy;
             };

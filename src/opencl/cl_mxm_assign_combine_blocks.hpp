@@ -40,7 +40,8 @@ namespace spla {
                                                    cl::Buffer&                num_merge_blocks,
                                                    CLAlloc*                   tmp_alloc,
                                                    const AssignCombineConfig& config,
-                                                   MergeCaseOffsets&          out) {
+                                                   MergeCaseOffsets&          out,
+                                                   const cl::Buffer*          dummy_override = nullptr) {
             if (get_acc_cl() == nullptr) {
                 return Status::NoAcceleration;
             }
@@ -78,7 +79,9 @@ namespace spla {
             scan_config.simple_merge_block_size = config.simple_merge_block_size;
 
             // Reuse a single dummy buffer across all scan passes in this invocation.
-            cl::Buffer dummy = detail::assign_scan_dummy(queue);
+            cl::Buffer dummy = (dummy_override != nullptr && dummy_override->get() != nullptr)
+                                       ? *dummy_override
+                                       : detail::assign_scan_dummy(queue);
 
             if (active_rows < (1u << 9u) - 1u) {
                 const Status status = scan_case_offsets(queue,

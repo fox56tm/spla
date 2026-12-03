@@ -8,7 +8,7 @@
 
 #include <opencl/cl_accelerator.hpp>
 #include <opencl/cl_alloc.hpp>
-#include <opencl/cl_alloc_general.hpp>
+#include <opencl/cl_buffer_pool.hpp>
 #include <opencl/cl_formats.hpp>
 #include <opencl/cl_mxm_assign_combine_blocks.hpp>
 #include <opencl/cl_mxm_chunk_estimate.hpp>
@@ -160,7 +160,8 @@ namespace spla {
 
         class ClMxmStaging {
         public:
-            explicit ClMxmStaging(cl::Context context) : context(std::move(context)) {
+            explicit ClMxmStaging(cl::Context context, CLBufferPool* pool = nullptr)
+                : context(std::move(context)), pool(pool) {
             }
 
             template<typename T>
@@ -200,13 +201,22 @@ namespace spla {
                 if (buffer.get() != nullptr && bytes >= needed) {
                     return;
                 }
+                if (pool != nullptr) {
+                    if (buffer.get() != nullptr) {
+                        pool->release(buffer);
+                    }
+                    buffer = pool->acquire(needed, CL_MEM_READ_WRITE | CL_MEM_ALLOC_HOST_PTR);
+                    bytes  = buffer.getInfo<CL_MEM_SIZE>();
+                    return;
+                }
                 buffer = cl::Buffer(context, CL_MEM_READ_WRITE | CL_MEM_ALLOC_HOST_PTR, needed);
                 bytes  = needed;
             }
 
-            cl::Context context;
-            cl::Buffer  buffer;
-            std::size_t bytes = 0u;
+            cl::Context   context;
+            CLBufferPool* pool = nullptr;
+            cl::Buffer    buffer;
+            std::size_t   bytes = 0u;
         };
 
         class ClMxmMergeQueues {
@@ -219,6 +229,17 @@ namespace spla {
                     queue = cl::CommandQueue(context, device, properties);
                 }
             }
+
+            ~ClMxmMergeQueues() noexcept {
+                if (!synchronized) {
+                    synchronize_all();
+                }
+            }
+
+            ClMxmMergeQueues(const ClMxmMergeQueues&)            = delete;
+            ClMxmMergeQueues& operator=(const ClMxmMergeQueues&) = delete;
+            ClMxmMergeQueues(ClMxmMergeQueues&&)                 = delete;
+            ClMxmMergeQueues& operator=(ClMxmMergeQueues&&)      = delete;
 
             cl::CommandQueue& simple() {
                 return queues[0u];
@@ -233,6 +254,7 @@ namespace spla {
             }
 
             void wait_for_source(cl::CommandQueue& source) {
+                synchronized = false;
                 cl::Event ready;
                 source.enqueueMarkerWithWaitList(nullptr, &ready);
                 const std::vector<cl::Event> wait_for{ready};
@@ -253,6 +275,23 @@ namespace spla {
 
             void make_source_wait(cl::CommandQueue& source) {
                 source.enqueueBarrierWithWaitList(&done, nullptr);
+                synchronized = true;
+            }
+
+            void synchronize_all() noexcept {
+                for (auto& queue : queues) {
+                    if (queue.get() != nullptr) {
+#ifdef CL_HPP_ENABLE_EXCEPTIONS
+                        try {
+                            queue.finish();
+                        } catch (...) {
+                        }
+#else
+                        queue.finish();
+#endif
+                    }
+                }
+                synchronized = true;
             }
 
             std::size_t size() const {
@@ -262,6 +301,7 @@ namespace spla {
         private:
             std::array<cl::CommandQueue, CL_MXM_MERGE_QUEUE_COUNT> queues;
             std::vector<cl::Event>                                 done;
+            bool                                                   synchronized = true;
         };
 
         template<typename T>
@@ -400,6 +440,9 @@ namespace spla {
             if (old.get() != nullptr && old_bytes != 0u) {
                 queue.enqueueCopyBuffer(old, fresh, 0u, 0u, old_bytes);
             }
+            if (old.get() != nullptr && old.get() != fresh.get()) {
+                allocator.free(old);
+            }
             return fresh;
         }
 
@@ -512,12 +555,13 @@ namespace spla {
                 return Status::InvalidArgument;
             }
 
-            CLAllocGeneral allocator;
-            auto*          tmp_alloc = accelerator->get_alloc_tmp();
-            if (tmp_alloc == nullptr) {
+            auto* buffer_pool = accelerator->get_buffer_pool();
+            if (buffer_pool == nullptr) {
                 return Status::NoAcceleration;
             }
-            const auto temp_guard = ClMxmTempGuard(tmp_alloc);
+            CLAlloc&                       allocator = *buffer_pool;
+            CLAlloc*                       tmp_alloc = buffer_pool;
+            const CLBufferPool::ScopeGuard temp_guard(buffer_pool);
 
             const uint nnz_a = A.values;
             const uint nnz_b = B.values;
@@ -692,10 +736,10 @@ namespace spla {
             const uint num_shared_rows   = compute_snapshot[status_layout.shared_rows_alloc_slot()];
             auto       range_out         = cl_mxm_uninit_buffer<uint>(allocator, (static_cast<std::size_t>(num_shared_rows) + 1u) * 2u);
             auto       per_block_offsets = cl_mxm_uninit_buffer<uint>(allocator, static_cast<std::size_t>(num_shared_rows) * 4u + 2u);
-            auto       num_merge_blocks  = cl::Buffer(accelerator->get_context(), CL_MEM_READ_WRITE, 4u * sizeof(uint));
+            auto       num_merge_blocks  = buffer_pool->acquire(4u * sizeof(uint), CL_MEM_READ_WRITE);
             const uint zero_pattern      = 0u;
             queue.enqueueFillBuffer(num_merge_blocks, zero_pattern, 0u, 4u * sizeof(uint));
-
+            auto             assign_dummy = cl_mxm_uninit_buffer<uint>(allocator, 1u);
             MergeCaseOffsets merge_offsets;
             status = assign_combine_blocks(queue,
                                            num_shared_rows,
@@ -708,7 +752,8 @@ namespace spla {
                                            num_merge_blocks,
                                            tmp_alloc,
                                            configs.assign,
-                                           merge_offsets);
+                                           merge_offsets,
+                                           &assign_dummy);
             if (status != Status::Ok) {
                 return status;
             }
@@ -962,11 +1007,12 @@ namespace spla {
                                       const ref_ptr<TOpBinary<T, T, T>>& op_multiply,
                                       const ref_ptr<TOpBinary<T, T, T>>& op_add,
                                       const std::string&                 additive_identity) {
-            if (get_acc_cl() == nullptr) {
+            auto* accelerator = get_acc_cl();
+            if (accelerator == nullptr) {
                 return Status::NoAcceleration;
             }
 
-            auto staging = ClMxmStaging(get_acc_cl()->get_context());
+            auto staging = ClMxmStaging(accelerator->get_context(), accelerator->get_buffer_pool());
             return multiply_unfiltered(queue,
                                        staging,
                                        A,
