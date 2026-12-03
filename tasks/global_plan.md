@@ -49,6 +49,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T40 | #312 | Detect OpenCL 3.0 `__opencl_c_subgroups` in `CLAccelerator` and guard `cl_khr_subgroups` pragma | [done #312] |
 | T41 | #313 | Optimize `compute_spgemm_part` chunk flushes, atomics, radix sort, SLM, `restrict`, and subgroup shuffle scan | [done #313] |
 | T42 | #314 | Fix intra-workgroup `counts`/`scan_sum` race in `spla_mxm_merge_simple_kernel` | [done #314] |
+| T43 | #315 | OpenCL mxm: fix chunk pool estimation and multi-segment row-list pointers | [done #315] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -200,6 +201,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T40 was completed on `feature/312-opencl3-subgroups-detection` with `(312-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T41 was completed on `feature/313-optimize-compute-spgemm-part-and-sac` with `(313-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T42 was completed on `feature/314-fix-merge-simple-counts-race` with `(314-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
+- T43 was completed on `feature/315-multi-segment-row-list-pointers` with `(315-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.

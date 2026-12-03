@@ -109,7 +109,8 @@ __kernel void spla_mxm_merge_simple_kernel(__global const uint*  block_offsets,
                                            const uint            restart_offset,
                                            __global uint*        chunk_pointer_pos,
                                            const uint            sort_bits,
-                                           const uint            segment) {
+                                           const uint            segment
+                                           CHUNK_MULTI_SEGMENT_PARAMS) {
     const uint lid   = (uint) get_local_id(0);
     const uint block = (uint) get_group_id(0);
 
@@ -137,14 +138,26 @@ __kernel void spla_mxm_merge_simple_kernel(__global const uint*  block_offsets,
     if (lid < common.num_shared_row) {
         const uint  row    = shared_rows[common.start_shared_row + lid];
         const ulong head   = output_row_list_heads[row];
-        const int   first  = (head & 2ul) != 0ul;
-        const ulong offset = head & ~3ul;
-        __global uchar* first_header = chunks + offset;
+        const int   first  = spla_chunk_row_pointer_is_first(head);
+        const uint  seg0   = spla_chunk_row_pointer_segment(head);
+        const uint  off0   = spla_chunk_row_pointer_offset(head);
+#if CHUNK_MULTI_SEGMENT
+        __global uchar* first_seg = spla_chunk_select_segment(seg0, chunks CHUNK_MULTI_SEGMENT_ARGS);
+#else
+        __global uchar* first_seg = chunks;
+#endif
+        __global uchar* first_header = first_seg + off0;
         const ulong next = first ? spla_chunk_read_next_front(first_header)
                                  : spla_chunk_read_next_back(first_header);
-        const int   second_first = (next & 2ul) != 0ul;
-        const ulong second_offset = next & ~3ul;
-        __global uchar* second_header = chunks + second_offset;
+        const int   second_first = spla_chunk_row_pointer_is_first(next);
+        const uint  seg1         = spla_chunk_row_pointer_segment(next);
+        const uint  off1         = spla_chunk_row_pointer_offset(next);
+#if CHUNK_MULTI_SEGMENT
+        __global uchar* second_seg = spla_chunk_select_segment(seg1, chunks CHUNK_MULTI_SEGMENT_ARGS);
+#else
+        __global uchar* second_seg = chunks;
+#endif
+        __global uchar* second_header = second_seg + off1;
 
         uint access[2] = {0u, 1u};
         if (spla_chunk_sort_key(second_header) < spla_chunk_sort_key(first_header)) {
@@ -210,7 +223,8 @@ __kernel void spla_mxm_merge_simple_kernel(__global const uint*  block_offsets,
         }
         for (uint i = 0u; i < 2u; ++i) {
             const uint slot = lid * 2u + access[i];
-            common.chunk_offset[LM_ADDR(slot)] = i == 0u ? offset : second_offset;
+            common.chunk_offset[LM_ADDR(slot)] = i == 0u ? spla_chunk_pack_pointer(seg0, off0)
+                                                         : spla_chunk_pack_pointer(seg1, off1);
             common.value_offset[LM_ADDR(slot)] = value_offset[access[i]];
             common.index_offset[LM_ADDR(slot)] = index_offset[access[i]];
         }
@@ -262,7 +276,13 @@ __kernel void spla_mxm_merge_simple_kernel(__global const uint*  block_offsets,
 
     for (uint i = 0u; i < MS_ELEMENTS_PER_THREAD; ++i) {
         if (work_element[i] >= 0) {
-            __global uchar* header = chunks + source_offset[i];
+#if CHUNK_MULTI_SEGMENT
+            __global uchar* src_seg = spla_chunk_select_segment(
+                    spla_chunk_pointer_segment(source_offset[i]), chunks CHUNK_MULTI_SEGMENT_ARGS);
+            __global uchar* header = src_seg + spla_chunk_pointer_offset(source_offset[i]);
+#else
+            __global uchar* header = chunks + spla_chunk_pointer_offset(source_offset[i]);
+#endif
             __global MS_VALUE_TYPE* value_ptr =
                     (__global MS_VALUE_TYPE*) (header + CHUNK_MEMBER_OFFSET + source_value_offset[i]);
             __global const MS_INDEX_TYPE* index_ptr =

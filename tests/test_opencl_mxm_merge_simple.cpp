@@ -922,4 +922,101 @@ TEST(mxm_merge_simple, preserves_counts_across_subgroups_on_work_union_overlap) 
     }
 }
 
+TEST(mxm_merge_simple, merges_chunks_across_multiple_segments) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    auto*            acc   = spla::get_acc_cl();
+    cl::CommandQueue queue = acc->get_queue_default();
+
+    const uint                 seg_bytes = 512u;
+    std::vector<unsigned char> host_seg0(seg_bytes, 0);
+    std::vector<unsigned char> host_seg1(seg_bytes, 0);
+    std::vector<unsigned char> host_seg2(seg_bytes, 0);
+
+    const RowSpec row{3u,
+                      make_chunk({1u, 3u}, {10.0f, 20.0f}, 2u, 1u, true),
+                      make_chunk({3u, 5u}, {30.0f, 40.0f}, 0u, 2u, false)};
+
+    const uint off0 = 16u;
+    const uint off1 = 16u;
+    place_chunk(host_seg0, off0, row, row.first, AddMode::Sum);
+    place_chunk(host_seg1, off1, row, row.second, AddMode::Sum);
+
+    // Link chunk in seg1 (back) -> chunk in seg0 (front)
+    const std::uint64_t ptr_to_seg0 = (0ull << 32) | static_cast<std::uint64_t>(off0) | 2ull;
+    write_u64(host_seg1, off1 - 8u, ptr_to_seg0);
+    const std::uint64_t head_to_seg1 = (1ull << 32) | static_cast<std::uint64_t>(off1);
+
+    auto seg0 = make_initial_buffer(queue, host_seg0);
+    auto seg1 = make_initial_buffer(queue, host_seg1);
+    auto seg2 = make_initial_buffer(queue, host_seg2);
+
+    auto block_offsets         = make_initial_buffer<uint>(queue, {0u, 1u});
+    auto shared_rows           = make_initial_buffer<uint>(queue, {3u});
+    auto output_row_list_heads = make_initial_buffer<std::uint64_t>(queue, {0ul, 0ul, 0ul, head_to_seg1});
+    auto output_row_count      = make_initial_buffer<uint>(queue, std::vector<uint>(4u, 0u));
+    auto chunk_alloc           = make_initial_buffer<uint>(queue, {0u});
+    auto chunks_pointers       = make_initial_buffer<std::uint64_t>(queue, {0ul, 0ul});
+    auto chunk_pointer_alloc   = make_initial_buffer<uint>(queue, {0u});
+    auto run_flag              = make_initial_buffer<uint>(queue, {0u});
+    auto shared_rows_handled   = make_initial_buffer<uint>(queue, {0u});
+    auto chunk_pointer_pos     = make_initial_buffer<uint>(queue, {0u});
+
+    spla::cl_mxm::MergeSimpleConfig config;
+    config.threads                   = kThreads;
+    config.input_elements_per_thread = kInputElements;
+    config.key_bits                  = 32u;
+    config.value_type                = spla::INT.as<spla::Type>();
+    config.add_op                    = spla::PLUS_INT.as<spla::OpBinary>();
+    config.additive_identity         = "0";
+
+    spla::cl_mxm::MergeSimpleBuffers buffers;
+    buffers.block_offsets          = block_offsets;
+    buffers.shared_rows            = shared_rows;
+    buffers.output_row_list_heads  = output_row_list_heads;
+    buffers.output_row_count       = output_row_count;
+    buffers.chunks                 = seg2;
+    buffers.chunk_segments         = {seg0, seg1, seg2};
+    buffers.chunk_alloc            = chunk_alloc;
+    buffers.chunks_pointers        = chunks_pointers;
+    buffers.chunk_pointer_alloc    = chunk_pointer_alloc;
+    buffers.run_flag               = run_flag;
+    buffers.shared_rows_handled    = shared_rows_handled;
+    buffers.chunk_pointer_pos      = chunk_pointer_pos;
+    buffers.block_count            = 1u;
+    buffers.shared_row_count       = 1u;
+    buffers.row_slots              = 4u;
+    buffers.chunk_size             = seg_bytes;
+    buffers.chunk_pointer_capacity = 2u;
+    buffers.restart_offset         = 0u;
+    buffers.segment                = 2u;
+
+    ASSERT_EQ(spla::cl_mxm::merge_simple(queue, config, buffers), spla::Status::Ok);
+    queue.finish();
+
+    const auto flags     = read_buffer<uint>(queue, run_flag, 1u);
+    const auto counts    = read_buffer<uint>(queue, output_row_count, 4u);
+    const auto ptr_alloc = read_buffer<uint>(queue, chunk_pointer_alloc, 1u);
+    const auto ptrs      = read_buffer<std::uint64_t>(queue, chunks_pointers, 1u);
+    const auto out_seg2  = read_buffer<unsigned char>(queue, seg2, seg_bytes);
+
+    EXPECT_EQ(flags[0], 0u);
+    EXPECT_EQ(counts[3], 3u);
+    EXPECT_EQ(ptr_alloc[0], 1u);
+    EXPECT_EQ(spla::cl_mxm::spla_chunk_pointer_segment(ptrs[0]), 2u);
+
+    const uint out_off = spla::cl_mxm::spla_chunk_pointer_offset(ptrs[0]);
+    EXPECT_EQ(read_u32(out_seg2, out_off + 4u), 3u);
+    std::vector<uint>  cols;
+    std::vector<float> vals;
+    for (uint i = 0u; i < 3u; ++i) {
+        vals.push_back(read_value(out_seg2, out_off + kChunkMemberOffset + i * kValueBytes, AddMode::Sum));
+        cols.push_back(read_u32(out_seg2, out_off + kChunkMemberOffset + 3u * kValueBytes + i * kIndexBytes));
+    }
+    EXPECT_EQ(cols, (std::vector<uint>{1u, 3u, 5u}));
+    EXPECT_EQ(vals, (std::vector<float>{10.0f, 50.0f, 40.0f}));
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE

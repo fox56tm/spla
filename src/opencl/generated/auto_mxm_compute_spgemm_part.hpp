@@ -684,6 +684,9 @@ __kernel void spla_block_scan_max_uint_kernel(__global const uint* g_values, __g
 #ifndef CHUNK_MULTI_SEGMENT
 #define CHUNK_MULTI_SEGMENT 0
 #endif
+#ifndef CHUNK_NUM_SEGMENTS
+#define CHUNK_NUM_SEGMENTS 1
+#endif
 
 #if CHUNK_INDEX_BITS == 64
 typedef ulong __attribute__((aligned(1))) ChunkIndex;
@@ -1109,6 +1112,241 @@ static inline bool spla_direct_chunk_alloc(__global uint*  chunk_alloc,
     *chunk_offset     = base + prefix;
     return *chunk_offset + size <= pool_bytes;
 }
+
+#if CHUNK_MULTI_SEGMENT
+#if CHUNK_NUM_SEGMENTS > 32
+#define CHUNK_MULTI_SEGMENT_PARAMS_64 \
+    , __global uchar* chunks_32, __global uchar* chunks_33, __global uchar* chunks_34, __global uchar* chunks_35, \
+      __global uchar* chunks_36, __global uchar* chunks_37, __global uchar* chunks_38, __global uchar* chunks_39, \
+      __global uchar* chunks_40, __global uchar* chunks_41, __global uchar* chunks_42, __global uchar* chunks_43, \
+      __global uchar* chunks_44, __global uchar* chunks_45, __global uchar* chunks_46, __global uchar* chunks_47, \
+      __global uchar* chunks_48, __global uchar* chunks_49, __global uchar* chunks_50, __global uchar* chunks_51, \
+      __global uchar* chunks_52, __global uchar* chunks_53, __global uchar* chunks_54, __global uchar* chunks_55, \
+      __global uchar* chunks_56, __global uchar* chunks_57, __global uchar* chunks_58, __global uchar* chunks_59, \
+      __global uchar* chunks_60, __global uchar* chunks_61, __global uchar* chunks_62, __global uchar* chunks_63
+#define CHUNK_MULTI_SEGMENT_CONST_PARAMS_64 \
+    , __global const uchar* chunks_32, __global const uchar* chunks_33, __global const uchar* chunks_34, __global const uchar* chunks_35, \
+      __global const uchar* chunks_36, __global const uchar* chunks_37, __global const uchar* chunks_38, __global const uchar* chunks_39, \
+      __global const uchar* chunks_40, __global const uchar* chunks_41, __global const uchar* chunks_42, __global const uchar* chunks_43, \
+      __global const uchar* chunks_44, __global const uchar* chunks_45, __global const uchar* chunks_46, __global const uchar* chunks_47, \
+      __global const uchar* chunks_48, __global const uchar* chunks_49, __global const uchar* chunks_50, __global const uchar* chunks_51, \
+      __global const uchar* chunks_52, __global const uchar* chunks_53, __global const uchar* chunks_54, __global const uchar* chunks_55, \
+      __global const uchar* chunks_56, __global const uchar* chunks_57, __global const uchar* chunks_58, __global const uchar* chunks_59, \
+      __global const uchar* chunks_60, __global const uchar* chunks_61, __global const uchar* chunks_62, __global const uchar* chunks_63
+#define CHUNK_MULTI_SEGMENT_ARGS_64 \
+    , chunks_32, chunks_33, chunks_34, chunks_35, chunks_36, chunks_37, chunks_38, chunks_39, \
+      chunks_40, chunks_41, chunks_42, chunks_43, chunks_44, chunks_45, chunks_46, chunks_47, \
+      chunks_48, chunks_49, chunks_50, chunks_51, chunks_52, chunks_53, chunks_54, chunks_55, \
+      chunks_56, chunks_57, chunks_58, chunks_59, chunks_60, chunks_61, chunks_62, chunks_63
+#else
+#define CHUNK_MULTI_SEGMENT_PARAMS_64
+#define CHUNK_MULTI_SEGMENT_CONST_PARAMS_64
+#define CHUNK_MULTI_SEGMENT_ARGS_64
+#endif
+
+#if CHUNK_NUM_SEGMENTS > 16
+#define CHUNK_MULTI_SEGMENT_PARAMS_32 \
+    , __global uchar* chunks_16, __global uchar* chunks_17, __global uchar* chunks_18, __global uchar* chunks_19, \
+      __global uchar* chunks_20, __global uchar* chunks_21, __global uchar* chunks_22, __global uchar* chunks_23, \
+      __global uchar* chunks_24, __global uchar* chunks_25, __global uchar* chunks_26, __global uchar* chunks_27, \
+      __global uchar* chunks_28, __global uchar* chunks_29, __global uchar* chunks_30, __global uchar* chunks_31
+#define CHUNK_MULTI_SEGMENT_CONST_PARAMS_32 \
+    , __global const uchar* chunks_16, __global const uchar* chunks_17, __global const uchar* chunks_18, __global const uchar* chunks_19, \
+      __global const uchar* chunks_20, __global const uchar* chunks_21, __global const uchar* chunks_22, __global const uchar* chunks_23, \
+      __global const uchar* chunks_24, __global const uchar* chunks_25, __global const uchar* chunks_26, __global const uchar* chunks_27, \
+      __global const uchar* chunks_28, __global const uchar* chunks_29, __global const uchar* chunks_30, __global const uchar* chunks_31
+#define CHUNK_MULTI_SEGMENT_ARGS_32 \
+    , chunks_16, chunks_17, chunks_18, chunks_19, chunks_20, chunks_21, chunks_22, chunks_23, \
+      chunks_24, chunks_25, chunks_26, chunks_27, chunks_28, chunks_29, chunks_30, chunks_31
+#else
+#define CHUNK_MULTI_SEGMENT_PARAMS_32
+#define CHUNK_MULTI_SEGMENT_CONST_PARAMS_32
+#define CHUNK_MULTI_SEGMENT_ARGS_32
+#endif
+
+#if CHUNK_NUM_SEGMENTS > 8
+#define CHUNK_MULTI_SEGMENT_PARAMS_16 \
+    , __global uchar* chunks_8, __global uchar* chunks_9, __global uchar* chunks_10, __global uchar* chunks_11, \
+      __global uchar* chunks_12, __global uchar* chunks_13, __global uchar* chunks_14, __global uchar* chunks_15
+#define CHUNK_MULTI_SEGMENT_CONST_PARAMS_16 \
+    , __global const uchar* chunks_8, __global const uchar* chunks_9, __global const uchar* chunks_10, __global const uchar* chunks_11, \
+      __global const uchar* chunks_12, __global const uchar* chunks_13, __global const uchar* chunks_14, __global const uchar* chunks_15
+#define CHUNK_MULTI_SEGMENT_ARGS_16 \
+    , chunks_8, chunks_9, chunks_10, chunks_11, chunks_12, chunks_13, chunks_14, chunks_15
+#else
+#define CHUNK_MULTI_SEGMENT_PARAMS_16
+#define CHUNK_MULTI_SEGMENT_CONST_PARAMS_16
+#define CHUNK_MULTI_SEGMENT_ARGS_16
+#endif
+
+#define CHUNK_MULTI_SEGMENT_PARAMS \
+    , __global uchar* chunks_0, __global uchar* chunks_1, __global uchar* chunks_2, __global uchar* chunks_3, \
+      __global uchar* chunks_4, __global uchar* chunks_5, __global uchar* chunks_6, __global uchar* chunks_7 \
+      CHUNK_MULTI_SEGMENT_PARAMS_16 CHUNK_MULTI_SEGMENT_PARAMS_32 CHUNK_MULTI_SEGMENT_PARAMS_64
+#define CHUNK_MULTI_SEGMENT_CONST_PARAMS \
+    , __global const uchar* chunks_0, __global const uchar* chunks_1, __global const uchar* chunks_2, __global const uchar* chunks_3, \
+      __global const uchar* chunks_4, __global const uchar* chunks_5, __global const uchar* chunks_6, __global const uchar* chunks_7 \
+      CHUNK_MULTI_SEGMENT_CONST_PARAMS_16 CHUNK_MULTI_SEGMENT_CONST_PARAMS_32 CHUNK_MULTI_SEGMENT_CONST_PARAMS_64
+#define CHUNK_MULTI_SEGMENT_ARGS \
+    , chunks_0, chunks_1, chunks_2, chunks_3, chunks_4, chunks_5, chunks_6, chunks_7 \
+      CHUNK_MULTI_SEGMENT_ARGS_16 CHUNK_MULTI_SEGMENT_ARGS_32 CHUNK_MULTI_SEGMENT_ARGS_64
+
+static inline __global uchar* spla_chunk_select_segment(const uint segment, __global uchar* fallback CHUNK_MULTI_SEGMENT_PARAMS) {
+    switch (segment) {
+        case 0u: return chunks_0;
+        case 1u: return chunks_1;
+        case 2u: return chunks_2;
+        case 3u: return chunks_3;
+        case 4u: return chunks_4;
+        case 5u: return chunks_5;
+        case 6u: return chunks_6;
+        case 7u: return chunks_7;
+#if CHUNK_NUM_SEGMENTS > 8
+        case 8u: return chunks_8;
+        case 9u: return chunks_9;
+        case 10u: return chunks_10;
+        case 11u: return chunks_11;
+        case 12u: return chunks_12;
+        case 13u: return chunks_13;
+        case 14u: return chunks_14;
+        case 15u: return chunks_15;
+#endif
+#if CHUNK_NUM_SEGMENTS > 16
+        case 16u: return chunks_16;
+        case 17u: return chunks_17;
+        case 18u: return chunks_18;
+        case 19u: return chunks_19;
+        case 20u: return chunks_20;
+        case 21u: return chunks_21;
+        case 22u: return chunks_22;
+        case 23u: return chunks_23;
+        case 24u: return chunks_24;
+        case 25u: return chunks_25;
+        case 26u: return chunks_26;
+        case 27u: return chunks_27;
+        case 28u: return chunks_28;
+        case 29u: return chunks_29;
+        case 30u: return chunks_30;
+        case 31u: return chunks_31;
+#endif
+#if CHUNK_NUM_SEGMENTS > 32
+        case 32u: return chunks_32;
+        case 33u: return chunks_33;
+        case 34u: return chunks_34;
+        case 35u: return chunks_35;
+        case 36u: return chunks_36;
+        case 37u: return chunks_37;
+        case 38u: return chunks_38;
+        case 39u: return chunks_39;
+        case 40u: return chunks_40;
+        case 41u: return chunks_41;
+        case 42u: return chunks_42;
+        case 43u: return chunks_43;
+        case 44u: return chunks_44;
+        case 45u: return chunks_45;
+        case 46u: return chunks_46;
+        case 47u: return chunks_47;
+        case 48u: return chunks_48;
+        case 49u: return chunks_49;
+        case 50u: return chunks_50;
+        case 51u: return chunks_51;
+        case 52u: return chunks_52;
+        case 53u: return chunks_53;
+        case 54u: return chunks_54;
+        case 55u: return chunks_55;
+        case 56u: return chunks_56;
+        case 57u: return chunks_57;
+        case 58u: return chunks_58;
+        case 59u: return chunks_59;
+        case 60u: return chunks_60;
+        case 61u: return chunks_61;
+        case 62u: return chunks_62;
+        case 63u: return chunks_63;
+#endif
+        default: return fallback;
+    }
+}
+
+static inline __global const uchar* spla_chunk_select_const_segment(const uint segment, __global const uchar* fallback CHUNK_MULTI_SEGMENT_CONST_PARAMS) {
+    switch (segment) {
+        case 0u: return chunks_0;
+        case 1u: return chunks_1;
+        case 2u: return chunks_2;
+        case 3u: return chunks_3;
+        case 4u: return chunks_4;
+        case 5u: return chunks_5;
+        case 6u: return chunks_6;
+        case 7u: return chunks_7;
+#if CHUNK_NUM_SEGMENTS > 8
+        case 8u: return chunks_8;
+        case 9u: return chunks_9;
+        case 10u: return chunks_10;
+        case 11u: return chunks_11;
+        case 12u: return chunks_12;
+        case 13u: return chunks_13;
+        case 14u: return chunks_14;
+        case 15u: return chunks_15;
+#endif
+#if CHUNK_NUM_SEGMENTS > 16
+        case 16u: return chunks_16;
+        case 17u: return chunks_17;
+        case 18u: return chunks_18;
+        case 19u: return chunks_19;
+        case 20u: return chunks_20;
+        case 21u: return chunks_21;
+        case 22u: return chunks_22;
+        case 23u: return chunks_23;
+        case 24u: return chunks_24;
+        case 25u: return chunks_25;
+        case 26u: return chunks_26;
+        case 27u: return chunks_27;
+        case 28u: return chunks_28;
+        case 29u: return chunks_29;
+        case 30u: return chunks_30;
+        case 31u: return chunks_31;
+#endif
+#if CHUNK_NUM_SEGMENTS > 32
+        case 32u: return chunks_32;
+        case 33u: return chunks_33;
+        case 34u: return chunks_34;
+        case 35u: return chunks_35;
+        case 36u: return chunks_36;
+        case 37u: return chunks_37;
+        case 38u: return chunks_38;
+        case 39u: return chunks_39;
+        case 40u: return chunks_40;
+        case 41u: return chunks_41;
+        case 42u: return chunks_42;
+        case 43u: return chunks_43;
+        case 44u: return chunks_44;
+        case 45u: return chunks_45;
+        case 46u: return chunks_46;
+        case 47u: return chunks_47;
+        case 48u: return chunks_48;
+        case 49u: return chunks_49;
+        case 50u: return chunks_50;
+        case 51u: return chunks_51;
+        case 52u: return chunks_52;
+        case 53u: return chunks_53;
+        case 54u: return chunks_54;
+        case 55u: return chunks_55;
+        case 56u: return chunks_56;
+        case 57u: return chunks_57;
+        case 58u: return chunks_58;
+        case 59u: return chunks_59;
+        case 60u: return chunks_60;
+        case 61u: return chunks_61;
+        case 62u: return chunks_62;
+        case 63u: return chunks_63;
+#endif
+        default: return fallback;
+    }
+}
+#else
+#define CHUNK_MULTI_SEGMENT_PARAMS
+#define CHUNK_MULTI_SEGMENT_CONST_PARAMS
+#define CHUNK_MULTI_SEGMENT_ARGS
+#endif
 
 #endif
 

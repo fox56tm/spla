@@ -4,6 +4,7 @@
 #include <core/common.hpp>
 #include <core/ttype.hpp>
 #include <opencl/cl_accelerator.hpp>
+#include <opencl/cl_mxm_chunk.hpp>
 #include <opencl/cl_program_builder.hpp>
 #include <opencl/cl_sort_and_combine.hpp>
 #include <opencl/cl_work_distribution.hpp>
@@ -38,24 +39,25 @@ namespace spla {
         };
 
         struct MergeSimpleBuffers {
-            cl::Buffer block_offsets;
-            cl::Buffer shared_rows;
-            cl::Buffer output_row_list_heads;
-            cl::Buffer output_row_count;
-            cl::Buffer chunks;
-            cl::Buffer chunk_alloc;
-            cl::Buffer chunks_pointers;
-            cl::Buffer chunk_pointer_alloc;
-            cl::Buffer run_flag;
-            cl::Buffer shared_rows_handled;
-            cl::Buffer chunk_pointer_pos;
-            uint       block_count            = 0u;
-            uint       shared_row_count       = 0u;
-            uint       row_slots              = 0u;
-            uint       chunk_size             = 0u;
-            uint       chunk_pointer_capacity = 0u;
-            uint       restart_offset         = 0u;
-            uint       segment                = 0u;
+            cl::Buffer              block_offsets;
+            cl::Buffer              shared_rows;
+            cl::Buffer              output_row_list_heads;
+            cl::Buffer              output_row_count;
+            cl::Buffer              chunks;
+            std::vector<cl::Buffer> chunk_segments;
+            cl::Buffer              chunk_alloc;
+            cl::Buffer              chunks_pointers;
+            cl::Buffer              chunk_pointer_alloc;
+            cl::Buffer              run_flag;
+            cl::Buffer              shared_rows_handled;
+            cl::Buffer              chunk_pointer_pos;
+            uint                    block_count            = 0u;
+            uint                    shared_row_count       = 0u;
+            uint                    row_slots              = 0u;
+            uint                    chunk_size             = 0u;
+            uint                    chunk_pointer_capacity = 0u;
+            uint                    restart_offset         = 0u;
+            uint                    segment                = 0u;
         };
 
         static inline uint merge_simple_bit_width(uint value) {
@@ -235,6 +237,9 @@ namespace spla {
                 return buffer.get() != nullptr && buffer.getInfo<CL_MEM_SIZE>() >= bytes;
             };
             const auto scalar_bytes = sizeof(std::uint32_t);
+            if (validate_chunk_segments(buffers.chunks, buffers.chunk_size, buffers.chunk_segments) != Status::Ok) {
+                return Status::InvalidArgument;
+            }
             if (!has_bytes(buffers.block_offsets,
                            (static_cast<std::size_t>(buffers.block_count) + 1u) * scalar_bytes) ||
                 !has_bytes(buffers.shared_rows,
@@ -243,7 +248,6 @@ namespace spla {
                            static_cast<std::size_t>(buffers.row_slots) * sizeof(std::uint64_t)) ||
                 !has_bytes(buffers.output_row_count,
                            static_cast<std::size_t>(buffers.row_slots) * scalar_bytes) ||
-                !has_bytes(buffers.chunks, buffers.chunk_size) ||
                 !has_bytes(buffers.chunk_alloc, scalar_bytes) ||
                 !has_bytes(buffers.chunks_pointers,
                            static_cast<std::size_t>(buffers.chunk_pointer_capacity) * sizeof(std::uint64_t)) ||
@@ -256,9 +260,11 @@ namespace spla {
             return Status::Ok;
         }
 
-        static inline CLProgramBuilder& setup_merge_simple_builder(CLProgramBuilder&        builder,
-                                                                   const MergeSimpleConfig& config,
-                                                                   const MergeSimpleLimits& limits) {
+        static inline CLProgramBuilder& setup_merge_simple_builder(CLProgramBuilder&              builder,
+                                                                   const MergeSimpleConfig&       config,
+                                                                   const MergeSimpleLimits&       limits,
+                                                                   const std::vector<cl::Buffer>& chunk_segments = {}) {
+            setup_chunk_multi_segment_builder(builder, chunk_segments);
             return builder.set_name("mxm_merge_simple")
                     .add_define("MS_THREADS", static_cast<int>(config.threads))
                     .add_define("MS_ELEMENTS_PER_THREAD", static_cast<int>(merge_simple_elements_per_thread(config)))
@@ -289,7 +295,7 @@ namespace spla {
             }
 
             CLProgramBuilder builder;
-            setup_merge_simple_builder(builder, config, limits).acquire();
+            setup_merge_simple_builder(builder, config, limits, buffers.chunk_segments).acquire();
             auto kernel = builder.make_kernel("spla_mxm_merge_simple_kernel");
             kernel.setArg(0, buffers.block_offsets);
             kernel.setArg(1, buffers.shared_rows);
@@ -307,6 +313,7 @@ namespace spla {
             kernel.setArg(13, buffers.chunk_pointer_pos);
             kernel.setArg(14, merge_simple_sort_bits(config));
             kernel.setArg(15, buffers.segment);
+            bind_chunk_multi_segment_args(kernel, 16u, buffers.chunk_segments);
 
             const auto global = buffers.block_count * config.threads;
             queue.enqueueNDRangeKernel(kernel,

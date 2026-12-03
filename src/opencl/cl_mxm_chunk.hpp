@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <vector>
 
 namespace spla {
     namespace cl_mxm {
@@ -104,6 +105,73 @@ namespace spla {
 
         static inline uint spla_chunk_pointer_offset(const std::uint64_t pointer) {
             return static_cast<uint>(pointer & 0xffffffffull);
+        }
+
+        static constexpr uint CHUNK_MAX_MULTI_SEGMENTS = 64u;
+
+        static inline uint chunk_multi_segment_bucket(std::size_t segment_count) {
+            if (segment_count <= 1u) {
+                return 1u;
+            }
+            if (segment_count <= 8u) {
+                return 8u;
+            }
+            if (segment_count <= 16u) {
+                return 16u;
+            }
+            if (segment_count <= 32u) {
+                return 32u;
+            }
+            if (segment_count <= CHUNK_MAX_MULTI_SEGMENTS) {
+                return 64u;
+            }
+            return 0u;
+        }
+
+        static inline Status validate_chunk_segments(const cl::Buffer&              chunks,
+                                                     uint                           chunk_size,
+                                                     const std::vector<cl::Buffer>& chunk_segments) {
+            auto has_bytes = [](const cl::Buffer& buffer, std::size_t bytes) {
+                return buffer.get() != nullptr && buffer.getInfo<CL_MEM_SIZE>() >= bytes;
+            };
+            if (!has_bytes(chunks, chunk_size)) {
+                return Status::InvalidArgument;
+            }
+            if (chunk_segments.size() > 1u) {
+                if (chunk_multi_segment_bucket(chunk_segments.size()) == 0u) {
+                    return Status::NotImplemented;
+                }
+                for (const auto& seg : chunk_segments) {
+                    if (!has_bytes(seg, chunk_size)) {
+                        return Status::InvalidArgument;
+                    }
+                }
+            }
+            return Status::Ok;
+        }
+
+        static inline CLProgramBuilder& setup_chunk_multi_segment_builder(CLProgramBuilder&              builder,
+                                                                          const std::vector<cl::Buffer>& chunk_segments) {
+            if (chunk_segments.size() > 1u) {
+                builder.add_define("CHUNK_MULTI_SEGMENT", 1)
+                        .add_define("CHUNK_NUM_SEGMENTS", static_cast<int>(chunk_multi_segment_bucket(chunk_segments.size())));
+            } else {
+                builder.add_define("CHUNK_MULTI_SEGMENT", 0);
+            }
+            return builder;
+        }
+
+        static inline void bind_chunk_multi_segment_args(cl::Kernel&                    kernel,
+                                                         cl_uint                        first_arg_index,
+                                                         const std::vector<cl::Buffer>& chunk_segments) {
+            if (chunk_segments.size() <= 1u) {
+                return;
+            }
+            const uint bucket = chunk_multi_segment_bucket(chunk_segments.size());
+            for (uint i = 0u; i < bucket; ++i) {
+                const std::size_t seg_idx = i < chunk_segments.size() ? i : 0u;
+                kernel.setArg(first_arg_index + i, chunk_segments[seg_idx]);
+            }
         }
 
     }// namespace cl_mxm

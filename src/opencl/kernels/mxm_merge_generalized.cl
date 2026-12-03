@@ -229,9 +229,16 @@ static inline uint spla_mgg_binary_search(__global const ChunkIndex* values,
 static inline __global const ChunkIndex* spla_mgg_index_ptr(__global const uchar*            chunks,
                                                              __global const MGG_INDEX_TYPE* direct_indices_base,
                                                              const uint                     kind,
-                                                             const ulong                    byte_offset) {
+                                                             const ulong                    byte_offset
+                                                             CHUNK_MULTI_SEGMENT_CONST_PARAMS) {
     if (kind == 0u) {
+#if CHUNK_MULTI_SEGMENT
+        __global const uchar* seg_ptr = spla_chunk_select_const_segment(
+                spla_chunk_pointer_segment(byte_offset), chunks CHUNK_MULTI_SEGMENT_ARGS);
+        return (__global const ChunkIndex*) (seg_ptr + spla_chunk_pointer_offset(byte_offset));
+#else
         return (__global const ChunkIndex*) (chunks + byte_offset);
+#endif
     }
     return (__global const ChunkIndex*) (((__global const uchar*) direct_indices_base) + byte_offset);
 }
@@ -242,14 +249,21 @@ static inline MGG_VALUE_TYPE spla_mgg_read_value(__global const uchar*          
                                                   const uint                     value_kind,
                                                   const ulong                    byte_offset,
                                                   const uint                     element,
-                                                  const MGG_LEFT_TYPE            multiplier) {
+                                                  const MGG_LEFT_TYPE            multiplier
+                                                  CHUNK_MULTI_SEGMENT_CONST_PARAMS) {
     if (value_kind == 0u) {
         const __global MGG_RIGHT_TYPE* values =
             (__global const MGG_RIGHT_TYPE*) (((__global const uchar*) direct_values_base) + byte_offset);
         return (MGG_VALUE_TYPE) MGG_MUL(multiplier, values[element]);
     }
 
+#if CHUNK_MULTI_SEGMENT
+    __global const uchar* seg_ptr = spla_chunk_select_const_segment(
+            spla_chunk_pointer_segment(byte_offset), chunks CHUNK_MULTI_SEGMENT_ARGS);
+    const __global MGG_VALUE_TYPE* values = (__global const MGG_VALUE_TYPE*) (seg_ptr + spla_chunk_pointer_offset(byte_offset));
+#else
     const __global MGG_VALUE_TYPE* values = (__global const MGG_VALUE_TYPE*) (chunks + byte_offset);
+#endif
     return values[element];
 }
 
@@ -273,7 +287,8 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
                                                 __global uint*               restart_chunk_elements_consumed_and_path,
                                                 const uint                   restart_offset,
                                                 __global uint*               chunk_pointer_pos,
-                                                const uint                   segment) {
+                                                const uint                   segment
+                                                CHUNK_MULTI_SEGMENT_PARAMS) {
     (void) block_offsets;
     (void) chunk_pre_alloc;
 
@@ -315,9 +330,15 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
                 break;
             }
 
-            const uint  first   = (head & 2ul) != 0ul ? 1u : 0u;
-            const ulong encoded = head & ~3ul;
-            __global uchar* header = chunks + (uint) encoded;
+            const uint first = (uint) spla_chunk_row_pointer_is_first(head);
+            const uint seg   = spla_chunk_row_pointer_segment(head);
+            const uint off   = spla_chunk_row_pointer_offset(head);
+#if CHUNK_MULTI_SEGMENT
+            __global uchar* seg_ptr = spla_chunk_select_segment(seg, chunks CHUNK_MULTI_SEGMENT_ARGS);
+#else
+            __global uchar* seg_ptr = chunks;
+#endif
+            __global uchar* header = seg_ptr + off;
             const uint entries = spla_chunk_num_entries(header);
             uint       count   = 0u;
             uint       base    = 0u;
@@ -340,16 +361,20 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
                 head = spla_chunk_read_next_front(header);
             } else if (first != 0u) {
                 count     = spla_chunk_first_count_cleared(header);
-                index_rel = encoded + CHUNK_MEMBER_OFFSET + entries * (ulong) sizeof(MGG_VALUE_TYPE);
-                value_rel = encoded + CHUNK_MEMBER_OFFSET;
+                index_rel = spla_chunk_pack_pointer(
+                        seg, off + CHUNK_MEMBER_OFFSET + entries * (uint) sizeof(MGG_VALUE_TYPE));
+                value_rel = spla_chunk_pack_pointer(seg, off + CHUNK_MEMBER_OFFSET);
                 spla_chunk_set_first_consumed(header);
                 head = spla_chunk_read_next_front(header);
             } else {
                 count     = spla_chunk_last_count_cleared(header);
                 base      = entries - count;
-                index_rel = encoded + CHUNK_MEMBER_OFFSET + entries * (ulong) sizeof(MGG_VALUE_TYPE) +
-                            base * (ulong) sizeof(MGG_INDEX_TYPE);
-                value_rel = encoded + CHUNK_MEMBER_OFFSET + base * (ulong) sizeof(MGG_VALUE_TYPE);
+                index_rel = spla_chunk_pack_pointer(
+                        seg,
+                        off + CHUNK_MEMBER_OFFSET + entries * (uint) sizeof(MGG_VALUE_TYPE) +
+                                base * (uint) sizeof(MGG_INDEX_TYPE));
+                value_rel = spla_chunk_pack_pointer(seg,
+                                                    off + CHUNK_MEMBER_OFFSET + base * (uint) sizeof(MGG_VALUE_TYPE));
                 spla_chunk_set_last_consumed(header);
                 head = spla_chunk_read_next_back(header);
             }
@@ -358,7 +383,8 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
                 __global const ChunkIndex* indices = spla_mgg_index_ptr(chunks,
                                                                        direct_indices_base,
                                                                        index_kind,
-                                                                       index_rel);
+                                                                       index_rel
+                                                                       CHUNK_MULTI_SEGMENT_ARGS);
                 const MGG_INDEX_TYPE chunk_min = (MGG_INDEX_TYPE) indices[0];
                 const MGG_INDEX_TYPE chunk_max = (MGG_INDEX_TYPE) indices[count - 1u];
                 minimum = min(minimum, chunk_min);
@@ -425,7 +451,8 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
             const __global ChunkIndex* indices = spla_mgg_index_ptr(chunks,
                                                                    direct_indices_base,
                                                                    common.index_kind[source],
-                                                                   common.index_offset[source]);
+                                                                   common.index_offset[source]
+                                                                   CHUNK_MULTI_SEGMENT_ARGS);
             offset += spla_mgg_binary_search(indices, common.element_count[source], (ChunkIndex) sample);
         }
         common.sample_offsets[lid] = offset;
@@ -494,7 +521,8 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
                 const __global ChunkIndex* indices = spla_mgg_index_ptr(chunks,
                                                                        direct_indices_base,
                                                                        common.index_kind[source],
-                                                                       common.index_offset[source]);
+                                                                       common.index_offset[source]
+                                                                       CHUNK_MULTI_SEGMENT_ARGS);
                 offset += spla_mgg_binary_search(indices, common.element_count[source], (ChunkIndex) sample);
             }
             common.sample_offsets[lid] = offset;
@@ -539,7 +567,8 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
             const __global ChunkIndex* indices = spla_mgg_index_ptr(chunks,
                                                                    direct_indices_base,
                                                                    common.index_kind[source],
-                                                                   common.index_offset[source]);
+                                                                   common.index_offset[source]
+                                                                   CHUNK_MULTI_SEGMENT_ARGS);
             const uint count = common.element_count[source];
             const MGG_INDEX_TYPE previous = common.elements_consumed[chunk];
             const uint current = count > (uint) previous
@@ -577,14 +606,16 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
                 const __global ChunkIndex* indices = spla_mgg_index_ptr(chunks,
                                                                        direct_indices_base,
                                                                        common.index_kind[source],
-                                                                       common.index_offset[source]);
+                                                                       common.index_offset[source]
+                                                                       CHUNK_MULTI_SEGMENT_ARGS);
                 keys[i] = (SacKey) indices[start + (uint) work_element[i]];
                 values[i] = spla_mgg_read_value(chunks,
                                                 direct_values_base,
                                                 common.value_kind[source],
                                                 common.value_offset[source],
                                                 start + (uint) work_element[i],
-                                                common.multiplier[source]);
+                                                common.multiplier[source]
+                                                CHUNK_MULTI_SEGMENT_ARGS);
             } else {
                 keys[i]   = (SacKey) ~0;
                 values[i] = (MGG_VALUE_TYPE) MGG_ADDITIVE_IDENTITY;

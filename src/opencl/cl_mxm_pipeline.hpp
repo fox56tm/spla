@@ -772,11 +772,14 @@ namespace spla {
                     merge_queues.wait_for_source(queue);
                     if (merge_offsets.shared_rows_simple != 0u) {
                         MergeSimpleBuffers buffers;
-                        buffers.block_offsets          = simple_block_offsets;
-                        buffers.shared_rows            = simple_shared_rows;
-                        buffers.output_row_list_heads  = split.output_row_list_head;
-                        buffers.output_row_count       = output_row_count;
-                        buffers.chunks                 = compute_buffers.chunks;
+                        buffers.block_offsets         = simple_block_offsets;
+                        buffers.shared_rows           = simple_shared_rows;
+                        buffers.output_row_list_heads = split.output_row_list_head;
+                        buffers.output_row_count      = output_row_count;
+                        buffers.chunks                = compute_buffers.chunks;
+                        if (pool.chunk_storage.size() > 1u) {
+                            buffers.chunk_segments = pool.chunk_storage;
+                        }
                         buffers.chunk_alloc            = compute_buffers.chunk_alloc;
                         buffers.chunks_pointers        = compute_buffers.chunks_pointers;
                         buffers.chunk_pointer_alloc    = compute_buffers.chunk_pointer_alloc;
@@ -797,11 +800,14 @@ namespace spla {
                     }
                     if (merge_offsets.shared_rows_max_chunks != 0u) {
                         MergeMaxChunksBuffers buffers;
-                        buffers.block_offsets               = dummy_offsets;
-                        buffers.shared_rows                 = max_shared_rows;
-                        buffers.output_row_list_heads       = split.output_row_list_head;
-                        buffers.output_row_count            = output_row_count;
-                        buffers.chunks                      = compute_buffers.chunks;
+                        buffers.block_offsets         = dummy_offsets;
+                        buffers.shared_rows           = max_shared_rows;
+                        buffers.output_row_list_heads = split.output_row_list_head;
+                        buffers.output_row_count      = output_row_count;
+                        buffers.chunks                = compute_buffers.chunks;
+                        if (pool.chunk_storage.size() > 1u) {
+                            buffers.chunk_segments = pool.chunk_storage;
+                        }
                         buffers.chunk_alloc                 = compute_buffers.chunk_alloc;
                         buffers.chunks_pointers             = compute_buffers.chunks_pointers;
                         buffers.chunk_pointer_alloc         = compute_buffers.chunk_pointer_alloc;
@@ -833,11 +839,14 @@ namespace spla {
                     }
                     if (merge_offsets.shared_rows_generalized != 0u) {
                         MergeGeneralizedBuffers buffers;
-                        buffers.block_offsets                            = dummy_offsets;
-                        buffers.shared_rows                              = generalized_shared_rows;
-                        buffers.output_row_list_heads                    = split.output_row_list_head;
-                        buffers.output_row_count                         = output_row_count;
-                        buffers.chunks                                   = compute_buffers.chunks;
+                        buffers.block_offsets         = dummy_offsets;
+                        buffers.shared_rows           = generalized_shared_rows;
+                        buffers.output_row_list_heads = split.output_row_list_head;
+                        buffers.output_row_count      = output_row_count;
+                        buffers.chunks                = compute_buffers.chunks;
+                        if (pool.chunk_storage.size() > 1u) {
+                            buffers.chunk_segments = pool.chunk_storage;
+                        }
                         buffers.chunk_alloc                              = compute_buffers.chunk_alloc;
                         buffers.chunk_pre_alloc                          = chunk_pre_alloc;
                         buffers.direct_indices_base                      = B.Aj;

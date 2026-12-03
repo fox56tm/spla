@@ -1305,6 +1305,141 @@ __kernel void spla_mmc_sample_probe(__global const MMC_INDEX_TYPE* direct_indice
         expect_output(run_case(test, 21u), test);
     }
 
+    TEST(OpenClMxmMergeMaxChunks, MergesChunksAcrossMultipleSegments) {
+        ASSERT_TRUE(ensure_opencl());
+        auto*            acc   = spla::get_acc_cl();
+        cl::CommandQueue queue = acc->get_queue_default();
+
+        const uint                 seg_bytes = 512u;
+        std::vector<unsigned char> host_seg0(seg_bytes, 0);
+        std::vector<unsigned char> host_seg1(seg_bytes, 0);
+        std::vector<unsigned char> host_seg2(seg_bytes, 0);
+
+        const uint off0 = 16u;
+        const uint off1 = 16u;
+        const uint row  = 2u;
+
+        // seg0: ordinary chunk (front=true, count=2, cols={1, 3}, vals={10, 20})
+        write_u32(host_seg0, off0, row);
+        write_u32(host_seg0, off0 + 4u, 2u);
+        write_u32(host_seg0, off0 + 8u, 0u);
+        write_u32(host_seg0, off0 + 12u, 2u);
+        write_u32(host_seg0, off0 + 16u, 1u);
+        write_typed(host_seg0, off0 + kChunkMemberOffset, 10.0, ValueKind::Int);
+        write_typed(host_seg0, off0 + kChunkMemberOffset + 4u, 20.0, ValueKind::Int);
+        write_u32(host_seg0, off0 + kChunkMemberOffset + 8u, 1u);
+        write_u32(host_seg0, off0 + kChunkMemberOffset + 12u, 3u);
+
+        // seg1: ordinary chunk (front=false, count=2, cols={3, 5}, vals={30, 40})
+        write_u32(host_seg1, off1, row);
+        write_u32(host_seg1, off1 + 4u, 2u);
+        write_u32(host_seg1, off1 + 8u, 2u);
+        write_u32(host_seg1, off1 + 12u, 0u);
+        write_u32(host_seg1, off1 + 16u, 2u);
+        write_typed(host_seg1, off1 + kChunkMemberOffset, 30.0, ValueKind::Int);
+        write_typed(host_seg1, off1 + kChunkMemberOffset + 4u, 40.0, ValueKind::Int);
+        write_u32(host_seg1, off1 + kChunkMemberOffset + 8u, 3u);
+        write_u32(host_seg1, off1 + kChunkMemberOffset + 12u, 5u);
+
+        const std::uint64_t ptr_to_seg0 = (0ull << 32) | static_cast<std::uint64_t>(off0) | 2ull;
+        write_u64(host_seg1, off1 - 8u, ptr_to_seg0);
+        const std::uint64_t head_to_seg1 = (1ull << 32) | static_cast<std::uint64_t>(off1);
+
+        auto seg0 = make_initial_buffer(queue, host_seg0);
+        auto seg1 = make_initial_buffer(queue, host_seg1);
+        auto seg2 = make_initial_buffer(queue, host_seg2);
+
+        auto block_offsets         = make_initial_buffer(queue, std::vector<uint>{0u, 1u});
+        auto shared_rows           = make_initial_buffer(queue, std::vector<uint>{row});
+        auto output_row_list_heads = make_initial_buffer(queue, std::vector<std::uint64_t>{0ul, 0ul, head_to_seg1});
+        auto output_row_count      = make_initial_buffer(queue, std::vector<uint>(3u, 0u));
+        auto chunk_alloc           = make_initial_buffer(queue, std::vector<uint>{0u});
+        auto chunks_pointers       = make_initial_buffer(queue, std::vector<std::uint64_t>(2u, 0ul));
+        auto chunk_pointer_alloc   = make_initial_buffer(queue, std::vector<uint>{0u});
+        auto run_flag              = make_initial_buffer(queue, std::vector<uint>{0u});
+        auto restart_completion    = make_initial_buffer(queue, std::vector<uint>{0u});
+        auto shared_rows_handled   = make_initial_buffer(queue, std::vector<uint>{0u});
+        auto direct_indices_base   = make_initial_buffer(queue, std::vector<uint>{0u});
+        auto direct_values_base    = make_initial_buffer(queue, std::vector<int>{0});
+        auto restart_indices       = make_initial_buffer(queue, std::vector<std::uint64_t>(kMaxChunks, 0ul));
+        auto restart_indices_kind  = make_initial_buffer(queue, std::vector<uint>(kMaxChunks, 0u));
+        auto restart_values        = make_initial_buffer(queue, std::vector<std::uint64_t>(kMaxChunks, 0ul));
+        auto restart_values_kind   = make_initial_buffer(queue, std::vector<uint>(kMaxChunks, 0u));
+        auto restart_multiplier    = make_initial_buffer(queue, std::vector<int>(kMaxChunks, 0));
+        auto restart_counts        = make_initial_buffer(queue, std::vector<uint>(kMaxChunks, 0u));
+        auto restart_num_chunks    = make_initial_buffer(queue, std::vector<uint>{0u});
+        auto chunk_pointer_pos     = make_initial_buffer(queue, std::vector<uint>{0u});
+
+        spla::cl_mxm::MergeMaxChunksConfig config;
+        config.threads                   = kThreads;
+        config.input_elements_per_thread = kInputElements;
+        config.max_chunks                = kMaxChunks;
+        config.path_options              = kPathOptions;
+        config.left_type                 = spla::INT.as<spla::Type>();
+        config.right_type                = spla::INT.as<spla::Type>();
+        config.value_type                = spla::INT.as<spla::Type>();
+        config.add_op                    = spla::PLUS_INT.as<spla::OpBinary>();
+        config.multiply_op               = spla::MULT_INT.as<spla::OpBinary>();
+        config.additive_identity         = "0";
+
+        spla::cl_mxm::MergeMaxChunksBuffers buffers;
+        buffers.block_offsets               = block_offsets;
+        buffers.shared_rows                 = shared_rows;
+        buffers.output_row_list_heads       = output_row_list_heads;
+        buffers.output_row_count            = output_row_count;
+        buffers.chunks                      = seg2;
+        buffers.chunk_segments              = std::vector<cl::Buffer>{seg0, seg1, seg2};
+        buffers.chunk_alloc                 = chunk_alloc;
+        buffers.chunks_pointers             = chunks_pointers;
+        buffers.chunk_pointer_alloc         = chunk_pointer_alloc;
+        buffers.run_flag                    = run_flag;
+        buffers.restart_completion          = restart_completion;
+        buffers.shared_rows_handled         = shared_rows_handled;
+        buffers.direct_indices_base         = direct_indices_base;
+        buffers.direct_values_base          = direct_values_base;
+        buffers.restart_chunk_indices       = restart_indices;
+        buffers.restart_chunk_indices_kind  = restart_indices_kind;
+        buffers.restart_chunk_values        = restart_values;
+        buffers.restart_chunk_values_kind   = restart_values_kind;
+        buffers.restart_multiplier          = restart_multiplier;
+        buffers.restart_chunk_element_count = restart_counts;
+        buffers.restart_num_chunks          = restart_num_chunks;
+        buffers.chunk_pointer_pos           = chunk_pointer_pos;
+        buffers.block_count                 = 1u;
+        buffers.row_slots                   = 3u;
+        buffers.chunk_size                  = seg_bytes;
+        buffers.chunk_pointer_capacity      = 2u;
+        buffers.restart_offset              = 0u;
+        buffers.direct_indices_count        = 1u;
+        buffers.direct_values_count         = 1u;
+        buffers.segment                     = 2u;
+
+        ASSERT_EQ(spla::cl_mxm::merge_max_chunks(queue, config, buffers), spla::Status::Ok);
+        queue.finish();
+
+        const auto flags     = read_buffer<uint>(queue, run_flag, 1u);
+        const auto counts    = read_buffer<uint>(queue, output_row_count, 3u);
+        const auto ptr_alloc = read_buffer<uint>(queue, chunk_pointer_alloc, 1u);
+        const auto ptrs      = read_buffer<std::uint64_t>(queue, chunks_pointers, 1u);
+        const auto out_seg2  = read_buffer<unsigned char>(queue, seg2, seg_bytes);
+
+        EXPECT_EQ(flags[0], 0u);
+        EXPECT_EQ(counts[row], 3u);
+        EXPECT_EQ(ptr_alloc[0], 1u);
+        EXPECT_EQ(spla::cl_mxm::spla_chunk_pointer_segment(ptrs[0]), 2u);
+
+        const uint out_off = spla::cl_mxm::spla_chunk_pointer_offset(ptrs[0]);
+        EXPECT_EQ(read_u32(out_seg2, out_off + 4u), 3u);
+        std::vector<uint>   cols;
+        std::vector<double> vals;
+        for (uint i = 0u; i < 3u; ++i) {
+            vals.push_back(read_typed(out_seg2, out_off + kChunkMemberOffset + i * 4u, ValueKind::Int));
+            cols.push_back(read_u32(out_seg2, out_off + kChunkMemberOffset + 12u + i * 4u));
+        }
+        EXPECT_EQ(cols, (std::vector<uint>{1u, 3u, 5u}));
+        EXPECT_EQ(vals, (std::vector<double>{10.0, 50.0, 40.0}));
+    }
+
 }// namespace
 
 

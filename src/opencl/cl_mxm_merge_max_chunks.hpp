@@ -4,6 +4,7 @@
 #include <core/common.hpp>
 #include <core/ttype.hpp>
 #include <opencl/cl_accelerator.hpp>
+#include <opencl/cl_mxm_chunk.hpp>
 #include <opencl/cl_program_builder.hpp>
 #include <opencl/cl_sort_and_combine.hpp>
 #include <opencl/cl_work_distribution.hpp>
@@ -42,35 +43,36 @@ namespace spla {
         };
 
         struct MergeMaxChunksBuffers {
-            cl::Buffer block_offsets;
-            cl::Buffer shared_rows;
-            cl::Buffer output_row_list_heads;
-            cl::Buffer output_row_count;
-            cl::Buffer chunks;
-            cl::Buffer chunk_alloc;
-            cl::Buffer chunks_pointers;
-            cl::Buffer chunk_pointer_alloc;
-            cl::Buffer run_flag;
-            cl::Buffer restart_completion;
-            cl::Buffer shared_rows_handled;
-            cl::Buffer direct_indices_base;
-            cl::Buffer direct_values_base;
-            cl::Buffer restart_chunk_indices;
-            cl::Buffer restart_chunk_indices_kind;
-            cl::Buffer restart_chunk_values;
-            cl::Buffer restart_chunk_values_kind;
-            cl::Buffer restart_multiplier;
-            cl::Buffer restart_chunk_element_count;
-            cl::Buffer restart_num_chunks;
-            cl::Buffer chunk_pointer_pos;
-            uint       block_count            = 0u;
-            uint       row_slots              = 0u;
-            uint       chunk_size             = 0u;
-            uint       chunk_pointer_capacity = 0u;
-            uint       restart_offset         = 0u;
-            uint       direct_indices_count   = 0u;
-            uint       direct_values_count    = 0u;
-            uint       segment                = 0u;
+            cl::Buffer              block_offsets;
+            cl::Buffer              shared_rows;
+            cl::Buffer              output_row_list_heads;
+            cl::Buffer              output_row_count;
+            cl::Buffer              chunks;
+            std::vector<cl::Buffer> chunk_segments;
+            cl::Buffer              chunk_alloc;
+            cl::Buffer              chunks_pointers;
+            cl::Buffer              chunk_pointer_alloc;
+            cl::Buffer              run_flag;
+            cl::Buffer              restart_completion;
+            cl::Buffer              shared_rows_handled;
+            cl::Buffer              direct_indices_base;
+            cl::Buffer              direct_values_base;
+            cl::Buffer              restart_chunk_indices;
+            cl::Buffer              restart_chunk_indices_kind;
+            cl::Buffer              restart_chunk_values;
+            cl::Buffer              restart_chunk_values_kind;
+            cl::Buffer              restart_multiplier;
+            cl::Buffer              restart_chunk_element_count;
+            cl::Buffer              restart_num_chunks;
+            cl::Buffer              chunk_pointer_pos;
+            uint                    block_count            = 0u;
+            uint                    row_slots              = 0u;
+            uint                    chunk_size             = 0u;
+            uint                    chunk_pointer_capacity = 0u;
+            uint                    restart_offset         = 0u;
+            uint                    direct_indices_count   = 0u;
+            uint                    direct_values_count    = 0u;
+            uint                    segment                = 0u;
         };
 
         static inline uint mmc_bit_width(uint value) {
@@ -359,13 +361,15 @@ namespace spla {
             const auto path_bytes   = sizeof(std::uint64_t);
             const auto left_bytes   = mmc_type_bytes(config.left_type);
             const auto right_bytes  = mmc_type_bytes(config.right_type);
+            if (validate_chunk_segments(buffers.chunks, buffers.chunk_size, buffers.chunk_segments) != Status::Ok) {
+                return Status::InvalidArgument;
+            }
             if (!has_bytes(buffers.block_offsets,
                            (static_cast<std::size_t>(buffers.block_count) + 1u) * scalar_bytes) ||
                 !has_bytes(buffers.shared_rows, static_cast<std::size_t>(buffers.block_count) * scalar_bytes) ||
                 !has_bytes(buffers.output_row_list_heads,
                            static_cast<std::size_t>(buffers.row_slots) * path_bytes) ||
                 !has_bytes(buffers.output_row_count, static_cast<std::size_t>(buffers.row_slots) * scalar_bytes) ||
-                !has_bytes(buffers.chunks, buffers.chunk_size) ||
                 !has_bytes(buffers.chunk_alloc, scalar_bytes) ||
                 !has_bytes(buffers.chunks_pointers,
                            static_cast<std::size_t>(buffers.chunk_pointer_capacity) * path_bytes) ||
@@ -390,9 +394,11 @@ namespace spla {
             return Status::Ok;
         }
 
-        static inline CLProgramBuilder& setup_merge_max_chunks_builder(CLProgramBuilder&           builder,
-                                                                       const MergeMaxChunksConfig& config,
-                                                                       const MergeMaxChunksLimits& limits) {
+        static inline CLProgramBuilder& setup_merge_max_chunks_builder(CLProgramBuilder&              builder,
+                                                                       const MergeMaxChunksConfig&    config,
+                                                                       const MergeMaxChunksLimits&    limits,
+                                                                       const std::vector<cl::Buffer>& chunk_segments = {}) {
+            setup_chunk_multi_segment_builder(builder, chunk_segments);
             return builder.set_name("mxm_merge_max_chunks")
                     .add_define("MMC_THREADS", static_cast<int>(config.threads))
                     .add_define("MMC_INPUT_ELEMENTS_PER_THREAD", static_cast<int>(config.input_elements_per_thread))
@@ -433,7 +439,7 @@ namespace spla {
             }
 
             CLProgramBuilder builder;
-            setup_merge_max_chunks_builder(builder, config, limits).acquire();
+            setup_merge_max_chunks_builder(builder, config, limits, buffers.chunk_segments).acquire();
             auto kernel = builder.make_kernel("spla_mxm_merge_max_chunks_kernel");
             kernel.setArg(0, buffers.block_offsets);
             kernel.setArg(1, buffers.shared_rows);
@@ -460,6 +466,7 @@ namespace spla {
             kernel.setArg(22, buffers.restart_offset);
             kernel.setArg(23, buffers.chunk_pointer_pos);
             kernel.setArg(24, buffers.segment);
+            bind_chunk_multi_segment_args(kernel, 25u, buffers.chunk_segments);
 
             const auto global = buffers.block_count * config.threads;
             queue.enqueueNDRangeKernel(kernel,
