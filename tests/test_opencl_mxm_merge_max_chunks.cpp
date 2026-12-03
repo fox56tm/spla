@@ -1440,6 +1440,37 @@ __kernel void spla_mmc_sample_probe(__global const MMC_INDEX_TYPE* direct_indice
         EXPECT_EQ(vals, (std::vector<double>{10.0, 50.0, 40.0}));
     }
 
+    TEST(OpenClMxmMergeMaxChunks, LargeOverlappingChunksPropagateSampleCounts) {
+        ASSERT_TRUE(ensure_opencl());
+        RunCase test;
+        test.semiring = make_semiring(SemiringKind::IntIntInt);
+        RowSpec row;
+        row.row = 9u;
+
+        constexpr uint kCount = 32u;
+        for (uint chunk = 0u; chunk < kMaxChunks; ++chunk) {
+            std::vector<uint>   indices(kCount);
+            std::vector<double> values(kCount);
+            for (uint i = 0u; i < kCount; ++i) {
+                indices[i] = i;
+                values[i]  = static_cast<double>(chunk + 1u);
+            }
+            row.chunks.push_back(ordinary(true, kCount, chunk + 1u, indices, values));
+        }
+        test.rows.push_back(row);
+
+        RunOptions options;
+        options.pointer_capacity   = 16;
+        const RunResult   result   = run_case(test, kCount, options);
+        const ExpectedRow expected = expected_row(row, test.semiring);
+        ASSERT_EQ(result.status, spla::Status::Ok);
+        ASSERT_EQ(result.flag, 0u);
+        ASSERT_EQ(result.handled, std::vector<uint>(1u, 1u));
+        EXPECT_GT(result.pointer_alloc, 1u);
+        EXPECT_EQ(result.row_counts[row.row], expected.indices.size());
+        expect_chunk_output(result, expected, test.semiring);
+    }
+
 }// namespace
 
 

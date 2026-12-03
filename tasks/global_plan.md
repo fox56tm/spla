@@ -50,6 +50,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T41 | #313 | Optimize `compute_spgemm_part` chunk flushes, atomics, radix sort, SLM, `restrict`, and subgroup shuffle scan | [done #313] |
 | T42 | #314 | Fix intra-workgroup `counts`/`scan_sum` race in `spla_mxm_merge_simple_kernel` | [done #314] |
 | T43 | #315 | OpenCL mxm: fix chunk pool estimation and multi-segment row-list pointers | [done #315] |
+| T44 | #316 | OpenCL mxm: move output_count and sample_ids to private memory in MergeMaxChunks | [done #316] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.

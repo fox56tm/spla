@@ -183,15 +183,7 @@ static inline void spla_mmc_local_atomic_min(volatile __local uint* target, cons
 }
 
 static inline void spla_mmc_local_atomic_add(volatile __local uint* target, const uint value) {
-    uint expected = *target;
-    while (true) {
-        const uint updated  = expected + value;
-        const uint previous = atomic_cmpxchg(target, expected, updated);
-        if (previous == expected || previous == updated) {
-            return;
-        }
-        expected = previous;
-    }
+    atomic_add(target, value);
 }
 
 static inline uint spla_mmc_value_bytes(const uint value_kind) {
@@ -261,10 +253,8 @@ typedef struct {
 } MxMMergeMaxChunksCommon;
 
 typedef struct {
-    MmcPath        path_input[LM_SIZE(MMC_PATH_SCAN_SIZE)];
-    MmcPath        paths[LM_SIZE(MMC_PATH_SCAN_SIZE)];
-    uint           output_count[LM_SIZE(MMC_LENGTH_SAMPLES_PER_THREAD)];
-    uint           sample_ids[LM_SIZE(MMC_LENGTH_SAMPLES_PER_THREAD)];
+    MmcPath          path_input[LM_SIZE(MMC_PATH_SCAN_SIZE)];
+    MmcPath          paths[LM_SIZE(MMC_PATH_SCAN_SIZE)];
     MmcSamplePayload sample_payload[LM_SIZE(MMC_LENGTH_SAMPLES_PER_THREAD)];
     uint           down_stream_count[LM_SIZE(MMC_THREADS + 1u)];
     uint           down_stream_indices[LM_SIZE(MMC_THREADS + 1u)];
@@ -559,6 +549,8 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
         if (!common.completed) {
             uint              ids[LM_SIZE(MMC_LENGTH_SAMPLES_PER_THREAD)];
             MmcSamplePayload  payloads[LM_SIZE(MMC_LENGTH_SAMPLES_PER_THREAD)];
+            uint              output_count[MMC_LENGTH_SAMPLES_PER_THREAD];
+            uint              sample_ids[MMC_LENGTH_SAMPLES_PER_THREAD];
 
             for (uint i = 0u; i < MMC_LENGTH_SAMPLES_PER_THREAD; ++i) {
                 const uint sample_slot = i * MMC_THREADS + lid;
@@ -583,27 +575,27 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
                                   lid);
             barrier(CLK_LOCAL_MEM_FENCE);
 
+            const uint path_items = MMC_PATH_SCAN_SIZE / MMC_THREADS;
             for (uint i = 0u; i < MMC_LENGTH_SAMPLES_PER_THREAD; ++i) {
-                const uint     slot    = lid + i * MMC_THREADS;
+                const uint     slot    = lid * path_items + i;
                 const uint     chunk   = payloads[LM_ADDR(i)].chunk;
                 const uint     sample  = payloads[LM_ADDR(i)].sample;
                 const MmcPath  encoded = chunk < MMC_MAX_CHUNKS ? (MmcPath) sample << (chunk * MMC_PATH_BITS) : (MmcPath) 0;
                 scratch.sample.path_input[LM_ADDR(slot)] = encoded;
                 scratch.sample.paths[LM_ADDR(slot)]      = encoded;
-                scratch.sample.sample_ids[LM_ADDR(i)]    = ids[LM_ADDR(i)];
-                scratch.sample.output_count[LM_ADDR(i)]  = 0u;
+                sample_ids[i]                            = ids[LM_ADDR(i)];
+                output_count[i]                          = 0u;
             }
-            for (uint slot = lid; slot < MMC_PATH_SCAN_SIZE; slot += MMC_THREADS) {
-                if (slot >= MMC_THREADS * MMC_LENGTH_SAMPLES_PER_THREAD) {
-                    scratch.sample.path_input[LM_ADDR(slot)] = (MmcPath) 0;
-                    scratch.sample.paths[LM_ADDR(slot)]      = (MmcPath) 0;
-                }
+            for (uint i = MMC_LENGTH_SAMPLES_PER_THREAD; i < path_items; ++i) {
+                const uint slot = lid * path_items + i;
+                scratch.sample.path_input[LM_ADDR(slot)] = (MmcPath) 0;
+                scratch.sample.paths[LM_ADDR(slot)]      = (MmcPath) 0;
             }
             barrier(CLK_LOCAL_MEM_FENCE);
 
             spla_mmc_scan_path(scratch.sample.paths, MMC_PATH_SCAN_SIZE, MMC_THREADS, lid);
             for (uint i = 0u; i < MMC_LENGTH_SAMPLES_PER_THREAD; ++i) {
-                const uint slot = lid + i * MMC_THREADS;
+                const uint slot = lid * path_items + i;
                 scratch.sample.paths[LM_ADDR(slot)] = spla_mmc_path_max(scratch.sample.paths[LM_ADDR(slot)],
                                                                         scratch.sample.path_input[LM_ADDR(slot)]);
             }
@@ -613,15 +605,15 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
                 const uint count = common.element_count[common.indexing[chunk]];
                 const uint step  = spla_mmc_ceil_div(count, MMC_PATH_OPTIONS);
                 for (uint i = 0u; i < MMC_LENGTH_SAMPLES_PER_THREAD; ++i) {
-                    const MmcPath field = (scratch.sample.paths[LM_ADDR(lid + i * MMC_THREADS)] >> (chunk * MMC_PATH_BITS)) & MMC_PATH_MASK;
-                    scratch.sample.output_count[LM_ADDR(i)] += min(count, step * (uint) field);
+                    const MmcPath field = (scratch.sample.paths[LM_ADDR(lid * path_items + i)] >> (chunk * MMC_PATH_BITS)) & MMC_PATH_MASK;
+                    output_count[i] += min(count, step * (uint) field);
                 }
             }
             barrier(CLK_LOCAL_MEM_FENCE);
 
             scratch.sample.down_stream_count[LM_ADDR(MMC_THREADS)]   = (uint) ~0;
             scratch.sample.down_stream_indices[LM_ADDR(MMC_THREADS)] = 0u;
-            scratch.sample.down_stream_indices[LM_ADDR(lid)]         = scratch.sample.sample_ids[LM_ADDR(0)];
+            scratch.sample.down_stream_indices[LM_ADDR(lid)]         = sample_ids[0];
             if (lid == 0u) {
                 common.use_path    = (MmcPath) 0;
                 common.use_max_id  = 0u;
@@ -630,24 +622,23 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
             barrier(CLK_LOCAL_MEM_FENCE);
 
             for (uint i = MMC_LENGTH_SAMPLES_PER_THREAD - 1u; i > 0u; --i) {
-                if (scratch.sample.sample_ids[LM_ADDR(i - 1u)] == scratch.sample.sample_ids[LM_ADDR(i)]) {
-                    scratch.sample.output_count[LM_ADDR(i - 1u)] = scratch.sample.output_count[LM_ADDR(i)];
+                if (sample_ids[i - 1u] == sample_ids[i]) {
+                    output_count[i - 1u] = output_count[i];
                 }
             }
-            scratch.sample.down_stream_count[LM_ADDR(lid)] = scratch.sample.output_count[LM_ADDR(0)];
+            scratch.sample.down_stream_count[LM_ADDR(lid)] = output_count[0];
             barrier(CLK_LOCAL_MEM_FENCE);
 
-            int propagate = scratch.sample.sample_ids[LM_ADDR(0)] == scratch.sample.down_stream_indices[LM_ADDR(lid + 1u)] &&
-                            scratch.sample.sample_ids[LM_ADDR(0)] != (uint) ~0;
+            int propagate = sample_ids[0] == scratch.sample.down_stream_indices[LM_ADDR(lid + 1u)] &&
+                            sample_ids[0] != (uint) ~0;
             do {
-                const int changed = propagate &&
-                                    scratch.sample.down_stream_count[LM_ADDR(lid + 1u)] != scratch.sample.output_count[LM_ADDR(0)];
+                const uint next_count = scratch.sample.down_stream_count[LM_ADDR(lid + 1u)];
+                const int  changed    = propagate && next_count != output_count[0];
+                barrier(CLK_LOCAL_MEM_FENCE);
                 if (changed) {
-                    scratch.sample.down_stream_count[LM_ADDR(lid)] = scratch.sample.down_stream_count[LM_ADDR(lid + 1u)];
-                    scratch.sample.output_count[LM_ADDR(0)]        = scratch.sample.down_stream_count[LM_ADDR(lid)];
-                }
-                if (changed) {
-                    scratch.sample.changed = 1u;
+                    scratch.sample.down_stream_count[LM_ADDR(lid)] = next_count;
+                    output_count[0]                                = next_count;
+                    scratch.sample.changed                         = 1u;
                 }
                 barrier(CLK_LOCAL_MEM_FENCE);
                 const int changed_any = scratch.sample.changed != 0u;
@@ -661,27 +652,27 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
                 }
             } while (true);
 
-            if (scratch.sample.sample_ids[LM_ADDR(MMC_LENGTH_SAMPLES_PER_THREAD - 1u)] ==
+            if (sample_ids[MMC_LENGTH_SAMPLES_PER_THREAD - 1u] ==
                 scratch.sample.down_stream_indices[LM_ADDR(lid + 1u)]) {
-                scratch.sample.output_count[LM_ADDR(MMC_LENGTH_SAMPLES_PER_THREAD - 1u)] =
+                output_count[MMC_LENGTH_SAMPLES_PER_THREAD - 1u] =
                         scratch.sample.down_stream_count[LM_ADDR(lid + 1u)];
             }
             for (uint i = MMC_LENGTH_SAMPLES_PER_THREAD - 1u; i > 0u; --i) {
-                if (scratch.sample.sample_ids[LM_ADDR(i - 1u)] == scratch.sample.sample_ids[LM_ADDR(i)]) {
-                    scratch.sample.output_count[LM_ADDR(i - 1u)] = scratch.sample.output_count[LM_ADDR(i)];
+                if (sample_ids[i - 1u] == sample_ids[i]) {
+                    output_count[i - 1u] = output_count[i];
                 }
             }
 
-            if (scratch.sample.output_count[LM_ADDR(MMC_LENGTH_SAMPLES_PER_THREAD - 1u)] <= MMC_THRESHOLD &&
+            if (output_count[MMC_LENGTH_SAMPLES_PER_THREAD - 1u] <= MMC_THRESHOLD &&
                 scratch.sample.down_stream_count[LM_ADDR(lid + 1u)] > MMC_THRESHOLD) {
-                common.use_path   = scratch.sample.paths[LM_ADDR(lid + (MMC_LENGTH_SAMPLES_PER_THREAD - 1u) * MMC_THREADS)];
+                common.use_path   = scratch.sample.paths[LM_ADDR(lid * path_items + (MMC_LENGTH_SAMPLES_PER_THREAD - 1u))];
                 common.use_max_id = scratch.sample.down_stream_indices[LM_ADDR(lid + 1u)];
             }
             for (uint i = 0u; i + 1u < MMC_LENGTH_SAMPLES_PER_THREAD; ++i) {
-                if (scratch.sample.output_count[LM_ADDR(i)] <= MMC_THRESHOLD &&
-                    scratch.sample.output_count[LM_ADDR(i + 1u)] > MMC_THRESHOLD) {
-                    common.use_path   = scratch.sample.paths[LM_ADDR(lid + i * MMC_THREADS)];
-                    common.use_max_id = scratch.sample.sample_ids[LM_ADDR(i + 1u)];
+                if (output_count[i] <= MMC_THRESHOLD &&
+                    output_count[i + 1u] > MMC_THRESHOLD) {
+                    common.use_path   = scratch.sample.paths[LM_ADDR(lid * path_items + i)];
+                    common.use_max_id = sample_ids[i + 1u];
                 }
             }
             if (lid == 0u) {
