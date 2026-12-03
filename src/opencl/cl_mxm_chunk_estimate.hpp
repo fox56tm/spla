@@ -24,6 +24,7 @@ namespace spla {
             static constexpr std::size_t merge_pointer_reserve               = 16 * 1024;
             static constexpr std::size_t max_pool_bytes                      = 3ull * 1024 * 1024 * 1024;
             static constexpr std::size_t index_alignment                     = 16;
+            static constexpr std::size_t chunk_header_overhead_bytes         = 48;
         };
 
         struct ChunkPoolInput {
@@ -118,8 +119,10 @@ namespace spla {
 
             const double raw_pool_bytes =
                     static_cast<double>(std::max(input.value_bytes, input.value_bytes) + input.index_bytes) *
-                    static_cast<double>(estimate.expected_nnz) *
-                    static_cast<double>(traits.chunk_overallocation_factor);
+                            static_cast<double>(estimate.expected_nnz) *
+                            static_cast<double>(traits.chunk_overallocation_factor) +
+                    static_cast<double>(traits.chunk_header_overhead_bytes) *
+                            estimate.mergepointer_estimate;
 
             const std::size_t upper_limit = std::min(
                     traits.max_pool_bytes, input.device_global_mem_bytes / 3);

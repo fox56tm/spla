@@ -131,7 +131,7 @@ TEST(estimate, small_reference) {
     EXPECT_NEAR(estimate.intermediate_estimate, 6.251953260507435, 1e-6);
     EXPECT_NEAR(estimate.mergepointer_estimate, 16384.04884338379, 1e-6);
     EXPECT_EQ(estimate.expected_nnz, 10000000u);
-    EXPECT_EQ(estimate.chunk_pool_bytes, 80000000u);
+    EXPECT_EQ(estimate.chunk_pool_bytes, 80786448u);
     EXPECT_EQ(estimate.chunk_pointer_count, 65536u);
     EXPECT_EQ(estimate.chunk_pointer_bytes, 524288u);
 }
@@ -145,7 +145,7 @@ TEST(estimate, dense_overlap_one) {
     EXPECT_DOUBLE_EQ(estimate.merges, 5.0);
     EXPECT_NEAR(estimate.intermediate_estimate, estimate.output_estimate, 1e-6);
     EXPECT_EQ(estimate.expected_nnz, 10000000u);
-    EXPECT_EQ(estimate.chunk_pool_bytes, 80000000u);
+    EXPECT_EQ(estimate.chunk_pool_bytes, 80786448u);
 }
 
 TEST(estimate, early_chunk_break) {
@@ -158,7 +158,7 @@ TEST(estimate, early_chunk_break) {
     EXPECT_DOUBLE_EQ(estimate.merges, 1.0);
     EXPECT_NEAR(estimate.intermediate_estimate, 220000004.76837158, 1.0);
     EXPECT_EQ(estimate.expected_nnz, 220000004u);
-    EXPECT_EQ(estimate.chunk_pool_bytes, 1760000032u);
+    EXPECT_EQ(estimate.chunk_pool_bytes, 1843286480u);
     EXPECT_EQ(estimate.chunk_pointer_count, 6940536u);
     EXPECT_EQ(estimate.chunk_pointer_bytes, 55524288u);
 }
@@ -212,8 +212,21 @@ TEST(estimate, generic_value_width) {
                                   ChunkPoolTraits{}, estimate),
               spla::Status::Ok);
 
-    EXPECT_EQ(estimate.chunk_pool_bytes, 120000000u);
+    EXPECT_EQ(estimate.chunk_pool_bytes, 120786448u);
     EXPECT_EQ(estimate.expected_nnz, 10000000u);
+}
+
+TEST(estimate, accounts_for_chunk_header_overhead) {
+    ChunkPoolEstimate estimate;
+    ASSERT_EQ(estimate_chunk_pool(make_input(1000, 100, 100, 10000, 100000, 200000),
+                                  ChunkPoolTraits{}, estimate),
+              spla::Status::Ok);
+
+    const std::size_t expected_data_bytes     = estimate.expected_nnz * (4u + 4u);
+    const std::size_t expected_overhead_bytes = static_cast<std::size_t>(
+            static_cast<double>(ChunkPoolTraits::chunk_header_overhead_bytes) * estimate.mergepointer_estimate);
+    EXPECT_EQ(ChunkPoolTraits::chunk_header_overhead_bytes, 48u);
+    EXPECT_GE(estimate.chunk_pool_bytes, expected_data_bytes + expected_overhead_bytes);
 }
 
 SPLA_GTEST_MAIN
