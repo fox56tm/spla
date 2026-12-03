@@ -100,6 +100,7 @@ namespace {
 
     struct RunOverrides {
         uint              input_elements_per_thread = kInputElements;
+        uint              max_chunks                = kMaxChunks;
         bool              has_chunk_alloc           = false;
         uint              chunk_alloc               = 0u;
         bool              exhaust_pool              = false;
@@ -507,7 +508,7 @@ namespace {
 
         const uint        block_count   = static_cast<uint>(rows.size());
         const uint        status_slots  = block_count + overrides.restart_offset;
-        const uint        path_stride   = kMaxChunks + 4u;
+        const uint        path_stride   = overrides.max_chunks + 4u;
         const uint        sample_count  = block_count * kThreads;
         const uint        restart_count = block_count * path_stride;
         std::vector<uint> block_offsets(block_count + 1u);
@@ -561,6 +562,7 @@ namespace {
 
         auto config                      = make_config(semiring);
         config.input_elements_per_thread = overrides.input_elements_per_thread;
+        config.max_chunks                = overrides.max_chunks;
 
         RunResult result;
         result.status           = spla::cl_mxm::merge_generalized(queue, config, buffers);
@@ -1113,6 +1115,20 @@ namespace {
         ASSERT_EQ(actual.size(), 2u);
         EXPECT_DOUBLE_EQ(actual[0].second, 12.0);
         EXPECT_DOUBLE_EQ(actual[1].second, 15.0);
+    }
+
+    TEST(OpenClMxmMergeGeneralizedKernel, ManyChunksPreserveAllSortedIndices) {
+        ASSERT_TRUE(ensure_opencl());
+        SourceRow row;
+        row.id = 17u;
+        // max_chunks > kThreads exercises MGG_LENGTH_SAMPLES_PER_THREAD > 1 in spla_mgg_sort_index.
+        for (uint i = 0u; i < 16u; ++i) {
+            const uint sort_key = (i & 1u) == 0u ? (32u - i) : i;
+            row.chunks.push_back(ordinary(i == 0u, sort_key, 1u, {i + 1u}, {1.0}));
+        }
+        RunOverrides overrides;
+        overrides.max_chunks = 16u;
+        expect_output(row, run_kernel(row, 37u, make_semiring(SemiringKind::IntIntInt), overrides), 37u);
     }
 
     TEST(OpenClMxmMergeGeneralizedWrapper, MergesChunksAcrossMultipleSegments) {

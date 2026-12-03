@@ -2421,7 +2421,7 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
                             MGG_KEY_BITS,
                             lid);
         for (uint i = 0u; i < MGG_LENGTH_SAMPLES_PER_THREAD; ++i) {
-            const uint slot = i * MGG_THREADS + lid;
+            const uint slot = lid * MGG_LENGTH_SAMPLES_PER_THREAD + i;
             common.indexing[slot] = payload[i];
         }
     }
