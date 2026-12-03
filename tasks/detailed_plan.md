@@ -1,15 +1,11 @@
-# Detailed plan: #318 Fix nested conditional barriers and SLM OOB write in spla_mxm_merge_max_chunks_kernel
+# Detailed plan: #319 — OpenCL mxm: fix MergeGeneralized blocked indexing and cap initial chunk pool
 
 ## Subtasks
 
-### S1: Fix nested conditional barriers in `spla_mmc_load_restart` and OOB SLM write to `common.indexing` [done]
+### S1: Fix blocked-order `common.indexing` write in `mxm_merge_generalized.cl` [done] 9d459cc8
+- **Code**: Update `src/opencl/kernels/mxm_merge_generalized.cl` around line 436 so `common.indexing` is written in blocked order (`const uint slot = lid * MGG_LENGTH_SAMPLES_PER_THREAD + i;`), matching `spla_mgg_sort_index` output and `GALATIC/include/device/acSpGEMM_MergeGeneralized.cuh:373`. Regenerate `src/opencl/generated/auto_mxm_merge_generalized.hpp` via `python3 generate.py`.
+- **Tests**: Run `test_opencl_mxm*` and `test_mxm*` tests (and full test suite on CPU/GPU if available).
 
-**Code:**
-- `src/opencl/kernels/mxm_merge_max_chunks.cl`:
-  - Load `common.num_chunks = (int) restart_num_chunks[block];` and `common.completed = 0u;` for `lid == 0u` in the `else if (lid == 0u)` branch of the initial metadata setup before `barrier(CLK_LOCAL_MEM_FENCE);` (matching `GALATIC/include/device/acSpGEMM_MergeMaxChunks.cuh` L293-298).
-  - Remove the `lid == 0u` load of `common->num_chunks`/`common->completed`, the `restart_num_chunks` parameter, and both `barrier(CLK_LOCAL_MEM_FENCE)` calls from `spla_mmc_load_restart`, so no barriers remain inside the nested `if (!common.completed) { if (common.restart >= MMC_RESTART_FIRST_ITERATION) { ... } }` branch; the existing `barrier(CLK_LOCAL_MEM_FENCE)` after the `if/else` synchronizes `common` before `spla_mmc_load_samples`.
-  - Guard `common.indexing[i] = payload[0];` with `for (uint i = lid; i < MMC_MAX_CHUNKS; i += MMC_THREADS)` (matching `GALATIC/include/device/acSpGEMM_MergeMaxChunks.cuh` L319-322) so threads `lid = 16..127` do not write out of bounds past `common.indexing` into `scratch`.
-- Regenerate `src/opencl/generated/auto_mxm_merge_max_chunks.hpp` via `python3 generate.py`.
-- `tests/test_opencl_mxm_merge_max_chunks.cpp`:
-  - Verify existing tests pass on Intel OpenCL Graphics; add/verify a restart + multi-chunk regression test if not already covered.
-- Update `tasks/global_plan.md` (`[done #318]` and `Closes #318` in S1 commit).
+### S2: Cap initial chunk pool size at `<= 0x7fffffffu` in `cl_mxm_chunk_estimate.hpp` [done]
+- **Code**: Cap `ChunkPoolTraits::max_pool_bytes` at `0x70000000ull` (`1792 MiB`, `<= 0x7fffffffu`, 16-byte aligned) in `src/opencl/cl_mxm_chunk_estimate.hpp` so `cl_mxm_pipeline.hpp` does not reject large matrices (e.g. `coPapersDBLP`) with `Status::NotImplemented` and instead grows via `CHUNK_MULTI_SEGMENT` restarts.
+- **Tests**: Update `tests/test_mxm_chunk_estimate.cpp` (`max_clamp_and_pool_cap`) and run `test_mxm_chunk_estimate` and `test_opencl_mxm_chunk_pool`.

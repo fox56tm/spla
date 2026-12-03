@@ -52,6 +52,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T43 | #315 | OpenCL mxm: fix chunk pool estimation and multi-segment row-list pointers | [done #315] |
 | T44 | #316 | OpenCL mxm: move output_count and sample_ids to private memory in MergeMaxChunks | [done #316] |
 | T45 | #318 | Fix nested conditional barriers and SLM OOB write in spla_mxm_merge_max_chunks_kernel | [done #318] |
+| T46 | #319 | OpenCL mxm: fix MergeGeneralized blocked indexing and cap initial chunk pool | [done #319] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.

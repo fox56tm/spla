@@ -165,7 +165,7 @@ TEST(estimate, early_chunk_break) {
 
 TEST(estimate, max_clamp_and_global_cap) {
     const auto input = make_input(100000, 100000, 100000, 100000,
-                                  10000000, 100000000, 4, 4, 8 * GIB);
+                                  10000000, 100000000, 4, 4, 4 * GIB);
 
     ChunkPoolEstimate estimate;
     ASSERT_EQ(estimate_chunk_pool(input, ChunkPoolTraits{}, estimate), spla::Status::Ok);
@@ -175,11 +175,11 @@ TEST(estimate, max_clamp_and_global_cap) {
     EXPECT_DOUBLE_EQ(estimate.merges, 1.0);
     EXPECT_NEAR(estimate.intermediate_estimate, 11000000238.41858, 1e-3);
     EXPECT_EQ(estimate.expected_nnz, 500000000u);
-    EXPECT_EQ(estimate.chunk_pool_bytes, 2863311536u);
+    EXPECT_EQ(estimate.chunk_pool_bytes, 1431655776u);
     EXPECT_EQ(estimate.chunk_pool_bytes % 16u, 0u);
 }
 
-TEST(estimate, max_clamp_and_3gib_cap) {
+TEST(estimate, max_clamp_and_pool_cap) {
     const auto input = make_input(100000, 100000, 100000, 100000,
                                   10000000, 100000000, 4, 4, 32 * GIB);
 
@@ -187,7 +187,7 @@ TEST(estimate, max_clamp_and_3gib_cap) {
     ASSERT_EQ(estimate_chunk_pool(input, ChunkPoolTraits{}, estimate), spla::Status::Ok);
 
     EXPECT_EQ(estimate.expected_nnz, 500000000u);
-    EXPECT_EQ(estimate.chunk_pool_bytes, 3221225472u);
+    EXPECT_EQ(estimate.chunk_pool_bytes, 0x70000000u);
     EXPECT_EQ(estimate.chunk_pointer_count, 343815543u);
     EXPECT_EQ(estimate.chunk_pointer_bytes, 2750524344u);
 }
