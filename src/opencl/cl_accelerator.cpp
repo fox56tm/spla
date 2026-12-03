@@ -29,6 +29,7 @@
 
 #include <opencl/cl_alloc_general.hpp>
 #include <opencl/cl_alloc_linear.hpp>
+#include <opencl/cl_buffer_pool.hpp>
 #include <opencl/cl_counter.hpp>
 #include <opencl/cl_program_cache.hpp>
 
@@ -300,7 +301,10 @@ namespace spla {
 
         m_counter_pool  = std::make_unique<CLCounterPool>();
         m_alloc_general = std::make_unique<CLAllocGeneral>();
-        m_alloc_tmp     = m_alloc_general.get();
+        m_buffer_pool   = std::make_unique<CLBufferPool>(
+                m_context,
+                static_cast<std::size_t>(m_device.getInfo<CL_DEVICE_GLOBAL_MEM_SIZE>()) / 2);
+        m_alloc_tmp = m_alloc_general.get();
 
         if (!is_nvidia()) {
             m_alloc_linear = std::make_unique<CLAllocLinear>(CLAllocLinear::DEFAULT_SIZE, m_addr_align);

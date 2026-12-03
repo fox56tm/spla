@@ -246,6 +246,8 @@ if (SPLA_BUILD_OPENCL)
             src/opencl/cl_alloc_general.hpp
             src/opencl/cl_alloc_linear.cpp
             src/opencl/cl_alloc_linear.hpp
+            src/opencl/cl_buffer_pool.cpp
+            src/opencl/cl_buffer_pool.hpp
             src/opencl/cl_counter.cpp
             src/opencl/cl_counter.hpp
             src/opencl/cl_program.cpp

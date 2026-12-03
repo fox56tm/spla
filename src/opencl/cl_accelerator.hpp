@@ -86,6 +86,7 @@ namespace spla {
         class CLCounterPool*  get_counter_pool() { return m_counter_pool.get(); }
         class CLAllocGeneral* get_alloc_general() { return m_alloc_general.get(); }
         class CLAlloc*        get_alloc_tmp() { return m_alloc_tmp; }
+        class CLBufferPool*   get_buffer_pool() { return m_buffer_pool.get(); }
 
         [[nodiscard]] const std::string& get_vendor_name() const { return m_vendor_name; }
         [[nodiscard]] const std::string& get_vendor_code() const { return m_vendor_code; }
@@ -118,6 +119,7 @@ namespace spla {
         std::unique_ptr<class CLCounterPool>  m_counter_pool;
         std::unique_ptr<class CLAllocLinear>  m_alloc_linear;
         std::unique_ptr<class CLAllocGeneral> m_alloc_general;
+        std::unique_ptr<class CLBufferPool>   m_buffer_pool;
         class CLAlloc*                        m_alloc_tmp = nullptr;
 
         std::string m_name = "OpenCL";
