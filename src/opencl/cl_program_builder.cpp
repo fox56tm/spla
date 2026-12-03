@@ -30,6 +30,7 @@
 #include <opencl/generated/auto_common_api.hpp>
 #include <spla/timer.hpp>
 
+#include <fstream>
 #include <stdexcept>
 
 namespace spla {
@@ -67,6 +68,7 @@ namespace spla {
         return *this;
     }
     void CLProgramBuilder::acquire() {
+
         CLAccelerator*  acc   = get_acc_cl();
         CLProgramCache* cache = acc->get_cache();
 
@@ -111,17 +113,29 @@ namespace spla {
         }
 
         std::stringstream builder;
-
         if (!has_subgroups_define) {
             builder << "#define SPLA_HAS_SUBGROUPS " << (use_subgroups ? "1" : "0") << "\n";
         }
         if (!has_shuffle_rel_define) {
             builder << "#define SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE " << (use_shuffle_rel ? "1" : "0") << "\n";
         }
+        bool              needs_pair_override = false;
         for (const auto& define : m_defines) {
             builder << "#define " << define.first << " " << define.second << "\n";
+            if (define.first == "TYPE" &&
+                define.second.find("Pair") != std::string::npos) {
+                needs_pair_override = true;
+            }
         }
+
         builder << source_common_api;
+
+        if (needs_pair_override) {
+            builder << "#define OP_BINARY1(a, b) make_pair((a).weight, "
+                       "(b).vertex)\n\n";
+            builder << "#define OP_BINARY2(a, b) min_pair(a, b)\n\n";
+            builder << "#define OP_SELECT(a) pair_always(a)\n\n";
+        }
 
         for (const auto& function : m_functions) {
             builder << function.second->get_type_res()->get_cpp() << " "
@@ -137,7 +151,6 @@ namespace spla {
         if (use_subgroups && acc->has_subgroups()) {
             build_std = acc->get_opencl_c_major() >= 3 ? "-cl-std=CL3.0" : "-cl-std=CL2.0";
         }
-
         Timer t;
         t.start();
         auto status = m_program->m_program.build(build_std);
