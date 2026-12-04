@@ -523,7 +523,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         common.chunk_pointer_position = 0u;
         common.chunk_counter          = chunk_counter[group];
         common.runflag                = global_run_flag != 0u ? 0xFFFFFFFFu : completion_status[group];
-        common.consumedwork           = (common.runflag & 0x80000000u) == 0u ? common.runflag : 0u;
+        common.consumedwork           = (common.runflag & 0x80000000u) == 0u ? (common.runflag & ~0x40000000u) : 0u;
         common.restart_work           = common.runflag;
         common.temp_data              = 0u;
         common.last_row_count         = 0u;
@@ -716,6 +716,10 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                 }
             }
             barrier(CLK_LOCAL_MEM_FENCE);
+            if (lid == 0u) {
+                common.runflag = 0x40000000u;
+            }
+            barrier(CLK_LOCAL_MEM_FENCE);
         }
 
         for (uint i = 0u; i < CSP_NNZ_PER_THREAD; ++i) {
@@ -752,8 +756,9 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
     }
 
     wd_initialize(common.work_sum, common.temp.work_dist.scan_sum, thread_work, lid);
-    if (common.restart_work != 0u && (common.restart_work & 0x80000000u) == 0u) {
-        wd_remove_work(common.work_sum, (int) common.restart_work, lid);
+    const uint skip_work = (common.restart_work & 0x80000000u) == 0u ? (common.restart_work & ~0x40000000u) : 0u;
+    if (skip_work != 0u) {
+        wd_remove_work(common.work_sum, (int) skip_work, lid);
         barrier(CLK_LOCAL_MEM_FENCE);
     }
     while (wd_work_available(common.work_sum) > 0) {
