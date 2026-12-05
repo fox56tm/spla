@@ -1870,12 +1870,12 @@ static inline SacEntry spla_sac_combine_op(SacEntry a, SacEntry b, const uint co
 }
 
 static uint spla_sac_combine_entries(__local SacScratch* scratch,
-                                     SacKey                       keys[SAC_ELEMENTS_PER_THREAD],
-                                     SAC_VALUE_TYPE               values[SAC_ELEMENTS_PER_THREAD],
-                                      SacEntry                     entries[SAC_ELEMENTS_PER_THREAD],
-                                      const uint                   col_bits,
-                                      const uint                   dynamic_col_bits,
-                                      const uint                   thread_id) {
+                                     SacKey              keys[SAC_ELEMENTS_PER_THREAD],
+                                     SAC_VALUE_TYPE      values[SAC_ELEMENTS_PER_THREAD],
+                                     uint                states[SAC_ELEMENTS_PER_THREAD],
+                                     const uint          col_bits,
+                                     const uint          dynamic_col_bits,
+                                     const uint          thread_id) {
 
     scratch->first[SAC_THREADS] = (SacKey)~0;
     scratch->first[thread_id]   = keys[0];
@@ -1887,15 +1887,16 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
     for (uint i = 0; i < SAC_ELEMENTS_PER_THREAD; ++i) {
         const SacKey current = keys[i];
         const SacKey next    = i + 1u < SAC_ELEMENTS_PER_THREAD ? keys[i + 1u] : next_thread_key;
-        entries[i].state     = (spla_sac_same_row(current, next, col_bits, dynamic_col_bits) ? 0u : 0x10000u) |
+        states[i]            = (spla_sac_same_row(current, next, col_bits, dynamic_col_bits) ? 0u : 0x10000u) |
                                (SAC_SAME_ELEMENT(current, next) ? 0u : 0x20003u);
-        entries[i].index     = current;
-        entries[i].value     = values[i];
     }
 
-    SacEntry aggregate = entries[0];
+    SacEntry aggregate = spla_sac_make_entry(states[0], keys[0], values[0]);
     for (uint i = 1; i < SAC_ELEMENTS_PER_THREAD; ++i) {
-        aggregate = spla_sac_combine_op(aggregate, entries[i], col_bits, dynamic_col_bits);
+        aggregate = spla_sac_combine_op(aggregate,
+                                        spla_sac_make_entry(states[i], keys[i], values[i]),
+                                        col_bits,
+                                        dynamic_col_bits);
     }
 
 #if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
@@ -1966,7 +1967,8 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
         accumulate = spla_sac_combine_op(accumulate, addend, col_bits, dynamic_col_bits);
     }
 
-    SacEntry running = entries[0];
+    const SacEntry first_entry = spla_sac_make_entry(states[0], keys[0], values[0]);
+    SacEntry       running     = first_entry;
     if (sg_lid > 0u) {
 #if !(defined(SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE) && (SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE == 1))
         const SacEntry lane_exclusive = spla_sac_make_entry(scratch->scan.states[thread_id - 1u],
@@ -1976,9 +1978,9 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
         const SacEntry seed = sg_id == 0u
                                     ? lane_exclusive
                                     : spla_sac_combine_op(sg_prefix, lane_exclusive, col_bits, dynamic_col_bits);
-        running = spla_sac_combine_op(seed, entries[0], col_bits, dynamic_col_bits);
+        running = spla_sac_combine_op(seed, first_entry, col_bits, dynamic_col_bits);
     } else if (sg_id > 0u) {
-        running = spla_sac_combine_op(sg_prefix, entries[0], col_bits, dynamic_col_bits);
+        running = spla_sac_combine_op(sg_prefix, first_entry, col_bits, dynamic_col_bits);
     }
 #else
     // 2-level inclusive raking scan (CUB BlockScanRaking pattern) over SAC_THREADS SacEntry aggregates.
@@ -2065,21 +2067,29 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
     barrier(CLK_LOCAL_MEM_FENCE);
 #endif
 
-    const SacEntry accumulate = spla_sac_make_entry(scratch->scan.states[SAC_THREADS - 1u],
-                                                    scratch->scan.indices[SAC_THREADS - 1u],
-                                                    scratch->scan.values[SAC_THREADS - 1u]);
-    const SacEntry seed = thread_id == 0u ? entries[0]
-                                          : spla_sac_make_entry(scratch->scan.states[thread_id - 1u],
-                                                                scratch->scan.indices[thread_id - 1u],
-                                                                scratch->scan.values[thread_id - 1u]);
-    SacEntry running = thread_id == 0u ? entries[0]
-                                       : spla_sac_combine_op(seed, entries[0], col_bits, dynamic_col_bits);
+    const SacEntry accumulate  = spla_sac_make_entry(scratch->scan.states[SAC_THREADS - 1u],
+                                                     scratch->scan.indices[SAC_THREADS - 1u],
+                                                     scratch->scan.values[SAC_THREADS - 1u]);
+    const SacEntry first_entry = spla_sac_make_entry(states[0], keys[0], values[0]);
+    const SacEntry seed        = thread_id == 0u ? first_entry
+                                                 : spla_sac_make_entry(scratch->scan.states[thread_id - 1u],
+                                                                       scratch->scan.indices[thread_id - 1u],
+                                                                       scratch->scan.values[thread_id - 1u]);
+    SacEntry running = thread_id == 0u ? first_entry
+                                       : spla_sac_combine_op(seed, first_entry, col_bits, dynamic_col_bits);
 #endif
 
-    entries[0] = running;
+    states[0] = running.state;
+    keys[0]   = running.index;
+    values[0] = running.value;
     for (uint i = 1; i < SAC_ELEMENTS_PER_THREAD; ++i) {
-        running    = spla_sac_combine_op(running, entries[i], col_bits, dynamic_col_bits);
-        entries[i] = running;
+        running   = spla_sac_combine_op(running,
+                                        spla_sac_make_entry(states[i], keys[i], values[i]),
+                                        col_bits,
+                                        dynamic_col_bits);
+        states[i] = running.state;
+        keys[i]   = running.index;
+        values[i] = running.value;
     }
 
     barrier(CLK_LOCAL_MEM_FENCE);
@@ -2089,20 +2099,20 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
 static uint spla_sac_sort_and_combine_entries(__local SacScratch* scratch,
                                                SacKey              keys[SAC_ELEMENTS_PER_THREAD],
                                                SAC_VALUE_TYPE      values[SAC_ELEMENTS_PER_THREAD],
-                                               SacEntry            entries[SAC_ELEMENTS_PER_THREAD],
+                                               uint                states[SAC_ELEMENTS_PER_THREAD],
                                                const uint          sort_bits,
                                                const uint          thread_id) {
     spla_sac_radix_sort((__local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
     if (sort_bits > 0u) {
         barrier(CLK_LOCAL_MEM_FENCE);
     }
-    return spla_sac_combine_entries(scratch, keys, values, entries, 0u, 0u, thread_id);
+    return spla_sac_combine_entries(scratch, keys, values, states, 0u, 0u, thread_id);
 }
 
 static uint spla_sac_sort_and_combine_entries_with_col_bits(__local SacScratch* scratch,
                                                              SacKey              keys[SAC_ELEMENTS_PER_THREAD],
                                                              SAC_VALUE_TYPE      values[SAC_ELEMENTS_PER_THREAD],
-                                                             SacEntry            entries[SAC_ELEMENTS_PER_THREAD],
+                                                             uint                states[SAC_ELEMENTS_PER_THREAD],
                                                              const uint          sort_bits,
                                                              const uint          col_bits,
                                                              const uint          thread_id) {
@@ -2110,7 +2120,7 @@ static uint spla_sac_sort_and_combine_entries_with_col_bits(__local SacScratch* 
     if (sort_bits > 0u) {
         barrier(CLK_LOCAL_MEM_FENCE);
     }
-    return spla_sac_combine_entries(scratch, keys, values, entries, col_bits, 1u, thread_id);
+    return spla_sac_combine_entries(scratch, keys, values, states, col_bits, 1u, thread_id);
 }
 
 
@@ -2772,7 +2782,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
 
         SacKey         keys[MMC_ELEMENTS_PER_THREAD];
         MMC_VALUE_TYPE values[MMC_ELEMENTS_PER_THREAD];
-        SacEntry       entries[MMC_ELEMENTS_PER_THREAD];
+        uint           states[MMC_ELEMENTS_PER_THREAD];
 
         for (uint i = 0u; i < MMC_ELEMENTS_PER_THREAD; ++i) {
             if (work_element[i] >= 0) {
@@ -2801,7 +2811,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
         const uint num_out = spla_sac_sort_and_combine_entries((__local SacScratch*) &scratch.sac,
                                                                keys,
                                                                values,
-                                                               entries,
+                                                               states,
                                                                MMC_KEY_BITS,
                                                                lid);
         barrier(CLK_LOCAL_MEM_FENCE);
@@ -2856,12 +2866,12 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
 
         for (uint written = 0u; written < num_out; written += MMC_THREADS) {
             for (uint i = 0u; i < MMC_ELEMENTS_PER_THREAD; ++i) {
-                const uint state    = entries[i].state;
+                const uint state     = states[i];
                 const uint memoffset = spla_sac_memoffset(state);
                 if ((state & 1u) != 0u && memoffset >= written && memoffset < written + MMC_THREADS) {
                     const uint slot = memoffset - written;
-                    scratch.out.data[LM_ADDR(slot)]  = entries[i].value;
-                    scratch.out.index[LM_ADDR(slot)] = entries[i].index;
+                    scratch.out.data[LM_ADDR(slot)]  = values[i];
+                    scratch.out.index[LM_ADDR(slot)] = keys[i];
                 }
             }
             barrier(CLK_LOCAL_MEM_FENCE);

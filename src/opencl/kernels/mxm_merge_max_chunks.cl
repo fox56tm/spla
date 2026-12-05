@@ -777,7 +777,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
 
         SacKey         keys[MMC_ELEMENTS_PER_THREAD];
         MMC_VALUE_TYPE values[MMC_ELEMENTS_PER_THREAD];
-        SacEntry       entries[MMC_ELEMENTS_PER_THREAD];
+        uint           states[MMC_ELEMENTS_PER_THREAD];
 
         for (uint i = 0u; i < MMC_ELEMENTS_PER_THREAD; ++i) {
             if (work_element[i] >= 0) {
@@ -806,7 +806,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
         const uint num_out = spla_sac_sort_and_combine_entries((__local SacScratch*) &scratch.sac,
                                                                keys,
                                                                values,
-                                                               entries,
+                                                               states,
                                                                MMC_KEY_BITS,
                                                                lid);
         barrier(CLK_LOCAL_MEM_FENCE);
@@ -861,12 +861,12 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
 
         for (uint written = 0u; written < num_out; written += MMC_THREADS) {
             for (uint i = 0u; i < MMC_ELEMENTS_PER_THREAD; ++i) {
-                const uint state    = entries[i].state;
+                const uint state     = states[i];
                 const uint memoffset = spla_sac_memoffset(state);
                 if ((state & 1u) != 0u && memoffset >= written && memoffset < written + MMC_THREADS) {
                     const uint slot = memoffset - written;
-                    scratch.out.data[LM_ADDR(slot)]  = entries[i].value;
-                    scratch.out.index[LM_ADDR(slot)] = entries[i].index;
+                    scratch.out.data[LM_ADDR(slot)]  = values[i];
+                    scratch.out.index[LM_ADDR(slot)] = keys[i];
                 }
             }
             barrier(CLK_LOCAL_MEM_FENCE);
