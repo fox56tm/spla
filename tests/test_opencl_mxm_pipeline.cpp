@@ -547,6 +547,7 @@ TEST(mxm_pipeline, reuses_buffer_pool_and_keeps_output_unpooled) {
     const auto entries_after_first = pool->entry_count();
     const auto bytes_after_first   = pool->total_bytes();
     EXPECT_GT(entries_after_first, 0u);
+    EXPECT_LT(bytes_after_first, 1024ull * 1024ull);
     EXPECT_EQ(pool->active_count(), 0u);
     EXPECT_EQ(pool->free_count(), entries_after_first);
 

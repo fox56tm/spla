@@ -462,7 +462,8 @@ namespace spla {
         };
 
         static inline Status cl_mxm_handle_restart(cl::CommandQueue&        queue,
-                                                   CLAlloc&                 allocator,
+                                                   CLAlloc&                 chunk_allocator,
+                                                   CLAlloc&                 pointer_allocator,
                                                    ChunkPool&               pool,
                                                    uint                     flags,
                                                    const std::vector<uint>& status_snapshot,
@@ -475,7 +476,7 @@ namespace spla {
                     return Status::Error;
                 }
                 const auto chunk_bytes = static_cast<std::size_t>(pool.estimate.chunk_pool_bytes);
-                auto       fresh       = allocator.alloc(chunk_bytes);
+                auto       fresh       = chunk_allocator.alloc(chunk_bytes);
                 pool.chunk_storage.push_back(fresh);
                 chunks                   = fresh;
                 const uint chunk_pattern = 0u;
@@ -493,7 +494,7 @@ namespace spla {
                     return Status::Error;
                 }
                 pointers                   = cl_mxm_grow(queue,
-                                                         allocator,
+                                                         pointer_allocator,
                                                          pointers,
                                                          old_cap * sizeof(std::uint64_t),
                                                          new_cap * sizeof(std::uint64_t));
@@ -504,6 +505,27 @@ namespace spla {
                 queue.enqueueFillBuffer(status_layout.pointer_alloc, pointer_pattern, 0u, sizeof(uint));
             }
             return Status::Ok;
+        }
+
+        static inline Status cl_mxm_handle_restart(cl::CommandQueue&        queue,
+                                                   CLAlloc&                 allocator,
+                                                   ChunkPool&               pool,
+                                                   uint                     flags,
+                                                   const std::vector<uint>& status_snapshot,
+                                                   const ClMxmStatus&       status_layout,
+                                                   ClMxmRestartState&       restart,
+                                                   cl::Buffer&              chunks,
+                                                   cl::Buffer&              pointers) {
+            return cl_mxm_handle_restart(queue,
+                                         allocator,
+                                         allocator,
+                                         pool,
+                                         flags,
+                                         status_snapshot,
+                                         status_layout,
+                                         restart,
+                                         chunks,
+                                         pointers);
         }
 
         template<typename T>
@@ -556,11 +578,13 @@ namespace spla {
             }
 
             auto* buffer_pool = accelerator->get_buffer_pool();
-            if (buffer_pool == nullptr) {
+            auto* chunk_alloc = accelerator->get_alloc_general();
+            if (buffer_pool == nullptr || chunk_alloc == nullptr) {
                 return Status::NoAcceleration;
             }
-            CLAlloc&                       allocator = *buffer_pool;
-            CLAlloc*                       tmp_alloc = buffer_pool;
+            CLAlloc&                       allocator       = *buffer_pool;
+            CLAlloc&                       chunk_allocator = *chunk_alloc;
+            CLAlloc*                       tmp_alloc       = buffer_pool;
             const CLBufferPool::ScopeGuard temp_guard(buffer_pool);
 
             const uint nnz_a = A.values;
@@ -588,8 +612,9 @@ namespace spla {
                 return status;
             }
 
-            ChunkPool pool;
-            status = allocate_chunk_pool(estimate, allocator, pool);
+            ChunkPool            pool;
+            const ChunkPoolGuard pool_guard(pool, chunk_allocator, allocator);
+            status = allocate_chunk_pool(estimate, chunk_allocator, allocator, pool);
             if (status != Status::Ok) {
                 return status;
             }
@@ -712,6 +737,7 @@ namespace spla {
                     break;
                 }
                 status = cl_mxm_handle_restart(queue,
+                                               chunk_allocator,
                                                allocator,
                                                pool,
                                                combined,
@@ -946,6 +972,7 @@ namespace spla {
                         break;
                     }
                     status = cl_mxm_handle_restart(queue,
+                                                   chunk_allocator,
                                                    allocator,
                                                    pool,
                                                    merge_flags,

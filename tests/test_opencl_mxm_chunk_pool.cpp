@@ -203,4 +203,36 @@ TEST(pool, cap_applied_on_device) {
     EXPECT_EQ(allocator.free_calls(), 2);
 }
 
+TEST(pool, separate_chunk_and_pointer_allocators) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL accelerator is not available";
+    }
+
+    auto* acc   = spla::get_acc_cl();
+    auto  input = make_input(3, 4, 4, 2, 6, 5, 4, 4, device_global_bytes(acc));
+
+    ChunkPoolEstimate estimate;
+    ASSERT_EQ(estimate_chunk_pool(input, ChunkPoolTraits{}, estimate), spla::Status::Ok);
+    ASSERT_FALSE(estimate.is_zero);
+
+    RecordingAlloc chunk_alloc(acc->get_context());
+    RecordingAlloc pointer_alloc(acc->get_context());
+    ChunkPool      pool;
+    ASSERT_EQ(allocate_chunk_pool(estimate, chunk_alloc, pointer_alloc, pool), spla::Status::Ok);
+
+    ASSERT_EQ(chunk_alloc.sizes().size(), 1u);
+    EXPECT_EQ(chunk_alloc.sizes()[0], estimate.chunk_pool_bytes);
+    ASSERT_EQ(pointer_alloc.sizes().size(), 1u);
+    EXPECT_EQ(pointer_alloc.sizes()[0], estimate.chunk_pointer_bytes);
+
+    pool.chunk_storage.push_back(chunk_alloc.alloc(estimate.chunk_pool_bytes));
+    EXPECT_EQ(chunk_alloc.sizes().size(), 2u);
+
+    free_chunk_pool(pool, chunk_alloc, pointer_alloc);
+    EXPECT_TRUE(pool.chunk_storage.empty());
+    EXPECT_EQ(pool.chunk_pointers.get(), nullptr);
+    EXPECT_EQ(chunk_alloc.free_calls(), 2);
+    EXPECT_EQ(pointer_alloc.free_calls(), 1);
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE
