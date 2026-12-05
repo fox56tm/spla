@@ -61,8 +61,6 @@
                      const uint                        sort_bits,                                                    \
                      const uint                        thread_id) {                                                  \
         uint ranks[items];                                                                                          \
-        uint digits[items];                                                                                         \
-        uint prefixes[items];                                                                                       \
                                                                                                                     \
         for (uint bit = 0u; bit < sort_bits; bit += SPLA_BLOCK_RADIX_BITS) {                                        \
             if (bit > 0u) {                                                                                         \
@@ -82,9 +80,9 @@
                 const uint digit = (uint) ((keys[i] >> bit) & mask);                                                \
                 const uint lane  = digit & (SPLA_BLOCK_RADIX_COUNTER_LANES - 1u);                                   \
                 const uint sub   = digit >> SPLA_BLOCK_RADIX_COUNTER_LANES_LOG;                                     \
-                prefixes[i]      = (uint) scratch->radix.aliasable.digit_counters[lane][thread_id][sub];            \
-                scratch->radix.aliasable.digit_counters[lane][thread_id][sub] = (ushort) (prefixes[i] + 1u);       \
-                digits[i]        = digit;                                                                           \
+                const uint pref  = (uint) scratch->radix.aliasable.digit_counters[lane][thread_id][sub];            \
+                scratch->radix.aliasable.digit_counters[lane][thread_id][sub] = (ushort) (pref + 1u);               \
+                ranks[i]         = pref;                                                                            \
             }                                                                                                       \
             barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
                                                                                                                     \
@@ -110,10 +108,10 @@
                                                                                                                     \
             _Pragma("unroll")                                                                                       \
             for (uint i = 0u; i < items; ++i) {                                                                      \
-                const uint digit = digits[i];                                                                       \
+                const uint digit = (uint) ((keys[i] >> bit) & mask);                                                \
                 const uint lane  = digit & (SPLA_BLOCK_RADIX_COUNTER_LANES - 1u);                                   \
                 const uint sub   = digit >> SPLA_BLOCK_RADIX_COUNTER_LANES_LOG;                                     \
-                ranks[i]         = prefixes[i] + (uint) scratch->radix.aliasable.digit_counters[lane][thread_id][sub]; \
+                ranks[i] += (uint) scratch->radix.aliasable.digit_counters[lane][thread_id][sub];                   \
             }                                                                                                       \
             barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
                                                                                                                     \
