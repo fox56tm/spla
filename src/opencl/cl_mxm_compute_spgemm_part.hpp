@@ -453,6 +453,9 @@ namespace spla {
                     .add_op("CSP_MUL_OP", config.mul_op)
                     .add_define("CSP_ADD(a, b)", std::string("CSP_ADD_OP(a, b)"))
                     .add_define("CSP_MUL(a, b)", std::string("CSP_MUL_OP(a, b)"))
+#ifdef SPLA_REQD_SUBGROUP_SIZE
+                    .add_define("SPLA_REQD_SUBGROUP_SIZE", static_cast<int>(SPLA_REQD_SUBGROUP_SIZE))
+#endif
                     .set_source(source_mxm_compute_spgemm_part);
         }
 

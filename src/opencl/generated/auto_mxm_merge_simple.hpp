@@ -1339,6 +1339,7 @@ int wd_assign_prepare(__local int*   work_sum,
 
     // Thread-local register inclusive prefix max over WD_MAX_ELEMENTS_PER_THREAD_OUT items
     int thread_max = WD_INT_MIN;
+    #pragma unroll
     for (uint i = 0; i < WD_MAX_ELEMENTS_PER_THREAD_OUT; ++i) {
         const int val       = work_offsets[LM_ADDR(lid * WD_MAX_ELEMENTS_PER_THREAD_OUT + i)];
         thread_max          = max(thread_max, val);
@@ -1348,6 +1349,7 @@ int wd_assign_prepare(__local int*   work_sum,
     // Block-wide exclusive max scan over WD_THREADS per-thread aggregates (instead of WD_SCAN_MAX_SIZE padded slots)
     const int thread_prefix = spla_block_scan_max_int_scalar(scan, thread_max, 0, WD_THREADS, lid);
 
+    #pragma unroll
     for (uint i = 0; i < WD_MAX_ELEMENTS_PER_THREAD_OUT; ++i) {
         work_element_out[i] = max(thread_prefix, work_element_out[i]);
     }
@@ -1375,12 +1377,14 @@ int wd_assign_striped(__local int*   work_sum,
                       const uint     lid) {
     const int limit = wd_assign_prepare(work_sum, work_offsets, scan, work_element_out, num_distribute, lid);
 
+    #pragma unroll
     for (uint i = 0; i < WD_MAX_ELEMENTS_PER_THREAD_OUT; ++i) {
         work_offsets[LM_ADDR(lid * WD_MAX_ELEMENTS_PER_THREAD_OUT + i)] = work_element_out[i];
     }
     barrier(CLK_LOCAL_MEM_FENCE);
 
     int out_elements = WD_MAX_ELEMENTS_PER_THREAD_OUT;
+    #pragma unroll
     for (int i = (int)WD_MAX_ELEMENTS_PER_THREAD_OUT - 1; i >= 0; --i) {
         const int q = i * (int)WD_THREADS + (int)lid;
         if (q < limit) {
@@ -1820,6 +1824,7 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
     const SacKey next_thread_key = scratch->first[thread_id + 1u];
     barrier(CLK_LOCAL_MEM_FENCE);
 
+    #pragma unroll
     for (uint i = 0; i < SAC_ELEMENTS_PER_THREAD; ++i) {
         const SacKey current = keys[i];
         const SacKey next    = i + 1u < SAC_ELEMENTS_PER_THREAD ? keys[i + 1u] : next_thread_key;
@@ -1828,6 +1833,7 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
     }
 
     SacEntry aggregate = spla_sac_make_entry(states[0], keys[0], values[0]);
+    #pragma unroll
     for (uint i = 1; i < SAC_ELEMENTS_PER_THREAD; ++i) {
         aggregate = spla_sac_combine_op(aggregate,
                                         spla_sac_make_entry(states[i], keys[i], values[i]),
@@ -2018,6 +2024,7 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
     states[0] = running.state;
     keys[0]   = running.index;
     values[0] = running.value;
+    #pragma unroll
     for (uint i = 1; i < SAC_ELEMENTS_PER_THREAD; ++i) {
         running   = spla_sac_combine_op(running,
                                         spla_sac_make_entry(states[i], keys[i], values[i]),

@@ -682,6 +682,7 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
     const SacKey next_thread_key = scratch->first[thread_id + 1u];
     barrier(CLK_LOCAL_MEM_FENCE);
 
+    #pragma unroll
     for (uint i = 0; i < SAC_ELEMENTS_PER_THREAD; ++i) {
         const SacKey current = keys[i];
         const SacKey next    = i + 1u < SAC_ELEMENTS_PER_THREAD ? keys[i + 1u] : next_thread_key;
@@ -690,6 +691,7 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
     }
 
     SacEntry aggregate = spla_sac_make_entry(states[0], keys[0], values[0]);
+    #pragma unroll
     for (uint i = 1; i < SAC_ELEMENTS_PER_THREAD; ++i) {
         aggregate = spla_sac_combine_op(aggregate,
                                         spla_sac_make_entry(states[i], keys[i], values[i]),
@@ -880,6 +882,7 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
     states[0] = running.state;
     keys[0]   = running.index;
     values[0] = running.value;
+    #pragma unroll
     for (uint i = 1; i < SAC_ELEMENTS_PER_THREAD; ++i) {
         running   = spla_sac_combine_op(running,
                                         spla_sac_make_entry(states[i], keys[i], values[i]),

@@ -469,6 +469,9 @@ static inline int csp_emit_chunk_range(__local CspCommon*            common,
     return 1;
 }
 
+#ifdef SPLA_REQD_SUBGROUP_SIZE
+__attribute__((intel_reqd_sub_group_size(SPLA_REQD_SUBGROUP_SIZE)))
+#endif
 __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE*  restrict values_a,
                                                   __global const CspIndex*       restrict indices_a,
                                                   __global const uint*           restrict offsets_a,
@@ -793,6 +796,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         CspIndex       local_max_row = 0;
         CSP_VALUE_TYPE values[CSP_MERGE_ELEMENTS_PER_THREAD];
 
+        #pragma unroll
         for (uint i = 0u; i < CSP_MERGE_ELEMENTS_PER_THREAD; ++i) {
             if (i < (uint) assigned) {
                 const uint                  aentry    = (uint) local_entry[i];
@@ -853,6 +857,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
 
         SacKey keys[CSP_MERGE_ELEMENTS_PER_THREAD];
         uint   states[CSP_MERGE_ELEMENTS_PER_THREAD];
+        #pragma unroll
         for (uint i = 0u; i < CSP_MERGE_ELEMENTS_PER_THREAD; ++i) {
             if (i < (uint) assigned) {
                 const uint                  aentry    = (uint) local_entry[i];
