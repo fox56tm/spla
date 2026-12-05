@@ -2106,14 +2106,21 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
 static uint spla_sac_sort_and_combine_entries(__local SacScratch* scratch,
                                                SacKey              keys[SAC_ELEMENTS_PER_THREAD],
                                                SAC_VALUE_TYPE      values[SAC_ELEMENTS_PER_THREAD],
-                                               uint                states[SAC_ELEMENTS_PER_THREAD],
+                                               SacEntry            entries[SAC_ELEMENTS_PER_THREAD],
                                                const uint          sort_bits,
                                                const uint          thread_id) {
+    uint states[SAC_ELEMENTS_PER_THREAD];
     spla_sac_radix_sort((__local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
     if (sort_bits > 0u) {
         barrier(CLK_LOCAL_MEM_FENCE);
     }
-    return spla_sac_combine_entries(scratch, keys, values, states, 0u, 0u, thread_id);
+    const uint count = spla_sac_combine_entries(scratch, keys, values, states, 0u, 0u, thread_id);
+    for (uint i = 0u; i < SAC_ELEMENTS_PER_THREAD; ++i) {
+        entries[i].state = states[i];
+        entries[i].index = keys[i];
+        entries[i].value = values[i];
+    }
+    return count;
 }
 
 static uint spla_sac_sort_and_combine_entries_with_col_bits(__local SacScratch* scratch,
@@ -2789,7 +2796,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
 
         SacKey         keys[MMC_ELEMENTS_PER_THREAD];
         MMC_VALUE_TYPE values[MMC_ELEMENTS_PER_THREAD];
-        uint           states[MMC_ELEMENTS_PER_THREAD];
+        SacEntry       entries[MMC_ELEMENTS_PER_THREAD];
 
         for (uint i = 0u; i < MMC_ELEMENTS_PER_THREAD; ++i) {
             if (work_element[i] >= 0) {
@@ -2818,7 +2825,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
         const uint num_out = spla_sac_sort_and_combine_entries((__local SacScratch*) &scratch.sac,
                                                                keys,
                                                                values,
-                                                               states,
+                                                               entries,
                                                                MMC_KEY_BITS,
                                                                lid);
         barrier(CLK_LOCAL_MEM_FENCE);
@@ -2873,12 +2880,12 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
 
         for (uint written = 0u; written < num_out; written += MMC_THREADS) {
             for (uint i = 0u; i < MMC_ELEMENTS_PER_THREAD; ++i) {
-                const uint state     = states[i];
+                const uint state    = entries[i].state;
                 const uint memoffset = spla_sac_memoffset(state);
                 if ((state & 1u) != 0u && memoffset >= written && memoffset < written + MMC_THREADS) {
                     const uint slot = memoffset - written;
-                    scratch.out.data[LM_ADDR(slot)]  = values[i];
-                    scratch.out.index[LM_ADDR(slot)] = keys[i];
+                    scratch.out.data[LM_ADDR(slot)]  = entries[i].value;
+                    scratch.out.index[LM_ADDR(slot)] = entries[i].index;
                 }
             }
             barrier(CLK_LOCAL_MEM_FENCE);

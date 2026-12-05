@@ -900,14 +900,21 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
 static uint spla_sac_sort_and_combine_entries(__local SacScratch* scratch,
                                                SacKey              keys[SAC_ELEMENTS_PER_THREAD],
                                                SAC_VALUE_TYPE      values[SAC_ELEMENTS_PER_THREAD],
-                                               uint                states[SAC_ELEMENTS_PER_THREAD],
+                                               SacEntry            entries[SAC_ELEMENTS_PER_THREAD],
                                                const uint          sort_bits,
                                                const uint          thread_id) {
+    uint states[SAC_ELEMENTS_PER_THREAD];
     spla_sac_radix_sort((__local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
     if (sort_bits > 0u) {
         barrier(CLK_LOCAL_MEM_FENCE);
     }
-    return spla_sac_combine_entries(scratch, keys, values, states, 0u, 0u, thread_id);
+    const uint count = spla_sac_combine_entries(scratch, keys, values, states, 0u, 0u, thread_id);
+    for (uint i = 0u; i < SAC_ELEMENTS_PER_THREAD; ++i) {
+        entries[i].state = states[i];
+        entries[i].index = keys[i];
+        entries[i].value = values[i];
+    }
+    return count;
 }
 
 static uint spla_sac_sort_and_combine_entries_with_col_bits(__local SacScratch* scratch,

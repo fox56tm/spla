@@ -49,9 +49,9 @@ __kernel void spla_sac_device_helper_test_kernel(__global const SacKey* g_keys_i
                                                  __global uint* g_count_output,
                                                  const uint sort_bits) {
     const uint lid = get_local_id(0);
-    SacKey         keys[SAC_ELEMENTS_PER_THREAD];
+    SacKey     keys[SAC_ELEMENTS_PER_THREAD];
     SAC_VALUE_TYPE values[SAC_ELEMENTS_PER_THREAD];
-    uint           states[SAC_ELEMENTS_PER_THREAD];
+    SacEntry   entries[SAC_ELEMENTS_PER_THREAD];
 
     for (uint i = 0u; i < SAC_ELEMENTS_PER_THREAD; ++i) {
         const uint slot = lid * SAC_ELEMENTS_PER_THREAD + i;
@@ -60,15 +60,15 @@ __kernel void spla_sac_device_helper_test_kernel(__global const SacKey* g_keys_i
     }
 
     __local SacScratch scratch_storage;
-    const uint count = spla_sac_sort_and_combine_entries(&scratch_storage, keys, values, states, sort_bits, lid);
+    const uint count = spla_sac_sort_and_combine_entries(&scratch_storage, keys, values, entries, sort_bits, lid);
     if (lid == 0u) {
         g_count_output[0] = count;
     }
     for (uint i = 0u; i < SAC_ELEMENTS_PER_THREAD; ++i) {
-        const uint slot       = lid * SAC_ELEMENTS_PER_THREAD + i;
-        g_keys_output[slot]   = keys[i];
-        g_values_output[slot] = values[i];
-        g_states_output[slot] = states[i];
+        const uint slot  = lid * SAC_ELEMENTS_PER_THREAD + i;
+        g_keys_output[slot]   = entries[i].index;
+        g_values_output[slot] = entries[i].value;
+        g_states_output[slot] = entries[i].state;
     }
 }
 )";

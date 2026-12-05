@@ -2042,14 +2042,21 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
 static uint spla_sac_sort_and_combine_entries(__local SacScratch* scratch,
                                                SacKey              keys[SAC_ELEMENTS_PER_THREAD],
                                                SAC_VALUE_TYPE      values[SAC_ELEMENTS_PER_THREAD],
-                                               uint                states[SAC_ELEMENTS_PER_THREAD],
+                                               SacEntry            entries[SAC_ELEMENTS_PER_THREAD],
                                                const uint          sort_bits,
                                                const uint          thread_id) {
+    uint states[SAC_ELEMENTS_PER_THREAD];
     spla_sac_radix_sort((__local SacRadixSortScratch*)scratch, keys, values, sort_bits, thread_id);
     if (sort_bits > 0u) {
         barrier(CLK_LOCAL_MEM_FENCE);
     }
-    return spla_sac_combine_entries(scratch, keys, values, states, 0u, 0u, thread_id);
+    const uint count = spla_sac_combine_entries(scratch, keys, values, states, 0u, 0u, thread_id);
+    for (uint i = 0u; i < SAC_ELEMENTS_PER_THREAD; ++i) {
+        entries[i].state = states[i];
+        entries[i].index = keys[i];
+        entries[i].value = values[i];
+    }
+    return count;
 }
 
 static uint spla_sac_sort_and_combine_entries_with_col_bits(__local SacScratch* scratch,
@@ -2311,18 +2318,18 @@ __kernel void spla_mxm_merge_simple_kernel(__global const uint*  block_offsets,
         }
     }
 
-    uint states[MS_ELEMENTS_PER_THREAD];
+    SacEntry entries[MS_ELEMENTS_PER_THREAD];
     const uint num_out = spla_sac_sort_and_combine_entries((__local SacScratch*) &scratch.sac,
                                                            keys,
                                                            values,
-                                                           states,
+                                                           entries,
                                                            sort_bits,
                                                            lid);
 
     for (uint i = 0u; i < MS_ELEMENTS_PER_THREAD; ++i) {
-        if ((states[i] & 0x10000u) != 0u) {
-            const uint row = (uint) (keys[i] >> MS_COL_BITS);
-            scratch.out.row_counts[LM_ADDR(row)] = states[i] >> 17;
+        if ((entries[i].state & 0x10000u) != 0u) {
+            const uint row = (uint) (entries[i].index >> MS_COL_BITS);
+            scratch.out.row_counts[LM_ADDR(row)] = entries[i].state >> 17;
         }
     }
     barrier(CLK_LOCAL_MEM_FENCE);
@@ -2371,13 +2378,13 @@ __kernel void spla_mxm_merge_simple_kernel(__global const uint*  block_offsets,
 
     for (uint written = 0u; written < num_out; written += MS_THREADS) {
         for (uint i = 0u; i < MS_ELEMENTS_PER_THREAD; ++i) {
-            const uint state     = states[i];
+            const uint state    = entries[i].state;
             const uint memoffset = spla_sac_memoffset(state);
             if ((state & 1u) != 0u && memoffset >= written && memoffset < written + MS_THREADS) {
                 const uint dst = memoffset - written;
-                const uint row = (uint) (keys[i] >> MS_COL_BITS);
-                scratch.out.data[LM_ADDR(dst)]  = values[i];
-                scratch.out.index[LM_ADDR(dst)] = (MS_INDEX_TYPE) (keys[i] & column_mask) +
+                const uint row = (uint) (entries[i].index >> MS_COL_BITS);
+                scratch.out.data[LM_ADDR(dst)]  = entries[i].value;
+                scratch.out.index[LM_ADDR(dst)] = (MS_INDEX_TYPE) (entries[i].index & column_mask) +
                                                   common.min_column_id[LM_ADDR(row)];
                 scratch.out.row[LM_ADDR(dst)]        = row;
                 scratch.out.row_offset[LM_ADDR(dst)] = (state >> 17) - 1u;

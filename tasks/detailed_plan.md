@@ -1,19 +1,9 @@
-# Detailed plan: #320 — Add reusable CLBufferPool owned by CLAccelerator and use it in mxm
+<!-- detailed-plan -->
+# Detailed Plan: #321 — OpenCL mxm: Register relief (SIMD 8 to SIMD 16+) and chunk size
 
 ## Subtasks
 
-### S1: Add `CLBufferPool` and wire it into `CLAccelerator` [done]
-- **Code**:
-  - Add `src/opencl/cl_buffer_pool.hpp` and `src/opencl/cl_buffer_pool.cpp` implementing `CLBufferPool : public CLAlloc` with best-fit `acquire(bytes, flags)`, `release(buffer)`, `release_all()`, `clear()`, `ScopeGuard`, limit/OOM eviction of free entries, and inspection helpers (`entry_count()`, `active_count()`, `free_count()`, `total_bytes()`, `set_max_bytes()`).
-  - Register `cl_buffer_pool.cpp` and `cl_buffer_pool.hpp` in `CMakeLists.txt`.
-  - Own `std::unique_ptr<CLBufferPool> m_buffer_pool` in `CLAccelerator` (`src/opencl/cl_accelerator.hpp`, `src/opencl/cl_accelerator.cpp`) and expose `get_buffer_pool()`.
-- **Tests**:
-  - Add `tests/test_opencl_buffer_pool.cpp` (registered in `tests/CMakeLists.txt`) covering best-fit `acquire`, `release` / `release_all` / `ScopeGuard` reuse without releasing `cl_mem`, `cl_mem_flags` separation, `sub-buffer` creation on top-level pooled buffers, limit eviction, and `clear()`.
-
-### S2: Integrate `CLBufferPool` into `mxm` pipeline and merge queue safety [done]
-- **Code**:
-  - Update `src/opencl/cl_mxm_pipeline.hpp` (`multiply_unfiltered`, `multiply`, `ClMxmStaging`, `ClMxmMergeQueues`, `cl_mxm_grow`) to acquire all temporary `mxm` buffers (including `num_merge_blocks`, `ChunkPool`, `WorkSplitState`, `ClMxmStatus`, merge scratch/restart buffers, `prefix_sum`/`assign_combine_scan` carries, and `ClMxmStaging` via `CL_MEM_READ_WRITE | CL_MEM_ALLOC_HOST_PTR`) from `CLAccelerator::get_buffer_pool()`, while keeping `R.Ap`/`R.Aj`/`R.Ax` owned by `CLCsr<T>` (`cl_csr_resize`).
-  - Update `src/opencl/cl_mxm_work_split.hpp`, `src/opencl/cl_mxm_assign_combine_blocks.hpp`, and `src/opencl/cl_mxm_assign_combine_scan.hpp` so `dummy` buffers are allocated through `CLAlloc*` (`CLBufferPool`) instead of direct `cl::Buffer` calls.
-  - Ensure `ClMxmTempGuard` is declared before all pooled local `cl::Buffer`s/sub-buffers so `release_all()` runs after local handles are destroyed, and ensure `~ClMxmMergeQueues()` synchronizes secondary queues if an early return occurs before `make_source_wait()`.
-- **Tests**:
-  - Add tests in `tests/test_opencl_mxm_pipeline.cpp` verifying buffer pool reuse across repeated `mxm` calls, non-pooling of `R` (`R.Ap`, `R.Aj`, `R.Ax`), and `ClMxmMergeQueues` early-return synchronization.
+- [x] **S1**: Reduce registers in `src/opencl/kernels/block_radix_sort.cl` (remove `digits[items]` and reuse `ranks[items]` for `prefixes[items]`).
+- [x] **S2**: Remove duplicated private arrays in `src/opencl/kernels/mxm_compute_spgemm_part.cl` and `src/opencl/kernels/sort_and_combine_device.cl` (restrict `direct_offsets`, `direct_slots`, `thread_work` lifetime; eliminate `row[]`/`col[]`/`val[]` by computing `keys[]`/`values[]` directly; replace `SacEntry entries[]` with `keys[]`/`values[]`/`uint states[]`).
+- [x] **S3**: Expose optional disabled-by-default `SPLA_REQD_SUBGROUP_SIZE` macro in `src/opencl/cl_mxm_compute_spgemm_part.hpp` (without hardcoding subgroup size in the default kernel), verify compiled SIMD width via `CL_KERNEL_MAX_SUB_GROUP_SIZE_FOR_NDRANGE` and VTune (`SIMD: 8 -> 16+, Spill = 0` — note: default compiles to SIMD 8 with Spill 0, `SPLA_REQD_SUBGROUP_SIZE=16` compiles to SIMD 16 with Spill 1024 and 1.42x faster kernel time, so `input_elements_per_thread=2u` / `retain_elements_per_thread=1u` are kept).
+- [x] **S4**: Verify correctness against SuiteSparse:GraphBLAS (`bench/compare_mxm.sh`: 35/35 passed) and pass quality gates (build, OpenCL unit tests, clang-format on modified files).
