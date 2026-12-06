@@ -256,11 +256,10 @@ typedef struct {
     MmcPath          path_input[LM_SIZE(MMC_PATH_SCAN_SIZE)];
     MmcPath          paths[LM_SIZE(MMC_PATH_SCAN_SIZE)];
     MmcSamplePayload sample_payload[LM_SIZE(MMC_LENGTH_SAMPLES_PER_THREAD)];
-    uint           down_stream_count[LM_SIZE(MMC_THREADS + 1u)];
-    uint           down_stream_indices[LM_SIZE(MMC_THREADS + 1u)];
-    uint           sample_ids_per_chunk[MMC_MAX_CHUNKS][LM_SIZE(MMC_PATH_OPTIONS)];
-    uint           candidates[LM_SIZE(MMC_THREADS)];
-    uint           changed;
+    uint             down_stream_count[2][LM_SIZE(MMC_THREADS + 1u)];
+    uint             down_stream_indices[LM_SIZE(MMC_THREADS + 1u)];
+    uint             sample_ids_per_chunk[MMC_MAX_CHUNKS][LM_SIZE(MMC_PATH_OPTIONS)];
+    uint             changed[2];
 } MxMMergeMaxChunksSample;
 
 typedef struct {
@@ -336,20 +335,22 @@ static void spla_mmc_load_samples(volatile __local MxMMergeMaxChunksCommon* comm
                                   const uint                               lid,
                                   const uint                               threads
                                   CHUNK_MULTI_SEGMENT_CONST_PARAMS) {
-    for (uint wip = lid; wip < (uint) common->num_chunks; wip += threads) {
+    const uint total_samples = (uint) common->num_chunks * MMC_PATH_OPTIONS;
+    for (uint idx = lid; idx < total_samples; idx += threads) {
+        const uint wip    = idx / MMC_PATH_OPTIONS;
+        const uint sample = idx % MMC_PATH_OPTIONS;
         const uint source = common->indexing[wip];
         const uint count  = common->element_count[source];
         const uint step   = spla_mmc_ceil_div(count, MMC_PATH_OPTIONS);
-        for (uint sample = 0u; sample < MMC_PATH_OPTIONS; ++sample) {
-            const uint test = min(count - 1u, step * sample);
-            const uint id   = count > 0u ? spla_mmc_index_ptr((__global const uchar*) chunks,
-                                                             (__global const uchar*) direct_indices_base,
-                                                             common->index_kind[source],
-                                                             common->index_offset[source]
-                                                             CHUNK_MULTI_SEGMENT_ARGS)[test]
-                                        : (uint) ~0;
-            sample_ids[MMC_SAMPLE_ID_SLOT(wip, sample)] = id;
-        }
+        const uint test   = min(count - 1u, step * sample);
+        const uint id     = count > 0u
+                                    ? (uint) spla_mmc_index_ptr((__global const uchar*) chunks,
+                                                                (__global const uchar*) direct_indices_base,
+                                                                common->index_kind[source],
+                                                                common->index_offset[source]
+                                                                CHUNK_MULTI_SEGMENT_ARGS)[test]
+                                    : (uint) ~0;
+        sample_ids[MMC_SAMPLE_ID_SLOT(wip, sample)] = id;
     }
 }
 
@@ -607,13 +608,15 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
             }
             barrier(CLK_LOCAL_MEM_FENCE);
 
-            scratch.sample.down_stream_count[LM_ADDR(MMC_THREADS)]   = (uint) ~0;
-            scratch.sample.down_stream_indices[LM_ADDR(MMC_THREADS)] = 0u;
-            scratch.sample.down_stream_indices[LM_ADDR(lid)]         = sample_ids[0];
+            scratch.sample.down_stream_count[0][LM_ADDR(MMC_THREADS)] = (uint) ~0;
+            scratch.sample.down_stream_count[1][LM_ADDR(MMC_THREADS)] = (uint) ~0;
+            scratch.sample.down_stream_indices[LM_ADDR(MMC_THREADS)]  = 0u;
+            scratch.sample.down_stream_indices[LM_ADDR(lid)]          = sample_ids[0];
             if (lid == 0u) {
-                common.use_path    = (MmcPath) 0;
-                common.use_max_id  = 0u;
-                scratch.sample.changed = 0u;
+                common.use_path           = (MmcPath) 0;
+                common.use_max_id         = 0u;
+                scratch.sample.changed[0] = 0u;
+                scratch.sample.changed[1] = 0u;
             }
             barrier(CLK_LOCAL_MEM_FENCE);
 
@@ -622,27 +625,34 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
                     output_count[i - 1u] = output_count[i];
                 }
             }
-            scratch.sample.down_stream_count[LM_ADDR(lid)] = output_count[0];
+            scratch.sample.down_stream_count[0][LM_ADDR(lid)] = output_count[0];
             barrier(CLK_LOCAL_MEM_FENCE);
 
-            int propagate = sample_ids[0] == scratch.sample.down_stream_indices[LM_ADDR(lid + 1u)] &&
-                            sample_ids[0] != (uint) ~0;
+            const int propagate = sample_ids[0] == scratch.sample.down_stream_indices[LM_ADDR(lid + 1u)] &&
+                                  sample_ids[0] != (uint) ~0;
+            uint parity = 0u;
             do {
-                const uint next_count = scratch.sample.down_stream_count[LM_ADDR(lid + 1u)];
+                const uint next_count = scratch.sample.down_stream_count[parity][LM_ADDR(lid + 1u)];
                 const int  changed    = propagate && next_count != output_count[0];
-                barrier(CLK_LOCAL_MEM_FENCE);
                 if (changed) {
-                    scratch.sample.down_stream_count[LM_ADDR(lid)] = next_count;
-                    output_count[0]                                = next_count;
-                    scratch.sample.changed                         = 1u;
+                    output_count[0] = next_count;
                 }
-                barrier(CLK_LOCAL_MEM_FENCE);
-                const int changed_any = scratch.sample.changed != 0u;
-                barrier(CLK_LOCAL_MEM_FENCE);
+                scratch.sample.down_stream_count[parity ^ 1u][LM_ADDR(lid)] = output_count[0];
+#if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
+                if (sub_group_any(changed) && get_sub_group_local_id() == 0u) {
+                    scratch.sample.changed[parity] = 1u;
+                }
+#else
+                if (changed) {
+                    scratch.sample.changed[parity] = 1u;
+                }
+#endif
                 if (lid == 0u) {
-                    scratch.sample.changed = 0u;
+                    scratch.sample.changed[parity ^ 1u] = 0u;
                 }
                 barrier(CLK_LOCAL_MEM_FENCE);
+                const int changed_any = scratch.sample.changed[parity] != 0u;
+                parity ^= 1u;
                 if (!changed_any) {
                     break;
                 }
@@ -651,7 +661,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
             if (sample_ids[MMC_LENGTH_SAMPLES_PER_THREAD - 1u] ==
                 scratch.sample.down_stream_indices[LM_ADDR(lid + 1u)]) {
                 output_count[MMC_LENGTH_SAMPLES_PER_THREAD - 1u] =
-                        scratch.sample.down_stream_count[LM_ADDR(lid + 1u)];
+                        scratch.sample.down_stream_count[parity][LM_ADDR(lid + 1u)];
             }
             for (uint i = MMC_LENGTH_SAMPLES_PER_THREAD - 1u; i > 0u; --i) {
                 if (sample_ids[i - 1u] == sample_ids[i]) {
@@ -660,7 +670,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
             }
 
             if (output_count[MMC_LENGTH_SAMPLES_PER_THREAD - 1u] <= MMC_THRESHOLD &&
-                scratch.sample.down_stream_count[LM_ADDR(lid + 1u)] > MMC_THRESHOLD) {
+                scratch.sample.down_stream_count[parity][LM_ADDR(lid + 1u)] > MMC_THRESHOLD) {
                 common.use_path   = scratch.sample.paths[LM_ADDR(lid * path_items + (MMC_LENGTH_SAMPLES_PER_THREAD - 1u))];
                 common.use_max_id = scratch.sample.down_stream_indices[LM_ADDR(lid + 1u)];
             }
@@ -713,6 +723,54 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
                 barrier(CLK_LOCAL_MEM_FENCE);
             }
 
+#if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
+            {
+                const uint sg_id   = get_sub_group_id();
+                const uint sg_lid  = get_sub_group_local_id();
+                const uint sg_size = get_sub_group_size();
+                const uint num_sg  = get_num_sub_groups();
+                for (uint chunk = sg_id; chunk < (uint) common.num_chunks; chunk += num_sg) {
+                    const uint    source  = common.indexing[chunk];
+                    const MmcPath field   = (common.use_path >> (chunk * MMC_PATH_BITS)) & MMC_PATH_MASK;
+                    const uint    count   = common.element_count[source];
+                    const uint    divisor = common.halve_step != 0u ? MMC_PATH_OPTIONS * MMC_HALVE_FACTOR : MMC_PATH_OPTIONS;
+                    const uint    step    = spla_mmc_ceil_div(count, divisor);
+                    const uint    start   = step > 0u && field > 0u ? step * (field - 1u) : 0u;
+                    const uint    end     = min(count, step * (uint) field);
+                    uint          current = end;
+
+                    const __global MMC_INDEX_TYPE* indices = spla_mmc_index_ptr((__global const uchar*) chunks,
+                                                                                (__global const uchar*) direct_indices_base,
+                                                                                common.index_kind[source],
+                                                                                common.index_offset[source]
+                                                                                CHUNK_MULTI_SEGMENT_ARGS);
+                    for (uint i = start + sg_lid; i < end; i += sg_size) {
+                        const uint next = i + 1u < count ? (uint) indices[i + 1u] : (uint) ~0;
+                        if ((uint) indices[i] < common.use_max_id && common.use_max_id <= next) {
+                            current = i + 1u;
+                            break;
+                        }
+                    }
+                    const uint found = sub_group_reduce_min(current);
+                    if (sg_lid == 0u) {
+                        common.take_elements[chunk] = found;
+                        if (found != count) {
+                            common.completed = 0u;
+                        }
+                    }
+                }
+            }
+            barrier(CLK_LOCAL_MEM_FENCE);
+#else
+            if (lid < (uint) common.num_chunks) {
+                const uint    source  = common.indexing[lid];
+                const MmcPath field   = (common.use_path >> (lid * MMC_PATH_BITS)) & MMC_PATH_MASK;
+                const uint    count   = common.element_count[source];
+                const uint    divisor = common.halve_step != 0u ? MMC_PATH_OPTIONS * MMC_HALVE_FACTOR : MMC_PATH_OPTIONS;
+                const uint    step    = spla_mmc_ceil_div(count, divisor);
+                common.take_elements[lid] = min(count, step * (uint) field);
+            }
+            barrier(CLK_LOCAL_MEM_FENCE);
             for (uint chunk = 0u; chunk < (uint) common.num_chunks; ++chunk) {
                 const uint    source  = common.indexing[chunk];
                 const MmcPath field   = (common.use_path >> (chunk * MMC_PATH_BITS)) & MMC_PATH_MASK;
@@ -721,38 +779,26 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
                 const uint    step    = spla_mmc_ceil_div(count, divisor);
                 const uint    start   = step > 0u && field > 0u ? step * (field - 1u) : 0u;
                 const uint    end     = min(count, step * (uint) field);
-                uint          current = end;
-
-                scratch.sample.candidates[LM_ADDR(lid)] = (uint) ~0;
-                if (lid < MMC_THREADS) {
-                    for (uint i = start + lid; i < end; i += MMC_THREADS) {
-                        const __global MMC_INDEX_TYPE* indices = spla_mmc_index_ptr((__global const uchar*) chunks,
-                                                                                   (__global const uchar*) direct_indices_base,
-                                                                                   common.index_kind[source],
-                                                                                   common.index_offset[source]
-                                                                                   CHUNK_MULTI_SEGMENT_ARGS);
-                        const uint next = i + 1u < count ? (uint) indices[i + 1u] : (uint) ~0;
-                        if ((uint) indices[i] < common.use_max_id && common.use_max_id <= next) {
-                            current = i + 1u;
-                        }
-                    }
-                    if (current != end) {
-                        scratch.sample.candidates[LM_ADDR(lid)] = current;
+                const __global MMC_INDEX_TYPE* indices = spla_mmc_index_ptr((__global const uchar*) chunks,
+                                                                            (__global const uchar*) direct_indices_base,
+                                                                            common.index_kind[source],
+                                                                            common.index_offset[source]
+                                                                            CHUNK_MULTI_SEGMENT_ARGS);
+                for (uint i = start + lid; i < end; i += MMC_THREADS) {
+                    const uint next = i + 1u < count ? (uint) indices[i + 1u] : (uint) ~0;
+                    if ((uint) indices[i] < common.use_max_id && common.use_max_id <= next) {
+                        spla_mmc_local_atomic_min(&common.take_elements[chunk], i + 1u);
+                        break;
                     }
                 }
-                barrier(CLK_LOCAL_MEM_FENCE);
-                if (lid == 0u) {
-                    uint found = (uint) ~0;
-                    for (uint lane = 0u; lane < MMC_THREADS; ++lane) {
-                        found = min(found, scratch.sample.candidates[LM_ADDR(lane)]);
-                    }
-                    common.take_elements[chunk] = found == (uint) ~0 ? end : found;
-                    if (common.take_elements[chunk] != count) {
-                        common.completed = 0u;
-                    }
-                }
-                barrier(CLK_LOCAL_MEM_FENCE);
             }
+            barrier(CLK_LOCAL_MEM_FENCE);
+            if (lid < (uint) common.num_chunks &&
+                common.take_elements[lid] != common.element_count[common.indexing[lid]]) {
+                common.completed = 0u;
+            }
+            barrier(CLK_LOCAL_MEM_FENCE);
+#endif
         } else {
             if (lid < (uint) common.num_chunks) {
                 common.take_elements[lid] = common.element_count[common.indexing[lid]];

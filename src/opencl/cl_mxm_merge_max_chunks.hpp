@@ -207,21 +207,19 @@ namespace spla {
         }
 
         static inline std::size_t mmc_sample_local_bytes(const MergeMaxChunksConfig& config, uint mem_banks) {
-            const auto path_bytes      = mmc_path_encoding_bits(config) == 64u ? sizeof(std::uint64_t)
-                                                                               : sizeof(std::uint32_t);
-            const auto path_slots      = local_memory_slots(mmc_path_scan_size(config), mem_banks);
-            const auto sample_slots    = local_memory_slots(mmc_length_samples_per_thread(config), mem_banks);
-            const auto down_slots      = local_memory_slots(static_cast<std::size_t>(config.threads) + 1u, mem_banks);
-            const auto option_slots    = local_memory_slots(config.path_options, mem_banks);
-            const auto candidate_slots = local_memory_slots(config.threads, mem_banks);
+            const auto path_bytes   = mmc_path_encoding_bits(config) == 64u ? sizeof(std::uint64_t)
+                                                                            : sizeof(std::uint32_t);
+            const auto path_slots   = local_memory_slots(mmc_path_scan_size(config), mem_banks);
+            const auto sample_slots = local_memory_slots(mmc_length_samples_per_thread(config), mem_banks);
+            const auto down_slots   = local_memory_slots(static_cast<std::size_t>(config.threads) + 1u, mem_banks);
+            const auto option_slots = local_memory_slots(config.path_options, mem_banks);
 
             std::size_t bytes = 2u * path_slots * path_bytes;
             bytes += 2u * sample_slots * sizeof(std::uint32_t);
             bytes += sample_slots * 2u * sizeof(std::uint32_t);
-            bytes += 2u * down_slots * sizeof(std::uint32_t);
+            bytes += 3u * down_slots * sizeof(std::uint32_t);
             bytes += static_cast<std::size_t>(config.max_chunks) * option_slots * sizeof(std::uint32_t);
-            bytes += candidate_slots * sizeof(std::uint32_t);
-            bytes += sizeof(std::uint32_t);
+            bytes += 2u * sizeof(std::uint32_t);
             return mmc_align_up(bytes, sizeof(std::uint64_t));
         }
 
