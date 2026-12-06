@@ -299,6 +299,11 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
 #ifdef cl_khr_subgroups
 #pragma OPENCL EXTENSION cl_khr_subgroups : enable
 #endif
+#if defined(SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE) && (SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE == 1)
+#ifdef cl_khr_subgroup_shuffle_relative
+#pragma OPENCL EXTENSION cl_khr_subgroup_shuffle_relative : enable
+#endif
+#endif
 #endif
 
 #define SPLA_BLOCK_SCAN_RAKING_THREADS 32u
@@ -422,7 +427,99 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
 
 #endif
 
+#if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
+
+#if defined(SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE) && (SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE == 1)
+#define SPLA_BLOCK_SCAN_INTRA_SUBGROUP(type, partial, lane_exclusive, values, items, base, local_id, sg_lid, sg_size, op, identity) \
+    type partial = thread_agg;                                                                                                 \
+    for (uint step = 0u; (1u << step) < sg_size; ++step) {                                                                     \
+        const uint offset = 1u << step;                                                                                        \
+        union {                                                                                                                \
+            type v;                                                                                                            \
+            uint w[sizeof(type) / sizeof(uint)];                                                                               \
+        } shfl_src, shfl_dst;                                                                                                  \
+        shfl_src.v = partial;                                                                                                  \
+        for (uint k = 0u; k < (uint) (sizeof(type) / sizeof(uint)); ++k) {                                                     \
+            shfl_dst.w[k] = sub_group_shuffle_up(shfl_src.w[k], offset);                                                       \
+        }                                                                                                                      \
+        if (sg_lid >= offset) {                                                                                                \
+            partial = op(shfl_dst.v, partial);                                                                                 \
+        }                                                                                                                      \
+    }                                                                                                                          \
+    union {                                                                                                                    \
+        type v;                                                                                                                \
+        uint w[sizeof(type) / sizeof(uint)];                                                                                   \
+    } prev_src, prev_dst;                                                                                                      \
+    prev_src.v = partial;                                                                                                      \
+    for (uint k = 0u; k < (uint) (sizeof(type) / sizeof(uint)); ++k) {                                                         \
+        prev_dst.w[k] = sub_group_shuffle_up(prev_src.w[k], 1u);                                                               \
+    }                                                                                                                          \
+    const type lane_exclusive = sg_lid == 0u ? identity : prev_dst.v;
+#else
+#define SPLA_BLOCK_SCAN_INTRA_SUBGROUP(type, partial, lane_exclusive, values, items, base, local_id, sg_lid, sg_size, op, identity) \
+    type partial = thread_agg;                                                                                                 \
+    for (uint step = 0u; (1u << step) < sg_size; ++step) {                                                                     \
+        const uint offset                  = 1u << step;                                                                       \
+        values[LM_ADDR(base + items - 1u)] = partial;                                                                          \
+        sub_group_barrier(CLK_LOCAL_MEM_FENCE);                                                                                \
+        if (sg_lid >= offset) {                                                                                                \
+            partial = op(values[LM_ADDR((local_id - offset) * items + items - 1u)], partial);                                  \
+        }                                                                                                                      \
+        sub_group_barrier(CLK_LOCAL_MEM_FENCE);                                                                                \
+    }                                                                                                                          \
+    values[LM_ADDR(base + items - 1u)] = partial;                                                                              \
+    sub_group_barrier(CLK_LOCAL_MEM_FENCE);                                                                                    \
+    const type lane_exclusive = sg_lid == 0u ? identity : values[LM_ADDR((local_id - 1u) * items + items - 1u)];               \
+    barrier(CLK_LOCAL_MEM_FENCE);
+#endif
+
+// Subgroup-based exclusive block scan for arbitrary associative operators (e.g. MmcPath).
+// Uses register-only sub_group_shuffle_up when cl_khr_subgroup_shuffle_relative is available,
+// or intra-subgroup SLM exchange otherwise, followed by a single subgroup-aggregate scan.
+#define SPLA_DEFINE_BLOCK_SCAN(name, type, op, identity)                                                                       \
+    void name(__local type* values, const uint size, const uint threads, const uint local_id) {                                \
+        const uint items      = size / threads;                                                                                \
+        const uint base       = local_id * items;                                                                              \
+        type       thread_agg = values[LM_ADDR(base)];                                                                         \
+        for (uint i = 1u; i < items; ++i) {                                                                                    \
+            thread_agg = op(thread_agg, values[LM_ADDR(base + i)]);                                                            \
+        }                                                                                                                      \
+        barrier(CLK_LOCAL_MEM_FENCE);                                                                                          \
+        const uint sg_id   = get_sub_group_id();                                                                               \
+        const uint sg_lid  = get_sub_group_local_id();                                                                         \
+        const uint sg_size = get_sub_group_size();                                                                             \
+        const uint num_sg  = get_num_sub_groups();                                                                             \
+        SPLA_BLOCK_SCAN_INTRA_SUBGROUP(                                                                                        \
+                type, partial, lane_exclusive, values, items, base, local_id, sg_lid, sg_size, op, identity)                   \
+        if (sg_lid == sg_size - 1u) {                                                                                          \
+            values[LM_ADDR(sg_id * items + items - 1u)] = partial;                                                             \
+        }                                                                                                                      \
+        barrier(CLK_LOCAL_MEM_FENCE);                                                                                          \
+        type agg       = values[LM_ADDR(items - 1u)];                                                                          \
+        type sg_prefix = identity;                                                                                             \
+        for (uint s = 1u; s < num_sg; ++s) {                                                                                   \
+            if (sg_id == s) {                                                                                                  \
+                sg_prefix = agg;                                                                                               \
+            }                                                                                                                  \
+            agg = op(agg, values[LM_ADDR(s * items + items - 1u)]);                                                            \
+        }                                                                                                                      \
+        barrier(CLK_LOCAL_MEM_FENCE);                                                                                          \
+        type running = (sg_id == 0u) ? lane_exclusive : op(sg_prefix, lane_exclusive);                                         \
+        for (uint i = 0u; i + 1u < items; ++i) {                                                                               \
+            const uint addr = LM_ADDR(base + i);                                                                               \
+            const type val  = values[addr];                                                                                    \
+            values[addr]    = running;                                                                                         \
+            running         = op(running, val);                                                                                \
+        }                                                                                                                      \
+        values[LM_ADDR(base + items - 1u)] = running;                                                                          \
+        barrier(CLK_LOCAL_MEM_FENCE);                                                                                          \
+    }
+
+#else
+
 #define SPLA_DEFINE_BLOCK_SCAN(name, type, op, identity) SPLA_DEFINE_BLOCK_SCAN_RAKING(name, type, op, identity)
+
+#endif
 
 #if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
 

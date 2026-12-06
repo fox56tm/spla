@@ -399,4 +399,78 @@ TEST(block_scan, subgroup_detection_and_program_builder) {
     EXPECT_EQ(has_subgroups_flag, 0);
 }
 
+TEST(block_scan, custom_op_subgroup_and_raking) {
+    if (!ensure_opencl()) {
+        GTEST_SKIP() << "OpenCL is not available";
+    }
+
+    auto* accelerator = spla::get_acc_cl();
+    auto& queue       = accelerator->get_queue_default();
+
+    const uint            threads = std::min<uint>(64u, accelerator->get_max_wgs());
+    const uint            size    = threads;
+    std::vector<cl_ulong> input(size);
+    std::vector<cl_ulong> expected(size, 0ull);
+    for (uint i = 0; i < size; ++i) {
+        const cl_ulong hi = static_cast<cl_ulong>((i * 5u + 3u) % 13u);
+        const cl_ulong lo = static_cast<cl_ulong>((i * 7u + 1u) % 11u);
+        input[i]          = (hi << 32) | lo;
+        if (i > 0) {
+            const cl_ulong prev_hi = std::max(expected[i - 1] >> 32, input[i - 1] >> 32);
+            const cl_ulong prev_lo = std::max(expected[i - 1] & 0xFFFFFFFFull, input[i - 1] & 0xFFFFFFFFull);
+            expected[i]            = (prev_hi << 32) | prev_lo;
+        }
+    }
+
+    const std::string kCustomSource = std::string(source_block_scan) + R"(
+static inline ulong test_lane_max(const ulong a, const ulong b) {
+    const uint ah = (uint) (a >> 32);
+    const uint bh = (uint) (b >> 32);
+    const uint al = (uint) (a & 0xFFFFFFFFul);
+    const uint bl = (uint) (b & 0xFFFFFFFFul);
+    return ((ulong) max(ah, bh) << 32) | (ulong) max(al, bl);
+}
+SPLA_DEFINE_BLOCK_SCAN(test_custom_scan, ulong, test_lane_max, 0ul)
+__kernel void test_custom_scan_kernel(__global const ulong* g_in, __global ulong* g_out) {
+    const uint lid = get_local_id(0);
+    __local ulong s_vals[LM_SIZE(BS_CUSTOM_SIZE)];
+    s_vals[LM_ADDR(lid)] = g_in[lid];
+    barrier(CLK_LOCAL_MEM_FENCE);
+    test_custom_scan(s_vals, BS_CUSTOM_SIZE, BS_CUSTOM_SIZE, lid);
+    g_out[lid] = s_vals[LM_ADDR(lid)];
+}
+)";
+
+    cl::Buffer in_buf(accelerator->get_context(),
+                      CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
+                      size * sizeof(cl_ulong),
+                      input.data());
+    cl::Buffer out_buf(accelerator->get_context(), CL_MEM_WRITE_ONLY, size * sizeof(cl_ulong));
+
+    auto run_mode = [&](int has_subgroups) {
+        spla::CLProgramBuilder builder;
+        builder.set_name(has_subgroups ? "block_scan_custom_sg" : "block_scan_custom_raking")
+                .add_define("SPLA_HAS_SUBGROUPS", has_subgroups)
+                .add_define("BS_CUSTOM_SIZE", static_cast<int>(size))
+                .add_define("WARP_SIZE", static_cast<int>(accelerator->get_wave_size()))
+                .add_define("LM_NUM_MEM_BANKS", static_cast<int>(accelerator->get_num_of_mem_banks()))
+                .set_source(kCustomSource.c_str())
+                .acquire();
+
+        auto kernel = builder.make_kernel("test_custom_scan_kernel");
+        kernel.setArg(0, in_buf);
+        kernel.setArg(1, out_buf);
+        queue.enqueueNDRangeKernel(kernel, cl::NDRange(), cl::NDRange(threads), cl::NDRange(threads));
+
+        std::vector<cl_ulong> output(size, 0ull);
+        queue.enqueueReadBuffer(out_buf, CL_TRUE, 0, size * sizeof(cl_ulong), output.data());
+        EXPECT_EQ(output, expected);
+    };
+
+    run_mode(0);
+    if (accelerator->has_subgroups()) {
+        run_mode(1);
+    }
+}
+
 SPLA_GTEST_MAIN_WITH_FINALIZE
