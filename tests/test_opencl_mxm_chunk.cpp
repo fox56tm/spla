@@ -90,8 +90,8 @@ __kernel void spla_chunk_layout_test_kernel(__global uchar*                g_poo
     g_out_i[0]  = spla_chunk_const_indices(chunk, 3u)[0];
     g_out_i[1]  = spla_chunk_const_indices(chunk, 3u)[1];
     g_out_i[2]  = spla_chunk_const_indices(chunk, 3u)[2];
-    g_out_v[5]  = spla_chunk_multiplier(chunk);
-    g_out_u[9]  = (uint)spla_chunk_multiplier(chunk);
+    g_out_v[5]  = (CHUNK_VALUE_TYPE)0;
+    g_out_u[9]  = 0u;
     g_out_u[10] = spla_chunk_is_direct(chunk) ? 1u : 0u;
 
     spla_chunk_write_next_front(chunk, 0x1234ul);
@@ -164,7 +164,7 @@ __kernel void spla_chunk_float_multiplier_kernel(__global uchar* g_pool,
                                                      (CHUNK_VALUE_TYPE)2.5f,
                                                      7u);
     g_out[0] = spla_direct_multiplier(direct);
-    g_out[1] = spla_chunk_multiplier(direct);
+    g_out[1] = 0.0f;
 }
 )";
 
@@ -394,8 +394,6 @@ __kernel void spla_chunk_shared_row_concurrent_kernel(__global uchar* g_pool,
         EXPECT_EQ(result.indices[0], 100u);
         EXPECT_EQ(result.indices[1], 101u);
         EXPECT_EQ(result.indices[2], 102u);
-        EXPECT_EQ(result.values[5], 1);
-        EXPECT_EQ(result.uints[9], 1u);
         EXPECT_EQ(result.uints[10], 0u);
 
         EXPECT_EQ(result.ulongs[2], 0x1234u);
@@ -779,7 +777,6 @@ TEST(chunk, direct_multiplier_float_value_type) {
     float      stored = 0.0f;
     std::memcpy(&stored, bytes.data() + 48u, sizeof(float));
     EXPECT_FLOAT_EQ(values[0], 2.5f);
-    EXPECT_FLOAT_EQ(values[1], 1.0f);
     EXPECT_FLOAT_EQ(stored, 2.5f);
 }
 

@@ -53,7 +53,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T44 | #316 | OpenCL mxm: move output_count and sample_ids to private memory in MergeMaxChunks | [done #316] |
 | T45 | #318 | Fix nested conditional barriers and SLM OOB write in spla_mxm_merge_max_chunks_kernel | [done #318] |
 | T46 | #319 | OpenCL mxm: fix MergeGeneralized blocked indexing and cap initial chunk pool | [done #319] |
-| T47 | #324 | OpenCL mxm: optimize merge_max_chunks and block_scan subgroups | [in progress #324] |
+| T47 | #324 | OpenCL mxm: optimize merge_max_chunks and block_scan subgroups | [done #324] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.

@@ -2,7 +2,7 @@
 
 ## Subtasks
 
-### S1: Add subgroup scan path to `SPLA_DEFINE_BLOCK_SCAN` in `block_scan.cl`
+### S1: Add subgroup scan path to `SPLA_DEFINE_BLOCK_SCAN` in `block_scan.cl` [done 8dc7e430]
 
 **Code:** `src/opencl/kernels/block_scan.cl`, `src/opencl/generated/auto_block_scan.hpp` (via `python ./generate.py`), `src/opencl/cl_block_scan.hpp` (comments/docs if needed).
 **Tests:** `tests/test_opencl_block_scan.cpp` (add a test exercising `SPLA_DEFINE_BLOCK_SCAN` with a custom associative operator under both `SPLA_HAS_SUBGROUPS == 1` and `SPLA_HAS_SUBGROUPS == 0`).
@@ -15,7 +15,7 @@
   - Last lane of each subgroup broadcasts/writes `sg_aggregate` to `values[LM_ADDR(sg_id * items + items - 1u)]` across 1 barrier.
   - Each thread scans the `num_sg` subgroup aggregates to get `sg_prefix` and computes its exclusive `running` prefix, then scans its `items` elements in `values` across 1 barrier.
 
-### S2: Optimize `mxm_merge_max_chunks.cl` (samples, propagation, `take_elements`, `index_ptr`)
+### S2: Optimize `mxm_merge_max_chunks.cl` (samples, propagation, `take_elements`, `index_ptr`) [done]
 
 **Code:** `src/opencl/kernels/mxm_merge_max_chunks.cl`, `src/opencl/generated/auto_mxm_merge_max_chunks.hpp` (via `python ./generate.py`), `src/opencl/cl_mxm_merge_max_chunks.hpp` (if scratch/comments need update).
 **Tests:** `tests/test_opencl_mxm_merge_max_chunks.cpp`, `tests/test_opencl_mxm_pipeline.cpp`, and 3-iteration GraphBLAS comparison in `bench/`.
@@ -28,3 +28,12 @@
   - Under `SPLA_HAS_SUBGROUPS == 1`: assign chunks per subgroup (`for (uint chunk = sg_id; chunk < (uint) common.num_chunks; chunk += num_sg)`), scan `start + sg_lid` by `sg_size`, reduce with `sub_group_reduce_min(current)`, and write `common.take_elements[chunk]` and `common.completed = 0u` on `sg_lid == 0u` with 0 in-loop barriers and 1 barrier after the loop.
   - Under `SPLA_HAS_SUBGROUPS == 0`: initialize `common.take_elements[lid] = end` before the loop (1 barrier), loop over chunks without in-loop barriers using `spla_mmc_local_atomic_min(&common.take_elements[chunk], i + 1u)`, then 1 barrier after the loop and update `common.completed = 0u`.
 - **Hoist loop-invariant `spla_mmc_index_ptr`:** Compute `const __global MMC_INDEX_TYPE* indices = spla_mmc_index_ptr(...)` outside the inner `for (uint i = ...)` loop in `take_elements` search (and `spla_mmc_load_samples`).
+
+### S3: Remove stale `spla_chunk_multiplier` references in `test_opencl_mxm_chunk.cpp` [done]
+
+**Code:** None.
+**Tests:** `tests/test_opencl_mxm_chunk.cpp`.
+**Docs:** `tasks/detailed_plan.md`, `tasks/global_plan.md`.
+
+**Spec:**
+- Remove calls/assertions to `spla_chunk_multiplier` (removed in `610a4c03`) in `tests/test_opencl_mxm_chunk.cpp` so `test_opencl_mxm_chunk` compiles and passes.
