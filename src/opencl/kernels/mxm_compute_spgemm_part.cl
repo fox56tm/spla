@@ -469,6 +469,15 @@ static inline int csp_emit_chunk_range(__local CspCommon*            common,
     return 1;
 }
 
+#define SPLA_CSP_SUM_OP(a, b) ((a) + (b))
+SPLA_DEFINE_BLOCK_SCAN_REG(spla_csp_direct_scan_reg,
+                           spla_block_scan_sum_uint_scalar,
+                           uint,
+                           SPLA_CSP_SUM_OP,
+                           0u,
+                           CSP_NNZ_PER_THREAD)
+#undef SPLA_CSP_SUM_OP
+
 #ifdef SPLA_REQD_SUBGROUP_SIZE
 __attribute__((intel_reqd_sub_group_size(SPLA_REQD_SUBGROUP_SIZE)))
 #endif
@@ -728,12 +737,19 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
             barrier(CLK_LOCAL_MEM_FENCE);
         }
 
+        uint direct_in[CSP_NNZ_PER_THREAD];
+        uint direct_out[CSP_NNZ_PER_THREAD];
+        _Pragma("unroll")
         for (uint i = 0u; i < CSP_NNZ_PER_THREAD; ++i) {
-            const uint position                                = lid + i * CSP_THREADS;
-            common.temp.setup.direct_scan[LM_ADDR(position)]   = common.comb.setup.direct_flags[LM_ADDR(position)];
+            direct_in[i] = common.comb.setup.direct_flags[LM_ADDR(lid * CSP_NNZ_PER_THREAD + i)];
+        }
+        spla_csp_direct_scan_reg(common.temp.setup.direct_scan, direct_in, direct_out, CSP_THREADS, lid);
+        barrier(CLK_LOCAL_MEM_FENCE);
+        _Pragma("unroll")
+        for (uint i = 0u; i < CSP_NNZ_PER_THREAD; ++i) {
+            common.temp.setup.direct_scan[LM_ADDR(lid * CSP_NNZ_PER_THREAD + i)] = direct_out[i];
         }
         barrier(CLK_LOCAL_MEM_FENCE);
-        spla_block_scan_sum_uint(common.temp.setup.direct_scan, CSP_NNZ_PER_BLOCK, CSP_THREADS, lid);
 
         for (uint i = 0u; i < CSP_NNZ_PER_THREAD; ++i) {
             const uint position   = lid + i * CSP_THREADS;

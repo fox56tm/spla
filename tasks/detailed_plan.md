@@ -1,23 +1,25 @@
-# Detailed Plan: #328 — OpenCL primitives: optimize SPLA_DEFINE_BLOCK_RADIX_SORT in sort_radix.cl
+# Detailed Plan: #329 — OpenCL primitives: optimize block_scan and spla_block_scan_sum_uint in prefix_sum.cl
 
 ## Subtasks
 
-### S1: Remove redundant ResetCounters barrier, add MEMOIZE_OUTER_SCAN, and cache `counter_ptrs` in `SPLA_DEFINE_BLOCK_RADIX_SORT`
+### S1: Optimize `SPLA_DEFINE_BLOCK_SCAN_SCALAR`, `SPLA_DEFINE_BLOCK_SCAN_SUBGROUP`, `SPLA_DEFINE_BLOCK_SCAN`, add `SPLA_DEFINE_BLOCK_SCAN_REG`, and use it in `mxm_compute_spgemm_part.cl`
 
 **Code:**
-- `src/opencl/kernels/sort_radix.cl`:
-  - In `SPLA_DEFINE_BLOCK_RADIX_SORT`:
-    - Reset `scratch->radix.aliasable.digit_counters[lane][thread_id][0..1]` directly (matching CUB `ResetCounters`) instead of `raking_grid[thread_id][lane]`, and remove the now-redundant `barrier(CLK_LOCAL_MEM_FENCE)` before the counting loop (reduces barriers per 4-bit pass from 7 to 6; note that barriers before `Upsweep` and after `ExclusiveDownsweep` must remain because `digit_counters` and `raking_grid` are transposed in the union, matching CUB `RankKeys`).
-    - Cache `__local ushort* counter_ptrs[items]` in the counting loop and reuse them in the rank-update loop instead of recomputing `digit`, `lane`, `sub`, and 3D offsets.
-    - Memoize `raking_grid[thread_id][0..8]` into `uint cached[SPLA_BLOCK_RADIX_RAKING_SEGMENT]` during upsweep, scan `cached` in registers during downsweep, and write back to SLM once (`MEMOIZE_OUTER_SCAN`).
-  - Leave `radix_sort_local` and `radix_sort_scatter` untouched.
+- `src/opencl/kernels/prefix_sum.cl`:
+  - `SPLA_DEFINE_BLOCK_SCAN_SCALAR` (`SPLA_HAS_SUBGROUPS == 1`): remove unused `sub_group_broadcast(lane_inclusive, sg_size - 1u)` (`sg_lid == sg_size - 1u` already holds `lane_inclusive`).
+  - `SPLA_DEFINE_BLOCK_SCAN_SUBGROUP` (`SPLA_HAS_SUBGROUPS == 1`): use separate `__local type sg_agg[32]` instead of aliasing `values[...]`, dropping 2 barriers (4 -> 2), and remove dead `last_item`.
+  - `SPLA_DEFINE_BLOCK_SCAN` (`SPLA_HAS_SUBGROUPS == 1`): use separate `__local type sg_agg[32]` instead of aliasing `values[...]`, dropping 2 barriers (4 -> 2).
+  - `SPLA_HAS_SUBGROUPS == 0` fallback (`SPLA_DEFINE_BLOCK_SCAN_SCALAR` and `SPLA_DEFINE_BLOCK_SCAN_RAKING`): remove dead `last_val`, `last_item`, and `r_last`.
+  - Add `SPLA_DEFINE_BLOCK_SCAN_REG(name, scalar_name, type, op, identity, items)` for register-array exclusive block scan.
+- `src/opencl/kernels/mxm_compute_spgemm_part.cl`:
+  - Instantiate `SPLA_DEFINE_BLOCK_SCAN_REG` for `spla_csp_direct_scan_reg` and use it in the direct-row compaction path instead of copying `direct_flags` to `direct_scan` + `barrier` + `spla_block_scan_sum_uint`.
 - Regenerate `src/opencl/generated/auto_*.hpp` via `python3 ./generate.py`.
 
 **Tests:**
-- Run `test_opencl_sort_and_combine`, `test_opencl_mxm_merge_max_chunks`, `test_opencl_compute_spgemm_part`, `test_opencl_mxm_pipeline`, full `run_tests.py`, and `bench/run_mxm_bench.sh` (5 semirings, 7 graphs, 3 iters) against GraphBLAS.
+- Run `test_opencl_block_scan`, `test_opencl_mxm_merge_max_chunks`, `test_opencl_mxm_merge_generalized`, `test_opencl_compute_spgemm_part`, `test_opencl_mxm_pipeline`, and `check_gb_35.sh` (35/35 against GraphBLAS).
 
 **Docs:**
-- Update `tasks/global_plan.md` with T51–T53 and add brief comments in `src/opencl/kernels/sort_radix.cl` explaining `ResetCounters` / `MEMOIZE_OUTER_SCAN` / `counter_ptrs`.
+- Update comments in `src/opencl/kernels/prefix_sum.cl` and `tasks/global_plan.md`.
 
 **Spec:**
-- Preserve `SPLA_DEFINE_BLOCK_RADIX_SORT` signature and exact ascending 4-bit radix sort semantics.
+- Preserve all existing `spla_block_scan_*` and `SPLA_DEFINE_BLOCK_SCAN*` signatures and exclusive scan semantics.

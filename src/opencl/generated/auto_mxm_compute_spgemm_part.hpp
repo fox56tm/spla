@@ -328,9 +328,8 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
             const uint num_sg         = get_num_sub_groups();                             \
             const type lane_exclusive = sg_scan_exc(input);                               \
             const type lane_inclusive = op(lane_exclusive, input);                        \
-            const type sg_aggregate   = sub_group_broadcast(lane_inclusive, sg_size - 1u);\
             if (sg_lid == sg_size - 1u) {                                                 \
-                scratch[LM_ADDR(sg_id)] = sg_aggregate;                                   \
+                scratch[LM_ADDR(sg_id)] = lane_inclusive;                                 \
             }                                                                             \
             barrier(CLK_LOCAL_MEM_FENCE);                                                 \
             type agg       = scratch[LM_ADDR(0u)];                                        \
@@ -385,9 +384,7 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
             }                                                                    \
             const uint seg_len  = threads / SPLA_BLOCK_SCAN_RAKING_THREADS;      \
             const uint base     = local_id * seg_len;                            \
-            type       last_val = identity;                                      \
             if (local_id < SPLA_BLOCK_SCAN_RAKING_THREADS) {                     \
-                last_val     = scratch[LM_ADDR(base + seg_len - 1u)];            \
                 type upsweep = scratch[LM_ADDR(base)];                           \
                 for (uint i = 1u; i < seg_len; ++i) {                            \
                     upsweep = op(upsweep, scratch[LM_ADDR(base + i)]);           \
@@ -417,7 +414,6 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
                     running         = op(running, val);                          \
                 }                                                                \
                 scratch[LM_ADDR(base + seg_len - 1u)] = running;                 \
-                (void) last_val;                                                 \
             }                                                                    \
             barrier(CLK_LOCAL_MEM_FENCE);                                        \
             if (block_aggregate != 0) {                                          \
@@ -571,7 +567,6 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
                   const uint    local_id) {                                                     \
             const uint items      = size / threads;                                             \
             const uint base       = local_id * items;                                           \
-            const type last_item  = values[LM_ADDR(base + items - 1u)];                         \
             type       thread_agg = values[LM_ADDR(base)];                                      \
             for (uint i = 1u; i < items; ++i) {                                                 \
                 thread_agg = op(thread_agg, values[LM_ADDR(base + i)]);                         \
@@ -583,9 +578,8 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
             const uint num_sg         = get_num_sub_groups();                                   \
             const type lane_exclusive = sg_scan_exc(thread_agg);                                \
             const type lane_inclusive = op(lane_exclusive, thread_agg);                         \
-            const type sg_aggregate   = sub_group_broadcast(lane_inclusive, sg_size - 1u);      \
             if (sg_lid == sg_size - 1u) {                                                       \
-                values[LM_ADDR(sg_id * items + items - 1u)] = sg_aggregate;                     \
+                values[LM_ADDR(sg_id * items + items - 1u)] = lane_inclusive;                   \
             }                                                                                   \
             barrier(CLK_LOCAL_MEM_FENCE);                                                       \
             type agg       = values[LM_ADDR(items - 1u)];                                       \
@@ -607,7 +601,6 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
                 running         = op(running, val);                                             \
             }                                                                                   \
             values[LM_ADDR(base + items - 1u)] = running;                                       \
-            (void) last_item;                                                                   \
             barrier(CLK_LOCAL_MEM_FENCE);                                                       \
         }
 
@@ -626,7 +619,6 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
               const uint    local_id) {                                                          \
         const uint items      = size / threads;                                                  \
         const uint base       = local_id * items;                                                \
-        const type last_item  = values[LM_ADDR(base + items - 1u)];                              \
         type       thread_agg = values[LM_ADDR(base)];                                           \
         for (uint i = 1u; i < items; ++i) {                                                      \
             thread_agg = op(thread_agg, values[LM_ADDR(base + i)]);                              \
@@ -648,9 +640,7 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
         } else {                                                                                 \
             const uint seg_len = threads / SPLA_BLOCK_SCAN_RAKING_THREADS;                       \
             const uint r_base  = local_id * seg_len;                                             \
-            type       r_last  = identity;                                                       \
             if (local_id < SPLA_BLOCK_SCAN_RAKING_THREADS) {                                     \
-                r_last       = values[LM_ADDR((r_base + seg_len - 1u) * items + items - 1u)];    \
                 type upsweep = values[LM_ADDR(r_base * items + items - 1u)];                     \
                 for (uint i = 1u; i < seg_len; ++i) {                                            \
                     upsweep = op(upsweep, values[LM_ADDR((r_base + i) * items + items - 1u)]);   \
@@ -677,7 +667,6 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
                     running         = op(running, val);                                          \
                 }                                                                                \
                 values[LM_ADDR((r_base + seg_len - 1u) * items + items - 1u)] = running;         \
-                (void) r_last;                                                                   \
             }                                                                                    \
             barrier(CLK_LOCAL_MEM_FENCE);                                                        \
         }                                                                                        \
@@ -689,8 +678,27 @@ uint spla_arow_restart_row_encode(const AROW_INDEX_TYPE row, const AROW_INDEX_TY
             running         = op(running, val);                                                  \
         }                                                                                        \
         values[LM_ADDR(base + items - 1u)] = running;                                            \
-        (void) last_item;                                                                        \
         barrier(CLK_LOCAL_MEM_FENCE);                                                            \
+    }
+
+#define SPLA_DEFINE_BLOCK_SCAN_REG(name, scalar_name, type, op, identity, items)                 \
+    static inline void name(__local type* scratch,                                               \
+                            const type    input[items],                                          \
+                            type          output[items],                                         \
+                            const uint    threads,                                               \
+                            const uint    local_id) {                                            \
+        type thread_agg = input[0];                                                              \
+        _Pragma("unroll")                                                                        \
+        for (uint i = 1u; i < items; ++i) {                                                      \
+            thread_agg = op(thread_agg, input[i]);                                               \
+        }                                                                                        \
+        type running = scalar_name(scratch, thread_agg, 0, threads, local_id);                   \
+        _Pragma("unroll")                                                                        \
+        for (uint i = 0u; i < items; ++i) {                                                      \
+            const type val = input[i];                                                           \
+            output[i]      = running;                                                            \
+            running        = op(running, val);                                                   \
+        }                                                                                        \
     }
 
 #define SPLA_BLOCK_SCAN_SUM_OP(a, b) ((a) + (b))
@@ -3242,6 +3250,15 @@ static inline int csp_emit_chunk_range(__local CspCommon*            common,
     return 1;
 }
 
+#define SPLA_CSP_SUM_OP(a, b) ((a) + (b))
+SPLA_DEFINE_BLOCK_SCAN_REG(spla_csp_direct_scan_reg,
+                           spla_block_scan_sum_uint_scalar,
+                           uint,
+                           SPLA_CSP_SUM_OP,
+                           0u,
+                           CSP_NNZ_PER_THREAD)
+#undef SPLA_CSP_SUM_OP
+
 #ifdef SPLA_REQD_SUBGROUP_SIZE
 __attribute__((intel_reqd_sub_group_size(SPLA_REQD_SUBGROUP_SIZE)))
 #endif
@@ -3501,12 +3518,19 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
             barrier(CLK_LOCAL_MEM_FENCE);
         }
 
+        uint direct_in[CSP_NNZ_PER_THREAD];
+        uint direct_out[CSP_NNZ_PER_THREAD];
+        _Pragma("unroll")
         for (uint i = 0u; i < CSP_NNZ_PER_THREAD; ++i) {
-            const uint position                                = lid + i * CSP_THREADS;
-            common.temp.setup.direct_scan[LM_ADDR(position)]   = common.comb.setup.direct_flags[LM_ADDR(position)];
+            direct_in[i] = common.comb.setup.direct_flags[LM_ADDR(lid * CSP_NNZ_PER_THREAD + i)];
+        }
+        spla_csp_direct_scan_reg(common.temp.setup.direct_scan, direct_in, direct_out, CSP_THREADS, lid);
+        barrier(CLK_LOCAL_MEM_FENCE);
+        _Pragma("unroll")
+        for (uint i = 0u; i < CSP_NNZ_PER_THREAD; ++i) {
+            common.temp.setup.direct_scan[LM_ADDR(lid * CSP_NNZ_PER_THREAD + i)] = direct_out[i];
         }
         barrier(CLK_LOCAL_MEM_FENCE);
-        spla_block_scan_sum_uint(common.temp.setup.direct_scan, CSP_NNZ_PER_BLOCK, CSP_THREADS, lid);
 
         for (uint i = 0u; i < CSP_NNZ_PER_THREAD; ++i) {
             const uint position   = lid + i * CSP_THREADS;
