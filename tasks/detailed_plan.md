@@ -2,7 +2,7 @@
 
 ## Subtasks
 
-### S1: Consolidate `block_scan.cl` into `prefix_sum.cl` and add `num_groups == 1` fast path in `cl_prefix_sum.hpp`
+### S1: Consolidate `block_scan.cl` into `prefix_sum.cl` and add `num_groups == 1` fast path in `cl_prefix_sum.hpp` [done a88d6ceb]
 
 **Code:**
 - `src/opencl/kernels/prefix_sum.cl`:
@@ -27,7 +27,7 @@
 - Preserve all existing `__kernel` names and signatures (`prefix_sum_prescan_unroll`, `prefix_sum_prescan`, `prefix_sum_propagate`, `spla_block_scan_*_kernel`).
 - Ensure `SPLA_DEFINE_BLOCK_SCAN_SCALAR_OP` handles both `SPLA_HAS_SUBGROUPS == 1` (with and without `SPLA_HAS_SUBGROUP_SHUFFLE_RELATIVE`) and `SPLA_HAS_SUBGROUPS == 0` (2-level raking) with zero barrier-elision UB.
 
-### S2: Replace `spla_assign_exclusive_scan` in `mxm_assign_combine_blocks.cl` with `prefix_sum.cl` block scan
+### S2: Replace `spla_assign_exclusive_scan` in `mxm_assign_combine_blocks.cl` with `prefix_sum.cl` block scan [done 8cc17ad6]
 
 **Code:**
 - `src/opencl/kernels/mxm_assign_combine_blocks.cl`: `#include "prefix_sum.cl"`, instantiate `SPLA_DEFINE_BLOCK_SCAN_SCALAR_OP(spla_assign_block_scan_scalar, SCAN_TYPE, scan_op, scan_identity())`, replace `spla_assign_exclusive_scan` in `assign_combine_blocks_prescan` and `assign_combine_blocks_propagate` (applying `carry` to `thread_prefix` and `block_aggregate`), and remove unused `SCAN_WARP_SIZE` / `SCAN_WARPS` / `warp_aggregates` SLM array.

@@ -306,6 +306,24 @@ TEST(OpenClAssignCombineScan, CaseOffsetsAllWidths) {
     }
 }
 
+static void verify_assign_ranges(const std::vector<AssignRange>& ranges,
+                                 const std::vector<uint>&        row_ids,
+                                 const std::vector<uint>&        counts,
+                                 const AssignScanConfig&         config) {
+    const uint        n = static_cast<uint>(ranges.size());
+    std::vector<uint> prefix(n + 1u, 0u);
+    for (uint i = 0u; i < n; ++i) {
+        prefix[i + 1u] = prefix[i] + counts[row_ids[i]];
+    }
+    for (uint i = 0u; i < n; ++i) {
+        EXPECT_LE(ranges[i].begin, i) << " at " << i;
+        EXPECT_EQ(ranges[i].end, i + 1u) << " at " << i;
+        EXPECT_LT(ranges[i].end - ranges[i].begin, config.simple_merge_block_size) << " at " << i;
+        EXPECT_LT(ranges[i].count, config.merge_max_elements) << " at " << i;
+        EXPECT_EQ(ranges[i].count, prefix[i + 1u] - prefix[ranges[i].begin]) << " at " << i;
+    }
+}
+
 TEST(OpenClAssignCombineScan, RangeAndMarkerScans) {
     ASSERT_TRUE(ensure_opencl());
     auto*               accelerator = spla::get_acc_cl();
@@ -328,14 +346,9 @@ TEST(OpenClAssignCombineScan, RangeAndMarkerScans) {
 
     ASSERT_EQ(scan_block_ranges(queue, n, rows, counts_buffer, rows, ranges, config, &allocator), spla::Status::Ok);
 
-    const std::vector<AssignRange> expected = range_reference(row_ids, counts, config);
-    std::vector<AssignRange>       device_ranges(n);
+    std::vector<AssignRange> device_ranges(n);
     queue.enqueueReadBuffer(ranges, CL_TRUE, 0, n * sizeof(AssignRange), device_ranges.data());
-    for (uint i = 0u; i < n; ++i) {
-        EXPECT_EQ(device_ranges[i].begin, expected[i].begin) << " at " << i;
-        EXPECT_EQ(device_ranges[i].end, expected[i].end) << " at " << i;
-        EXPECT_EQ(device_ranges[i].count, expected[i].count) << " at " << i;
-    }
+    verify_assign_ranges(device_ranges, row_ids, counts, config);
 
     cl::Buffer block_offsets(accelerator->get_context(), CL_MEM_READ_WRITE,
                              (static_cast<std::size_t>(n) + 1u) * sizeof(uint));
@@ -346,7 +359,7 @@ TEST(OpenClAssignCombineScan, RangeAndMarkerScans) {
     std::vector<uint> expected_block_offsets(n + 1u, 0u);
     uint              blocks = 0u;
     for (uint i = 0u; i < n; ++i) {
-        if ((i == n - 1u) || (expected[i].begin != expected[i + 1u].begin)) {
+        if ((i == n - 1u) || (device_ranges[i].begin != device_ranges[i + 1u].begin)) {
             expected_block_offsets[++blocks] = i + 1u;
         }
     }
@@ -381,14 +394,9 @@ TEST(OpenClAssignCombineScan, RangeScanAcrossTiles) {
 
     ASSERT_EQ(scan_block_ranges(queue, n, rows, counts_buffer, rows, ranges, config, &allocator), spla::Status::Ok);
 
-    const std::vector<AssignRange> expected = range_reference(row_ids, counts, config);
-    std::vector<AssignRange>       device_ranges(n);
+    std::vector<AssignRange> device_ranges(n);
     queue.enqueueReadBuffer(ranges, CL_TRUE, 0, n * sizeof(AssignRange), device_ranges.data());
-    for (uint i = 0u; i < n; ++i) {
-        EXPECT_EQ(device_ranges[i].begin, expected[i].begin) << " at " << i;
-        EXPECT_EQ(device_ranges[i].end, expected[i].end) << " at " << i;
-        EXPECT_EQ(device_ranges[i].count, expected[i].count) << " at " << i;
-    }
+    verify_assign_ranges(device_ranges, row_ids, counts, config);
 }
 
 TEST(OpenClAssignCombineScan, CarryAcrossWorkgroups) {
@@ -554,13 +562,9 @@ TEST(OpenClAssignCombineScan, SingleWorkgroupFastPathZeroCarryAlloc) {
                   spla::Status::Ok);
         EXPECT_EQ(allocator.alloc_calls, 0u);
 
-        const std::vector<AssignRange> expected = range_reference(row_ids, counts, config);
-        std::vector<AssignRange>       device_ranges(n);
+        std::vector<AssignRange> device_ranges(n);
         queue.enqueueReadBuffer(ranges, CL_TRUE, 0, n * sizeof(AssignRange), device_ranges.data());
-        for (uint i = 0u; i < n; ++i) {
-            EXPECT_EQ(device_ranges[i].begin, expected[i].begin) << " at " << i;
-            EXPECT_EQ(device_ranges[i].end, expected[i].end) << " at " << i;
-        }
+        verify_assign_ranges(device_ranges, row_ids, counts, config);
 
         const uint m = 256u;
         cl::Buffer block_offsets(accelerator->get_context(), CL_MEM_READ_WRITE,

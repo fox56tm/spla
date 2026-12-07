@@ -27,6 +27,7 @@
 
 #include "common_def.cl"
 #include "common_func.cl"
+#include "prefix_sum.cl"
 
 #ifndef SCAN_TYPE
     #define SCAN_TYPE uint
@@ -51,9 +52,6 @@
 #ifndef SCAN_ITEMS_PER_THREAD
     #define SCAN_ITEMS_PER_THREAD 1u
 #endif
-
-#define SCAN_WARP_SIZE 32u
-#define SCAN_WARPS     (SCAN_BLOCK_SIZE / SCAN_WARP_SIZE)
 
 
 #ifndef CASE_BITS
@@ -239,49 +237,7 @@ static inline void consume_value(const uint            id,
 #endif
 }
 
-static void spla_assign_exclusive_scan(volatile __local SCAN_TYPE* values,
-                                       volatile __local SCAN_TYPE* warp_aggregates,
-                                       const uint                  thread_id,
-                                       const SCAN_TYPE             carry,
-                                       SCAN_TYPE*                  block_aggregate,
-                                       SCAN_TYPE*                  exclusive) {
-    const uint warp_id = thread_id / SCAN_WARP_SIZE;
-    const uint lane_id = thread_id % SCAN_WARP_SIZE;
-
-    for (uint offset = 1u; offset < SCAN_WARP_SIZE; offset <<= 1u) {
-        barrier(CLK_LOCAL_MEM_FENCE);
-        SCAN_TYPE value = values[LM_ADDR(thread_id)];
-        if (lane_id >= offset) {
-            value = scan_op(values[LM_ADDR(thread_id - offset)], value);
-        }
-        barrier(CLK_LOCAL_MEM_FENCE);
-        values[LM_ADDR(thread_id)] = value;
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-
-    if (lane_id == SCAN_WARP_SIZE - 1u) {
-        warp_aggregates[warp_id] = values[LM_ADDR(thread_id)];
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-
-    *block_aggregate      = warp_aggregates[0u];
-    SCAN_TYPE warp_prefix = scan_identity();
-    for (uint warp = 1u; warp < SCAN_WARPS; ++warp) {
-        if (warp_id == warp) {
-            warp_prefix = *block_aggregate;
-        }
-        *block_aggregate = scan_op(*block_aggregate, warp_aggregates[warp]);
-    }
-    if (warp_id == 0u) {
-        warp_prefix = carry;
-    } else {
-        warp_prefix = scan_op(carry, warp_prefix);
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-
-    const SCAN_TYPE local_exclusive = (lane_id == 0u) ? scan_identity() : values[LM_ADDR(thread_id - 1u)];
-    *exclusive                      = (lane_id == 0u) ? warp_prefix : scan_op(warp_prefix, local_exclusive);
-}
+SPLA_DEFINE_BLOCK_SCAN_SCALAR_OP(spla_assign_block_scan_scalar, SCAN_TYPE, scan_op, scan_identity())
 
 
 __kernel void assign_combine_blocks_prescan(__global const SCAN_TYPE*   g_source,
@@ -291,8 +247,7 @@ __kernel void assign_combine_blocks_prescan(__global const SCAN_TYPE*   g_source
                                             __global const uint*        g_chunk_counter,
                                             __global const AssignRange* g_ranges,
                                             const uint                  n) {
-    volatile __local SCAN_TYPE partials[LM_SIZE(SCAN_BLOCK_SIZE)];
-    volatile __local SCAN_TYPE warp_aggregates[SCAN_WARPS];
+    __local SCAN_TYPE partials[LM_SIZE(SCAN_BLOCK_SIZE + 1u)];
 
     const uint tid   = (uint) get_local_id(0);
     const uint block = (uint) get_group_id(0);
@@ -306,13 +261,9 @@ __kernel void assign_combine_blocks_prescan(__global const SCAN_TYPE*   g_source
                                        : scan_identity();
         aggregate            = scan_op(aggregate, item);
     }
-    partials[LM_ADDR(tid)] = aggregate;
-    barrier(CLK_LOCAL_MEM_FENCE);
 
     SCAN_TYPE block_aggregate;
-    SCAN_TYPE exclusive;
-    spla_assign_exclusive_scan(partials, warp_aggregates, tid, scan_identity(), &block_aggregate, &exclusive);
-    (void) exclusive;
+    (void) spla_assign_block_scan_scalar(partials, aggregate, &block_aggregate, SCAN_BLOCK_SIZE, tid);
 
     if (tid == 0u) {
         g_carry[block] = block_aggregate;
@@ -329,8 +280,7 @@ __kernel void assign_combine_blocks_propagate(__global SCAN_TYPE*       g_output
                                               __global uint*            g_counters,
                                               const uint                n,
                                               const uint                active_rows) {
-    volatile __local SCAN_TYPE partials[LM_SIZE(SCAN_BLOCK_SIZE)];
-    volatile __local SCAN_TYPE warp_aggregates[SCAN_WARPS];
+    __local SCAN_TYPE partials[LM_SIZE(SCAN_BLOCK_SIZE + 1u)];
 
     const uint      tid   = (uint) get_local_id(0);
     const uint      block = (uint) get_group_id(0);
@@ -346,13 +296,9 @@ __kernel void assign_combine_blocks_propagate(__global SCAN_TYPE*       g_output
                                  : scan_identity();
         aggregate      = scan_op(aggregate, items[i]);
     }
-    partials[LM_ADDR(tid)] = aggregate;
-    barrier(CLK_LOCAL_MEM_FENCE);
 
-    SCAN_TYPE block_aggregate;
-    SCAN_TYPE thread_prefix;
-    spla_assign_exclusive_scan(partials, warp_aggregates, tid, carry, &block_aggregate, &thread_prefix);
-    (void) block_aggregate;
+    const SCAN_TYPE local_exclusive = spla_assign_block_scan_scalar(partials, aggregate, 0, SCAN_BLOCK_SIZE, tid);
+    const SCAN_TYPE thread_prefix   = (get_num_groups(0) == 1u) ? local_exclusive : scan_op(carry, local_exclusive);
 
     SCAN_TYPE prefix = thread_prefix;
     for (uint i = 0u; i < SCAN_ITEMS_PER_THREAD; ++i) {
