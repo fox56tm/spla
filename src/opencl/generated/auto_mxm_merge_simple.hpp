@@ -1836,7 +1836,8 @@ __kernel void wd_consumer_smoke_kernel(__global const int* g_counts,
                      payload_type                      payloads[items],                                              \
                      const uint                        sort_bits,                                                    \
                      const uint                        thread_id) {                                                  \
-        uint ranks[items];                                                                                          \
+        uint            ranks[items];                                                                               \
+        __local ushort* counter_ptrs[items];                                                                        \
                                                                                                                     \
         for (uint bit = 0u; bit < sort_bits; bit += SPLA_BLOCK_RADIX_BITS) {                                        \
             if (bit > 0u) {                                                                                         \
@@ -1845,27 +1846,34 @@ __kernel void wd_consumer_smoke_kernel(__global const int* g_counts,
             const uint pass_bits = min(SPLA_BLOCK_RADIX_BITS, sort_bits - bit);                                     \
             const uint mask      = (1u << pass_bits) - 1u;                                                          \
                                                                                                                     \
+            /* Reset each thread's own digit_counters column so no barrier is needed before counting. */            \
             _Pragma("unroll")                                                                                       \
-            for (uint lane = 0u; lane < SPLA_BLOCK_RADIX_RAKING_SEGMENT; ++lane) {                                  \
-                scratch->radix.aliasable.raking_grid[thread_id][lane] = 0u;                                         \
+            for (uint lane = 0u; lane < SPLA_BLOCK_RADIX_PADDED_COUNTER_LANES; ++lane) {                            \
+                scratch->radix.aliasable.digit_counters[lane][thread_id][0] = 0;                                    \
+                scratch->radix.aliasable.digit_counters[lane][thread_id][1] = 0;                                    \
             }                                                                                                       \
-            barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
                                                                                                                     \
             _Pragma("unroll")                                                                                       \
             for (uint i = 0u; i < items; ++i) {                                                                      \
-                const uint digit = (uint) ((keys[i] >> bit) & mask);                                                \
-                const uint lane  = digit & (SPLA_BLOCK_RADIX_COUNTER_LANES - 1u);                                   \
-                const uint sub   = digit >> SPLA_BLOCK_RADIX_COUNTER_LANES_LOG;                                     \
-                const uint pref  = (uint) scratch->radix.aliasable.digit_counters[lane][thread_id][sub];            \
-                scratch->radix.aliasable.digit_counters[lane][thread_id][sub] = (ushort) (pref + 1u);               \
-                ranks[i]         = pref;                                                                            \
+                const uint digit           = (uint) ((keys[i] >> bit) & mask);                                      \
+                const uint lane            = digit & (SPLA_BLOCK_RADIX_COUNTER_LANES - 1u);                         \
+                const uint sub             = digit >> SPLA_BLOCK_RADIX_COUNTER_LANES_LOG;                           \
+                __local ushort* ctr_ptr    = &scratch->radix.aliasable.digit_counters[lane][thread_id][sub];        \
+                counter_ptrs[i]            = ctr_ptr;                                                               \
+                const uint pref            = (uint) (*ctr_ptr);                                                     \
+                *ctr_ptr                   = (ushort) (pref + 1u);                                                  \
+                ranks[i]                   = pref;                                                                  \
             }                                                                                                       \
             barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
                                                                                                                     \
+            /* MEMOIZE_OUTER_SCAN: load raking_grid once into registers, scan, and write back once. */              \
+            uint cached[SPLA_BLOCK_RADIX_RAKING_SEGMENT];                                                           \
             uint raking_partial = 0u;                                                                               \
             _Pragma("unroll")                                                                                       \
             for (uint lane = 0u; lane < SPLA_BLOCK_RADIX_RAKING_SEGMENT; ++lane) {                                  \
-                raking_partial += scratch->radix.aliasable.raking_grid[thread_id][lane];                            \
+                const uint val = scratch->radix.aliasable.raking_grid[thread_id][lane];                             \
+                cached[lane]   = val;                                                                               \
+                raking_partial += val;                                                                              \
             }                                                                                                       \
                                                                                                                     \
             uint block_aggregate   = 0u;                                                                            \
@@ -1876,7 +1884,7 @@ __kernel void wd_consumer_smoke_kernel(__global const int* g_counts,
                                                                                                                     \
             _Pragma("unroll")                                                                                       \
             for (uint lane = 0u; lane < SPLA_BLOCK_RADIX_RAKING_SEGMENT; ++lane) {                                  \
-                const uint val = scratch->radix.aliasable.raking_grid[thread_id][lane];                             \
+                const uint val = cached[lane];                                                                      \
                 scratch->radix.aliasable.raking_grid[thread_id][lane] = exclusive_partial;                          \
                 exclusive_partial += val;                                                                           \
             }                                                                                                       \
@@ -1884,10 +1892,7 @@ __kernel void wd_consumer_smoke_kernel(__global const int* g_counts,
                                                                                                                     \
             _Pragma("unroll")                                                                                       \
             for (uint i = 0u; i < items; ++i) {                                                                      \
-                const uint digit = (uint) ((keys[i] >> bit) & mask);                                                \
-                const uint lane  = digit & (SPLA_BLOCK_RADIX_COUNTER_LANES - 1u);                                   \
-                const uint sub   = digit >> SPLA_BLOCK_RADIX_COUNTER_LANES_LOG;                                     \
-                ranks[i] += (uint) scratch->radix.aliasable.digit_counters[lane][thread_id][sub];                   \
+                ranks[i] += (uint) (*counter_ptrs[i]);                                                              \
             }                                                                                                       \
             barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
                                                                                                                     \

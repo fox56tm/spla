@@ -1,24 +1,23 @@
-# Detailed Plan: #327 — OpenCL primitives: extend reduce.cl with subgroup/barrier-safe warp reduction and share with mxm_helper_functions
+# Detailed Plan: #328 — OpenCL primitives: optimize SPLA_DEFINE_BLOCK_RADIX_SORT in sort_radix.cl
 
 ## Subtasks
 
-### S1: Extend `reduce.cl` with `SPLA_HAS_SUBGROUPS` + barrier-safe SLM warp reduction and share with `mxm_helper_functions.cl` [done ce9a4b3a]
+### S1: Remove redundant ResetCounters barrier, add MEMOIZE_OUTER_SCAN, and cache `counter_ptrs` in `SPLA_DEFINE_BLOCK_RADIX_SORT`
 
 **Code:**
-- `src/opencl/kernels/reduce.cl`:
-  - Add `#ifndef SPLA_REDUCE_CL` / `#define SPLA_REDUCE_CL` include guard and `#if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)` extension pragmas (`cl_khr_subgroups`).
-  - Fix `reduction_group` barrier-elision UB (always `barrier(CLK_LOCAL_MEM_FENCE)` when `BLOCK_SIZE >= block_size`, removing `if (block_size > WARP_SIZE)`).
-  - Add `SPLA_DEFINE_WARP_REDUCE(name, type, op, sg_reduce, warp_size)` with `SPLA_HAS_SUBGROUPS == 1` (`sg_reduce` + subgroup-leader SLM combine when `sg_size < warp_size`) and `SPLA_HAS_SUBGROUPS == 0` barrier-safe SLM butterfly fallback.
-  - Guard `__kernel reduce` with `#if defined(SPLA_REDUCE_ENABLE_KERNELS) && (SPLA_REDUCE_ENABLE_KERNELS == 1)`.
-- `src/opencl/cl_reduce.hpp`: add `.add_define("SPLA_REDUCE_ENABLE_KERNELS", 1)` in both `reduce_small` and `reduce_wide`.
-- `src/opencl/kernels/mxm_helper_functions.cl`: `#include "reduce.cl"` and instantiate `SPLA_DEFINE_WARP_REDUCE` for `spla_mxm_warp_reduce_min` (`sub_group_reduce_min`) and `spla_mxm_warp_reduce_max` (`sub_group_reduce_max`).
-- Regenerate `src/opencl/generated/auto_*.hpp` via `python ./generate.py`.
+- `src/opencl/kernels/sort_radix.cl`:
+  - In `SPLA_DEFINE_BLOCK_RADIX_SORT`:
+    - Reset `scratch->radix.aliasable.digit_counters[lane][thread_id][0..1]` directly (matching CUB `ResetCounters`) instead of `raking_grid[thread_id][lane]`, and remove the now-redundant `barrier(CLK_LOCAL_MEM_FENCE)` before the counting loop (reduces barriers per 4-bit pass from 7 to 6; note that barriers before `Upsweep` and after `ExclusiveDownsweep` must remain because `digit_counters` and `raking_grid` are transposed in the union, matching CUB `RankKeys`).
+    - Cache `__local ushort* counter_ptrs[items]` in the counting loop and reuse them in the rank-update loop instead of recomputing `digit`, `lane`, `sub`, and 3D offsets.
+    - Memoize `raking_grid[thread_id][0..8]` into `uint cached[SPLA_BLOCK_RADIX_RAKING_SEGMENT]` during upsweep, scan `cached` in registers during downsweep, and write back to SLM once (`MEMOIZE_OUTER_SCAN`).
+  - Leave `radix_sort_local` and `radix_sort_scatter` untouched.
+- Regenerate `src/opencl/generated/auto_*.hpp` via `python3 ./generate.py`.
 
 **Tests:**
-- Run `test_opencl_mxm_helper_functions`, `test_vector`, `test_opencl_compute_spgemm_part`, `test_opencl_mxm_pipeline`, and `bench/` 7 graphs x 5 semirings (3 iters) correctness check.
+- Run `test_opencl_sort_and_combine`, `test_opencl_mxm_merge_max_chunks`, `test_opencl_compute_spgemm_part`, `test_opencl_mxm_pipeline`, full `run_tests.py`, and `bench/run_mxm_bench.sh` (5 semirings, 7 graphs, 3 iters) against GraphBLAS.
 
 **Docs:**
-- Update comments in `src/opencl/kernels/reduce.cl` and `src/opencl/kernels/mxm_helper_functions.cl`.
+- Update `tasks/global_plan.md` with T51–T53 and add brief comments in `src/opencl/kernels/sort_radix.cl` explaining `ResetCounters` / `MEMOIZE_OUTER_SCAN` / `counter_ptrs`.
 
 **Spec:**
-- Preserve `__kernel reduce` signature and `spla_mxm_warp_reduce_min` / `spla_mxm_warp_reduce_max` signatures and 32-lane warp semantics (even when `get_sub_group_size() < 32`).
+- Preserve `SPLA_DEFINE_BLOCK_RADIX_SORT` signature and exact ascending 4-bit radix sort semantics.

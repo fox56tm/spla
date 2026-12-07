@@ -57,6 +57,9 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T48 | #325 | OpenCL primitives: consolidate block_scan into prefix_sum and refactor mxm_assign_combine_blocks | [done #325] |
 | T49 | #326 | OpenCL primitives: consolidate block_radix_sort into sort_radix and reuse in cl_sort_by_key | [done #326] |
 | T50 | #327 | OpenCL primitives: extend reduce.cl with subgroup/barrier-safe warp reduction and share with mxm_helper_functions | [done #327] |
+| T51 | #328 | OpenCL primitives: optimize SPLA_DEFINE_BLOCK_RADIX_SORT in sort_radix.cl | [done #328] |
+| T52 | #329 | OpenCL primitives: optimize block_scan and spla_block_scan_sum_uint in prefix_sum.cl | pending |
+| T53 | #330 | OpenCL primitives: optimize DeviceScan coalesced loads/stores and items_per_thread | pending |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
