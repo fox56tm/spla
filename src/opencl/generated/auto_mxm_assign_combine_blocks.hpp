@@ -886,19 +886,37 @@ __kernel void assign_combine_blocks_prescan(__global const SCAN_TYPE*   g_source
                                             __global const AssignRange* g_ranges,
                                             const uint                  n) {
     __local SCAN_TYPE partials[LM_SIZE(SCAN_BLOCK_SIZE + 1u)];
+#if SCAN_ITEMS_PER_THREAD > 1u
+    __local SCAN_TYPE s_exchange[LM_SIZE(SCAN_BLOCK_SIZE * SCAN_ITEMS_PER_THREAD)];
+#endif
 
-    const uint tid   = (uint) get_local_id(0);
-    const uint block = (uint) get_group_id(0);
-    const uint base  = block * SCAN_BLOCK_SIZE * SCAN_ITEMS_PER_THREAD + tid * SCAN_ITEMS_PER_THREAD;
+    const uint tid       = (uint) get_local_id(0);
+    const uint block     = (uint) get_group_id(0);
+    const uint tile_base = block * SCAN_BLOCK_SIZE * SCAN_ITEMS_PER_THREAD;
+
+    /* Coalesced striped global load -> SLM transpose -> blocked register order. */
+#if SCAN_ITEMS_PER_THREAD > 1u
+    _Pragma("unroll")
+    for (uint i = 0u; i < SCAN_ITEMS_PER_THREAD; ++i) {
+        const uint local_idx = tid + i * SCAN_BLOCK_SIZE;
+        const uint gid       = tile_base + local_idx;
+        s_exchange[LM_ADDR(local_idx)] =
+                gid < n ? load_value(gid, n, g_source, g_shared_rows, g_max_per_row, g_chunk_counter, g_ranges)
+                        : scan_identity();
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
 
     SCAN_TYPE aggregate = scan_identity();
+    _Pragma("unroll")
     for (uint i = 0u; i < SCAN_ITEMS_PER_THREAD; ++i) {
-        const uint      gid  = base + i;
-        const SCAN_TYPE item = gid < n ? load_value(gid, n, g_source, g_shared_rows, g_max_per_row, g_chunk_counter,
-                                                    g_ranges)
-                                       : scan_identity();
-        aggregate            = scan_op(aggregate, item);
+        aggregate = scan_op(aggregate, s_exchange[LM_ADDR(tid * SCAN_ITEMS_PER_THREAD + i)]);
     }
+#else
+    const uint      gid       = tile_base + tid;
+    const SCAN_TYPE aggregate = gid < n ? load_value(gid, n, g_source, g_shared_rows, g_max_per_row, g_chunk_counter,
+                                                     g_ranges)
+                                        : scan_identity();
+#endif
 
     SCAN_TYPE block_aggregate;
     (void) spla_assign_block_scan_scalar(partials, aggregate, &block_aggregate, SCAN_BLOCK_SIZE, tid);
@@ -919,39 +937,86 @@ __kernel void assign_combine_blocks_propagate(__global SCAN_TYPE*       g_output
                                               const uint                n,
                                               const uint                active_rows) {
     __local SCAN_TYPE partials[LM_SIZE(SCAN_BLOCK_SIZE + 1u)];
+#if SCAN_ITEMS_PER_THREAD > 1u
+    __local SCAN_TYPE s_exchange[LM_SIZE(SCAN_BLOCK_SIZE * SCAN_ITEMS_PER_THREAD)];
+#endif
 
-    const uint      tid   = (uint) get_local_id(0);
-    const uint      block = (uint) get_group_id(0);
-    const uint      base  = block * SCAN_BLOCK_SIZE * SCAN_ITEMS_PER_THREAD + tid * SCAN_ITEMS_PER_THREAD;
-    const SCAN_TYPE carry = (get_num_groups(0) == 1u) ? scan_identity() : g_carry[block];
+    const uint      tid       = (uint) get_local_id(0);
+    const uint      block     = (uint) get_group_id(0);
+    const uint      tile_base = block * SCAN_BLOCK_SIZE * SCAN_ITEMS_PER_THREAD;
+    const SCAN_TYPE carry     = (get_num_groups(0) == 1u) ? scan_identity() : g_carry[block];
     SCAN_TYPE       items[SCAN_ITEMS_PER_THREAD];
 
-    SCAN_TYPE aggregate = scan_identity();
+    /* Coalesced striped global load -> SLM transpose -> blocked register order. */
+#if SCAN_ITEMS_PER_THREAD > 1u
+    _Pragma("unroll")
     for (uint i = 0u; i < SCAN_ITEMS_PER_THREAD; ++i) {
-        const uint gid = base + i;
-        items[i]       = gid < n ? load_value(gid, active_rows, g_output, g_shared_rows, g_max_per_row,
-                                              g_chunk_counter, g_ranges)
-                                 : scan_identity();
-        aggregate      = scan_op(aggregate, items[i]);
+        const uint local_idx = tid + i * SCAN_BLOCK_SIZE;
+        const uint gid       = tile_base + local_idx;
+        s_exchange[LM_ADDR(local_idx)] =
+                gid < n ? load_value(gid, active_rows, g_output, g_shared_rows, g_max_per_row, g_chunk_counter,
+                                     g_ranges)
+                        : scan_identity();
     }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    SCAN_TYPE aggregate = scan_identity();
+    _Pragma("unroll")
+    for (uint i = 0u; i < SCAN_ITEMS_PER_THREAD; ++i) {
+        items[i]  = s_exchange[LM_ADDR(tid * SCAN_ITEMS_PER_THREAD + i)];
+        aggregate = scan_op(aggregate, items[i]);
+    }
+#else
+    const uint gid = tile_base + tid;
+    items[0]       = gid < n ? load_value(gid, active_rows, g_output, g_shared_rows, g_max_per_row, g_chunk_counter,
+                                          g_ranges)
+                             : scan_identity();
+    SCAN_TYPE aggregate = items[0];
+#endif
 
     const SCAN_TYPE local_exclusive = spla_assign_block_scan_scalar(partials, aggregate, 0, SCAN_BLOCK_SIZE, tid);
     const SCAN_TYPE thread_prefix   = (get_num_groups(0) == 1u) ? local_exclusive : scan_op(carry, local_exclusive);
 
+#if SCAN_ITEMS_PER_THREAD > 1u
+    /* Ensure all threads finished reading s_exchange before transposing outputs back to striped order. */
+    barrier(CLK_LOCAL_MEM_FENCE);
     SCAN_TYPE prefix = thread_prefix;
+    _Pragma("unroll")
     for (uint i = 0u; i < SCAN_ITEMS_PER_THREAD; ++i) {
-        const uint gid = base + i;
-        if (gid < n) {
 #if STORE_KIND == 3
-            g_output[gid] = prefix;
+        s_exchange[LM_ADDR(tid * SCAN_ITEMS_PER_THREAD + i)] = prefix;
 #else
-            const SCAN_TYPE value = scan_op(prefix, items[i]);
+        s_exchange[LM_ADDR(tid * SCAN_ITEMS_PER_THREAD + i)] = scan_op(prefix, items[i]);
+#endif
+        prefix = scan_op(prefix, items[i]);
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    _Pragma("unroll")
+    for (uint i = 0u; i < SCAN_ITEMS_PER_THREAD; ++i) {
+        const uint local_idx = tid + i * SCAN_BLOCK_SIZE;
+        const uint gid       = tile_base + local_idx;
+        if (gid < n) {
+            const SCAN_TYPE value = s_exchange[LM_ADDR(local_idx)];
+#if STORE_KIND == 3
+            g_output[gid] = value;
+#else
             consume_value(gid, value, active_rows, g_output, g_shared_rows, g_max_per_row, g_chunk_counter, g_ranges,
                           g_per_block_offsets, g_counters);
 #endif
-            prefix = scan_op(prefix, items[i]);
         }
     }
+#else
+    if (gid < n) {
+#if STORE_KIND == 3
+        g_output[gid] = thread_prefix;
+#else
+        const SCAN_TYPE value = scan_op(thread_prefix, items[0]);
+        consume_value(gid, value, active_rows, g_output, g_shared_rows, g_max_per_row, g_chunk_counter, g_ranges,
+                      g_per_block_offsets, g_counters);
+#endif
+    }
+#endif
 }
 
 

@@ -81,10 +81,36 @@ namespace spla {
                 return local_dummy;
             }
 
+            static inline uint assign_scan_items_per_thread(AssignScanValue value) {
+                switch (value) {
+                    case AssignScanValue::Range:
+                        return 15u;
+                    case AssignScanValue::UInt:
+                        return 15u;
+                    case AssignScanValue::ULong:
+                        return 8u;
+                }
+                return 1u;
+            }
+
+            static inline std::size_t assign_scan_local_bytes(uint block_size,
+                                                              uint items_per_thread,
+                                                              uint value_bytes) {
+                const std::size_t partials = static_cast<std::size_t>(block_size + 1u + 8u) * value_bytes;
+                const std::size_t exchange =
+                        items_per_thread > 1u
+                                ? static_cast<std::size_t>(block_size * items_per_thread +
+                                                           (block_size * items_per_thread) / 16u + 8u) *
+                                          value_bytes
+                                : 0u;
+                return partials + exchange;
+            }
+
             static inline std::shared_ptr<CLProgram> assign_scan_program(const AssignScanPlan& plan,
                                                                          int                   load_kind,
                                                                          int                   store_kind,
-                                                                         uint                  block_size) {
+                                                                         uint                  block_size,
+                                                                         uint                  items_per_thread) {
                 CLAccelerator*   accelerator = get_acc_cl();
                 CLProgramBuilder builder;
 
@@ -97,7 +123,7 @@ namespace spla {
                         .add_define("LOAD_KIND", load_kind)
                         .add_define("STORE_KIND", store_kind)
                         .add_define("SCAN_BLOCK_SIZE", static_cast<int>(block_size))
-                        .add_define("SCAN_ITEMS_PER_THREAD", static_cast<int>(plan.items_per_thread))
+                        .add_define("SCAN_ITEMS_PER_THREAD", static_cast<int>(items_per_thread))
                         .add_define("LM_NUM_MEM_BANKS", static_cast<int>(accelerator->get_num_of_mem_banks()))
                         .add_define("CASE_BITS", static_cast<int>(plan.case_bits))
                         .add_define("CASE_NUM", static_cast<int>(plan.case_num))
@@ -138,12 +164,11 @@ namespace spla {
                 }
 
                 const uint        block_size       = plan.value == AssignScanValue::Range ? 128u : 256u;
-                const uint        items_per_thread = plan.value == AssignScanValue::Range ? 15u : 1u;
+                const uint        items_per_thread = assign_scan_items_per_thread(plan.value);
                 const uint        tile_size        = block_size * items_per_thread;
                 const uint        groups           = div_up(n, tile_size);
                 const uint        value_bytes      = assign_scan_value_bytes(plan.value);
-                const std::size_t local_bytes =
-                        static_cast<std::size_t>(2u) * 2u * block_size * value_bytes;
+                const std::size_t local_bytes      = assign_scan_local_bytes(block_size, items_per_thread, value_bytes);
                 if (local_bytes > accelerator->get_max_local_mem()) {
                     return Status::CompilationError;
                 }
@@ -163,7 +188,7 @@ namespace spla {
                 const cl::Buffer& g_counter  = dummy;
                 const cl::Buffer& g_offsets  = dummy;
                 const cl::Buffer& g_counters = dummy;
-                auto              program    = assign_scan_program(plan, 3, 3, block_size);
+                auto              program    = assign_scan_program(plan, 3, 3, block_size, items_per_thread);
 
                 if (groups == 1u) {
                     cl::Kernel kernel = program->make_kernel("assign_combine_blocks_propagate");
@@ -260,12 +285,11 @@ namespace spla {
                 }
 
                 const uint        block_size       = plan.value == AssignScanValue::Range ? 128u : 256u;
-                const uint        items_per_thread = plan.value == AssignScanValue::Range ? 15u : 1u;
+                const uint        items_per_thread = assign_scan_items_per_thread(plan.value);
                 const uint        tile_size        = block_size * items_per_thread;
                 const uint        groups           = div_up(n, tile_size);
                 const uint        value_bytes      = assign_scan_value_bytes(plan.value);
-                const std::size_t local_bytes =
-                        static_cast<std::size_t>(2u) * 2u * block_size * value_bytes;
+                const std::size_t local_bytes      = assign_scan_local_bytes(block_size, items_per_thread, value_bytes);
                 if (local_bytes > accelerator->get_max_local_mem()) {
                     return Status::CompilationError;
                 }
@@ -299,7 +323,7 @@ namespace spla {
 
                 cl::Buffer        local_dummy;
                 const cl::Buffer& dummy   = assign_scan_resolve_dummy(queue, dummy_override, local_dummy);
-                auto              program = assign_scan_program(plan, load_kind, store_kind, block_size);
+                auto              program = assign_scan_program(plan, load_kind, store_kind, block_size, items_per_thread);
 
                 if (groups == 1u) {
                     cl::Kernel apply = program->make_kernel("assign_combine_blocks_propagate");
