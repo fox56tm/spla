@@ -1956,43 +1956,62 @@ __kernel void radix_sort_local(__global const uint* g_keys,
     const uint ngroups = get_num_groups(0);
     const uint lid     = get_local_id(0);
 
-    __local uint s_mask[BLOCK_SIZE];
-    __local uint s_offsets[BLOCK_SIZE];
+    __local struct {
+        union {
+            ushort digit_counters[SPLA_BLOCK_RADIX_PADDED_COUNTER_LANES][BLOCK_SIZE][SPLA_BLOCK_RADIX_PACKING_RATIO];
+            uint   raking_grid[BLOCK_SIZE][SPLA_BLOCK_RADIX_RAKING_SEGMENT];
+        } aliasable;
+        uint scan_storage[LM_SIZE(BLOCK_SIZE + 1u)];
+    } s_radix;
 
-    s_mask[lid] = gid < n ? (g_keys[gid] >> shift) & BITS_MASK : 0;
+    _Pragma("unroll")
+    for (uint lane = 0u; lane < SPLA_BLOCK_RADIX_RAKING_SEGMENT; ++lane) {
+        s_radix.aliasable.raking_grid[lid][lane] = 0u;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
 
-    for (uint slot = 0; slot < BITS_VALS; slot += 1) {
-        barrier(CLK_LOCAL_MEM_FENCE);
+    uint digit = 0u;
+    uint lane  = 0u;
+    uint sub   = 0u;
+    if (gid < n) {
+        digit                                                = (g_keys[gid] >> shift) & BITS_MASK;
+        lane                                                 = digit & (SPLA_BLOCK_RADIX_COUNTER_LANES - 1u);
+        sub                                                  = digit >> SPLA_BLOCK_RADIX_COUNTER_LANES_LOG;
+        s_radix.aliasable.digit_counters[lane][lid][sub]     = 1u;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
 
-        uint process_bit = 0;
+    uint raking_partial = 0u;
+    _Pragma("unroll")
+    for (uint l = 0u; l < SPLA_BLOCK_RADIX_RAKING_SEGMENT; ++l) {
+        raking_partial += s_radix.aliasable.raking_grid[lid][l];
+    }
 
-        if (gid < n) {
-            process_bit = s_mask[lid] == slot ? 1 : 0;
-        }
+    uint block_aggregate   = 0u;
+    uint exclusive_partial = spla_block_scan_sum_uint_scalar(
+            s_radix.scan_storage, raking_partial, &block_aggregate, BLOCK_SIZE, lid);
+    exclusive_partial += (block_aggregate & 0xffffu) << 16u;
 
-        s_offsets[lid] = process_bit;
+    _Pragma("unroll")
+    for (uint l = 0u; l < SPLA_BLOCK_RADIX_RAKING_SEGMENT; ++l) {
+        const uint val                           = s_radix.aliasable.raking_grid[lid][l];
+        s_radix.aliasable.raking_grid[lid][l]    = exclusive_partial;
+        exclusive_partial                       += val;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
 
-        for (uint offset = 1; offset < BLOCK_SIZE; offset *= 2) {
-            barrier(CLK_LOCAL_MEM_FENCE);
-            uint value = s_offsets[lid];
+    if (lid < BITS_VALS) {
+        const uint active_in_block = min((uint) BLOCK_SIZE, n - gpid * (uint) BLOCK_SIZE);
+        const uint start           = (uint) s_radix.aliasable.digit_counters[lid & 7u][0u][lid >> 3u];
+        const uint next_start      = (lid == (BITS_VALS - 1u))
+                                             ? active_in_block
+                                             : (uint) s_radix.aliasable.digit_counters[(lid + 1u) & 7u][0u][(lid + 1u) >> 3u];
+        g_blocks_size[lid * ngroups + gpid] = next_start - start;
+    }
 
-            if (offset <= lid) {
-                value += s_offsets[lid - offset];
-            }
-
-            barrier(CLK_LOCAL_MEM_FENCE);
-            s_offsets[lid] = value;
-        }
-
-        barrier(CLK_LOCAL_MEM_FENCE);
-
-        if (gid < n && process_bit) {
-            g_offsets[gid] = s_offsets[lid] - 1;
-        }
-
-        if (lid == 0) {
-            g_blocks_size[slot * ngroups + gpid] = s_offsets[BLOCK_SIZE - 1];
-        }
+    if (gid < n) {
+        g_offsets[gid] = (uint) s_radix.aliasable.digit_counters[lane][lid][sub] -
+                         (uint) s_radix.aliasable.digit_counters[lane][0u][sub];
     }
 }
 

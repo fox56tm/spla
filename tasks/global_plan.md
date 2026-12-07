@@ -55,7 +55,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T46 | #319 | OpenCL mxm: fix MergeGeneralized blocked indexing and cap initial chunk pool | [done #319] |
 | T47 | #324 | OpenCL mxm: optimize merge_max_chunks and block_scan subgroups | [done #324] |
 | T48 | #325 | OpenCL primitives: consolidate block_scan into prefix_sum and refactor mxm_assign_combine_blocks | [done #325] |
-| T49 | #326 | OpenCL primitives: consolidate block_radix_sort into sort_radix and reuse in cl_sort_by_key | [pending] |
+| T49 | #326 | OpenCL primitives: consolidate block_radix_sort into sort_radix and reuse in cl_sort_by_key | [done #326] |
 | T50 | #327 | OpenCL primitives: extend reduce.cl with subgroup/barrier-safe warp reduction and share with mxm_helper_functions | [pending] |
 
 ## Dependencies

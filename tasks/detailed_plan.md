@@ -2,7 +2,7 @@
 
 ## Subtasks
 
-### S1: Consolidate `block_radix_sort.cl` into `sort_radix.cl`
+### S1: Consolidate `block_radix_sort.cl` into `sort_radix.cl` [done 48000420]
 
 **Code:**
 - `src/opencl/kernels/sort_radix.cl`:
@@ -23,7 +23,7 @@
 **Spec:**
 - Preserve all existing `SPLA_DEFINE_BLOCK_RADIX_SORT*` macro signatures and `mxm` caller behavior.
 
-### S2: Refactor `radix_sort_local` and `cl_sort_by_key_radix` to use 4-bit `ScanCounters`
+### S2: Refactor `radix_sort_local` and `cl_sort_by_key_radix` to use 4-bit `ScanCounters` [done 7d5c1dd8]
 
 **Code:**
 - `src/opencl/kernels/sort_radix.cl`:

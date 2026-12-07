@@ -27,6 +27,10 @@
 
 #include "test_common.hpp"
 #include <gtest/gtest.h>
+#include <spla.hpp>
+
+#include <opencl/cl_alloc_linear.hpp>
+#include <opencl/cl_sort_by_key.hpp>
 
 #define CL_HPP_MINIMUM_OPENCL_VERSION 120
 #define CL_HPP_TARGET_OPENCL_VERSION  120
@@ -435,4 +439,55 @@ TEST(opencl, reduce_by_key_small) {
     }
 }
 
-SPLA_GTEST_MAIN
+TEST(opencl, radix_sort_by_key) {
+    auto* library = spla::Library::get();
+    if (library->get_accelerator() == nullptr &&
+        library->set_accelerator(spla::AcceleratorType::OpenCL) != spla::Status::Ok) {
+        GTEST_SKIP() << "No OpenCL accelerator";
+    }
+
+    auto*               accelerator = spla::get_acc_cl();
+    auto&               queue       = accelerator->get_queue_default();
+    spla::CLAllocLinear allocator(16u * 1024u * 1024u);
+
+    for (const spla::uint n : {1000u, 40000u}) {
+        std::vector<spla::uint> keys(n);
+        std::vector<int>        values(n);
+        for (spla::uint i = 0u; i < n; ++i) {
+            keys[i]   = (n - 1u - i) * 7u + (i % 5u);
+            values[i] = static_cast<int>(i);
+        }
+
+        cl::Buffer cl_keys(accelerator->get_context(), CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
+                           n * sizeof(spla::uint), keys.data());
+        cl::Buffer cl_values(accelerator->get_context(), CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
+                             n * sizeof(int), values.data());
+
+        const spla::uint max_key = *std::max_element(keys.begin(), keys.end());
+        spla::cl_sort_by_key_radix<int>(queue, cl_keys, cl_values, n, &allocator, max_key);
+
+        cl::Buffer host_keys(accelerator->get_context(), CL_MEM_WRITE_ONLY | CL_MEM_HOST_READ_ONLY,
+                             n * sizeof(spla::uint));
+        cl::Buffer host_values(accelerator->get_context(), CL_MEM_WRITE_ONLY | CL_MEM_HOST_READ_ONLY,
+                               n * sizeof(int));
+        queue.enqueueCopyBuffer(cl_keys, host_keys, 0, 0, n * sizeof(spla::uint));
+        queue.enqueueCopyBuffer(cl_values, host_values, 0, 0, n * sizeof(int));
+
+        std::vector<spla::uint> out_keys(n);
+        std::vector<int>        out_values(n);
+        queue.enqueueReadBuffer(host_keys, CL_TRUE, 0, n * sizeof(spla::uint), out_keys.data());
+        queue.enqueueReadBuffer(host_values, CL_TRUE, 0, n * sizeof(int), out_values.data());
+
+        for (spla::uint i = 0u; i < n; ++i) {
+            if (i > 0u) {
+                ASSERT_LE(out_keys[i - 1u], out_keys[i]) << "n=" << n << " i=" << i;
+            }
+            const spla::uint orig_idx = static_cast<spla::uint>(out_values[i]);
+            ASSERT_LT(orig_idx, n);
+            ASSERT_EQ(out_keys[i], keys[orig_idx]) << "n=" << n << " i=" << i;
+        }
+        allocator.free_all();
+    }
+}
+
+SPLA_GTEST_MAIN_WITH_FINALIZE
