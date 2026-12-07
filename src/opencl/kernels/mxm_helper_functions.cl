@@ -30,6 +30,7 @@
 
 #include "common_def.cl"
 #include "common_func.cl"
+#include "reduce.cl"
 
 #ifndef UPDATE_VALUE_TYPE
     #define UPDATE_VALUE_TYPE uint
@@ -110,49 +111,14 @@ static inline void spla_mxm_atomic_max_local(__local UPDATE_VALUE_TYPE* sv, cons
 
 #define MXM_WARP_SIZE 32u
 
-static inline UPDATE_VALUE_TYPE spla_mxm_warp_reduce_min(const UPDATE_VALUE_TYPE             value,
-                                                         volatile __local UPDATE_VALUE_TYPE* scratch) {
-    const uint local_id = (uint) get_local_id(0);
-    const uint lane_id  = local_id % MXM_WARP_SIZE;
-    const uint base     = local_id - lane_id;
+#define SPLA_MXM_MIN_OP(a, b) min((a), (b))
+#define SPLA_MXM_MAX_OP(a, b) max((a), (b))
 
-    scratch[LM_ADDR(local_id)] = value;
-    barrier(CLK_LOCAL_MEM_FENCE);
+SPLA_DEFINE_WARP_REDUCE(spla_mxm_warp_reduce_min, UPDATE_VALUE_TYPE, SPLA_MXM_MIN_OP, sub_group_reduce_min, MXM_WARP_SIZE)
+SPLA_DEFINE_WARP_REDUCE(spla_mxm_warp_reduce_max, UPDATE_VALUE_TYPE, SPLA_MXM_MAX_OP, sub_group_reduce_max, MXM_WARP_SIZE)
 
-    UPDATE_VALUE_TYPE reduced = value;
-    for (uint offset = 1u; offset < MXM_WARP_SIZE; offset <<= 1u) {
-        if (lane_id + offset < MXM_WARP_SIZE) {
-            reduced = min(reduced, scratch[LM_ADDR(local_id + offset)]);
-        }
-        barrier(CLK_LOCAL_MEM_FENCE);
-        scratch[LM_ADDR(local_id)] = reduced;
-        barrier(CLK_LOCAL_MEM_FENCE);
-    }
-
-    return scratch[LM_ADDR(base)];
-}
-
-static inline UPDATE_VALUE_TYPE spla_mxm_warp_reduce_max(const UPDATE_VALUE_TYPE             value,
-                                                         volatile __local UPDATE_VALUE_TYPE* scratch) {
-    const uint local_id = (uint) get_local_id(0);
-    const uint lane_id  = local_id % MXM_WARP_SIZE;
-    const uint base     = local_id - lane_id;
-
-    scratch[LM_ADDR(local_id)] = value;
-    barrier(CLK_LOCAL_MEM_FENCE);
-
-    UPDATE_VALUE_TYPE reduced = value;
-    for (uint offset = 1u; offset < MXM_WARP_SIZE; offset <<= 1u) {
-        if (lane_id + offset < MXM_WARP_SIZE) {
-            reduced = max(reduced, scratch[LM_ADDR(local_id + offset)]);
-        }
-        barrier(CLK_LOCAL_MEM_FENCE);
-        scratch[LM_ADDR(local_id)] = reduced;
-        barrier(CLK_LOCAL_MEM_FENCE);
-    }
-
-    return scratch[LM_ADDR(base)];
-}
+#undef SPLA_MXM_MAX_OP
+#undef SPLA_MXM_MIN_OP
 
 static inline void spla_mxm_update_min_value_global(__global UPDATE_VALUE_TYPE*         sv,
                                                     const UPDATE_VALUE_TYPE             value,

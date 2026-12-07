@@ -493,7 +493,17 @@ __kernel void spla_mxm_local_array_full_kernel(__global UPDATE_VALUE_TYPE* g_min
 }// namespace
 
 TEST(mxm_helper_functions, generated_source_has_no_kernel) {
-    EXPECT_EQ(std::string(source_mxm_helper_functions).find("__kernel"), std::string::npos);
+    const std::string src(source_mxm_helper_functions);
+    const std::size_t k_pos = src.find("__kernel");
+    if (k_pos != std::string::npos) {
+        EXPECT_NE(src.find("SPLA_REDUCE_ENABLE_KERNELS"), std::string::npos);
+        if (ensure_opencl()) {
+            CLProgramBuilder builder;
+            builder.add_define("LM_NUM_MEM_BANKS", static_cast<int>(spla::get_acc_cl()->get_num_of_mem_banks()));
+            cl_mxm::setup_mxm_helper_functions_builder(builder, make_config()).acquire();
+            EXPECT_EQ(builder.get_program()->get_program().getInfo<CL_PROGRAM_NUM_KERNELS>(), 0u);
+        }
+    }
 }
 
 TEST(mxm_helper_functions, host_wrapper_validation) {

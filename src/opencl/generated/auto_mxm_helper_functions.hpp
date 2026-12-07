@@ -70,6 +70,123 @@ uint lower_bound_local(const uint          x,
     }
     return first;
 }
+#ifndef SPLA_REDUCE_CL
+#define SPLA_REDUCE_CL
+
+
+#if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
+    #ifdef cl_khr_subgroups
+        #pragma OPENCL EXTENSION cl_khr_subgroups : enable
+    #endif
+#endif
+
+#if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
+
+    // Warp-wide reduction using cl_khr_subgroups (0 barriers when sg_size >= warp_size,
+    // 1 barrier to combine subgroup leaders in SLM when sg_size < warp_size).
+    #define SPLA_DEFINE_WARP_REDUCE(name, type, op, sg_reduce, warp_size) \
+        static inline type name(const type value, volatile __local type* scratch) { \
+            const uint sg_size = get_sub_group_size(); \
+            const type sg_val  = sg_reduce(value); \
+            if (sg_size >= (warp_size)) { \
+                return sg_val; \
+            } \
+            const uint local_id     = (uint) get_local_id(0); \
+            const uint lane_id      = local_id % (warp_size); \
+            const uint warp_id      = local_id / (warp_size); \
+            const uint sg_lid       = get_sub_group_local_id(); \
+            const uint sgs_per_warp = (warp_size) / sg_size; \
+            const uint sg_in_warp   = lane_id / sg_size; \
+            if (sg_lid == 0u) { \
+                scratch[LM_ADDR(warp_id * sgs_per_warp + sg_in_warp)] = sg_val; \
+            } \
+            barrier(CLK_LOCAL_MEM_FENCE); \
+            type reduced = scratch[LM_ADDR(warp_id * sgs_per_warp)]; \
+            for (uint s = 1u; s < sgs_per_warp; ++s) { \
+                reduced = op(reduced, scratch[LM_ADDR(warp_id * sgs_per_warp + s)]); \
+            } \
+            return reduced; \
+        }
+
+#else
+
+    // Barrier-safe SLM butterfly warp reduction fallback for OpenCL 1.2.
+    #define SPLA_DEFINE_WARP_REDUCE(name, type, op, sg_reduce, warp_size) \
+        static inline type name(const type value, volatile __local type* scratch) { \
+            const uint local_id = (uint) get_local_id(0); \
+            const uint lane_id  = local_id % (warp_size); \
+            const uint base     = local_id - lane_id; \
+            scratch[LM_ADDR(local_id)] = value; \
+            barrier(CLK_LOCAL_MEM_FENCE); \
+            type reduced = value; \
+            for (uint offset = 1u; offset < (warp_size); offset <<= 1u) { \
+                if (lane_id + offset < (warp_size)) { \
+                    reduced = op(reduced, scratch[LM_ADDR(local_id + offset)]); \
+                } \
+                barrier(CLK_LOCAL_MEM_FENCE); \
+                scratch[LM_ADDR(local_id)] = reduced; \
+                barrier(CLK_LOCAL_MEM_FENCE); \
+            } \
+            return scratch[LM_ADDR(base)]; \
+        }
+
+#endif
+
+#if defined(SPLA_REDUCE_ENABLE_KERNELS) && (SPLA_REDUCE_ENABLE_KERNELS == 1)
+
+// Barrier-safe tree reduction in local memory.
+void reduction_group(uint                   block_size,
+                     uint                   lid,
+                     volatile __local TYPE* s_sum) {
+    if (BLOCK_SIZE >= block_size) {
+        if (lid < (block_size / 2)) {
+            s_sum[lid] = OP_BINARY(s_sum[lid], s_sum[lid + (block_size / 2)]);
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+}
+
+__kernel void reduce(__global const TYPE* g_vec,
+                     __global TYPE*       g_sum,
+                     const TYPE           init,
+                     const uint           n) {
+    const uint gid   = get_group_id(0);
+    const uint gsize = get_global_size(0);
+    const uint lsize = get_local_size(0);
+    const uint lid   = get_local_id(0);
+
+    __local TYPE s_sum[BLOCK_SIZE];
+    TYPE         sum = init;
+
+    const uint gstart = gid * lsize;
+
+    for (uint i = gstart + lid; i < n; i += gsize) {
+        sum = OP_BINARY(sum, g_vec[i]);
+    }
+
+    s_sum[lid] = sum;
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    reduction_group(1024, lid, s_sum);
+    reduction_group(512, lid, s_sum);
+    reduction_group(256, lid, s_sum);
+    reduction_group(128, lid, s_sum);
+    reduction_group(64, lid, s_sum);
+    reduction_group(32, lid, s_sum);
+    reduction_group(16, lid, s_sum);
+    reduction_group(8, lid, s_sum);
+    reduction_group(4, lid, s_sum);
+    reduction_group(2, lid, s_sum);
+
+    if (lid == 0) {
+        g_sum[gid] = s_sum[0];
+    }
+}
+
+#endif
+
+#endif
+
 #ifndef UPDATE_VALUE_TYPE
     #define UPDATE_VALUE_TYPE uint
 #endif
@@ -149,49 +266,14 @@ static inline void spla_mxm_atomic_max_local(__local UPDATE_VALUE_TYPE* sv, cons
 
 #define MXM_WARP_SIZE 32u
 
-static inline UPDATE_VALUE_TYPE spla_mxm_warp_reduce_min(const UPDATE_VALUE_TYPE             value,
-                                                         volatile __local UPDATE_VALUE_TYPE* scratch) {
-    const uint local_id = (uint) get_local_id(0);
-    const uint lane_id  = local_id % MXM_WARP_SIZE;
-    const uint base     = local_id - lane_id;
+#define SPLA_MXM_MIN_OP(a, b) min((a), (b))
+#define SPLA_MXM_MAX_OP(a, b) max((a), (b))
 
-    scratch[LM_ADDR(local_id)] = value;
-    barrier(CLK_LOCAL_MEM_FENCE);
+SPLA_DEFINE_WARP_REDUCE(spla_mxm_warp_reduce_min, UPDATE_VALUE_TYPE, SPLA_MXM_MIN_OP, sub_group_reduce_min, MXM_WARP_SIZE)
+SPLA_DEFINE_WARP_REDUCE(spla_mxm_warp_reduce_max, UPDATE_VALUE_TYPE, SPLA_MXM_MAX_OP, sub_group_reduce_max, MXM_WARP_SIZE)
 
-    UPDATE_VALUE_TYPE reduced = value;
-    for (uint offset = 1u; offset < MXM_WARP_SIZE; offset <<= 1u) {
-        if (lane_id + offset < MXM_WARP_SIZE) {
-            reduced = min(reduced, scratch[LM_ADDR(local_id + offset)]);
-        }
-        barrier(CLK_LOCAL_MEM_FENCE);
-        scratch[LM_ADDR(local_id)] = reduced;
-        barrier(CLK_LOCAL_MEM_FENCE);
-    }
-
-    return scratch[LM_ADDR(base)];
-}
-
-static inline UPDATE_VALUE_TYPE spla_mxm_warp_reduce_max(const UPDATE_VALUE_TYPE             value,
-                                                         volatile __local UPDATE_VALUE_TYPE* scratch) {
-    const uint local_id = (uint) get_local_id(0);
-    const uint lane_id  = local_id % MXM_WARP_SIZE;
-    const uint base     = local_id - lane_id;
-
-    scratch[LM_ADDR(local_id)] = value;
-    barrier(CLK_LOCAL_MEM_FENCE);
-
-    UPDATE_VALUE_TYPE reduced = value;
-    for (uint offset = 1u; offset < MXM_WARP_SIZE; offset <<= 1u) {
-        if (lane_id + offset < MXM_WARP_SIZE) {
-            reduced = max(reduced, scratch[LM_ADDR(local_id + offset)]);
-        }
-        barrier(CLK_LOCAL_MEM_FENCE);
-        scratch[LM_ADDR(local_id)] = reduced;
-        barrier(CLK_LOCAL_MEM_FENCE);
-    }
-
-    return scratch[LM_ADDR(base)];
-}
+#undef SPLA_MXM_MAX_OP
+#undef SPLA_MXM_MIN_OP
 
 static inline void spla_mxm_update_min_value_global(__global UPDATE_VALUE_TYPE*         sv,
                                                     const UPDATE_VALUE_TYPE             value,

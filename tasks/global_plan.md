@@ -56,7 +56,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T47 | #324 | OpenCL mxm: optimize merge_max_chunks and block_scan subgroups | [done #324] |
 | T48 | #325 | OpenCL primitives: consolidate block_scan into prefix_sum and refactor mxm_assign_combine_blocks | [done #325] |
 | T49 | #326 | OpenCL primitives: consolidate block_radix_sort into sort_radix and reuse in cl_sort_by_key | [done #326] |
-| T50 | #327 | OpenCL primitives: extend reduce.cl with subgroup/barrier-safe warp reduction and share with mxm_helper_functions | [pending] |
+| T50 | #327 | OpenCL primitives: extend reduce.cl with subgroup/barrier-safe warp reduction and share with mxm_helper_functions | [done #327] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
