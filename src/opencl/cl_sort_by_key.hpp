@@ -113,6 +113,9 @@ namespace spla {
                 .add_define("BLOCK_SIZE", block_size)
                 .add_define("BITS_VALS", BITS_VALS)
                 .add_define("BITS_MASK", BITS_MASK)
+                .add_define("WARP_SIZE", cl_acc->get_wave_size())
+                .add_define("LM_NUM_MEM_BANKS", cl_acc->get_num_of_mem_banks())
+                .add_define("SPLA_SORT_RADIX_ENABLE_KERNELS", 1)
                 .add_type("TYPE", get_ttype<T>().template as<Type>())
                 .set_source(source_sort_radix)
                 .acquire();

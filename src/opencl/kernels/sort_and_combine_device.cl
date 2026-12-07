@@ -1,7 +1,7 @@
 #ifndef SPLA_SORT_AND_COMBINE_DEVICE_CL
 #define SPLA_SORT_AND_COMBINE_DEVICE_CL
 
-#include "block_radix_sort.cl"
+#include "sort_radix.cl"
 #include "common_func.cl"
 
 #if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)

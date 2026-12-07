@@ -91,7 +91,7 @@
 #define CHUNK_INDEX_BITS 32u
 
 #include "common_func.cl"
-#include "block_radix_sort.cl"
+#include "sort_radix.cl"
 #include "prefix_sum.cl"
 #include "chunk.cl"
 #include "work_distribution.cl"
