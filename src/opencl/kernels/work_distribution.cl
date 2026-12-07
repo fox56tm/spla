@@ -27,7 +27,7 @@
 
 #include "common_def.cl"
 #include "common_func.cl"
-#include "block_scan.cl"
+#include "prefix_sum.cl"
 
 #ifndef WD_INT_MIN
 #define WD_INT_MIN SPLA_INT_MIN

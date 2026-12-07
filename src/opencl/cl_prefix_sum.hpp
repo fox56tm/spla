@@ -37,6 +37,10 @@ namespace spla {
 
     template<typename T>
     void cl_exclusive_scan(cl::CommandQueue& queue, cl::Buffer& values, uint n, const ref_ptr<TOpBinary<T, T, T>>& op, CLAlloc* tmp_alloc) {
+        if (n == 0) {
+            return;
+        }
+
         auto*      cl_acc           = get_acc_cl();
         const uint block_size       = std::min(cl_acc->get_max_wgs(), uint(256));
         const uint values_per_block = block_size * 2;
@@ -51,14 +55,15 @@ namespace spla {
         builder.set_name("prefix_sum")
                 .add_type("TYPE", get_ttype<T>().template as<Type>())
                 .add_define("BLOCK_SIZE", block_size)
+                .add_define("SPLA_PREFIX_SUM_ENABLE_KERNELS", 1)
                 .add_define("WARP_SIZE", cl_acc->get_wave_size())
                 .add_define("LM_NUM_MEM_BANKS", cl_acc->get_num_of_mem_banks())
                 .add_op("OP_BINARY", op.template as<OpBinary>())
                 .set_source(source_prefix_sum)
                 .acquire();
 
-        uint       n_groups_to_run = n / values_per_block + (n % values_per_block ? 1 : 0);
-        cl::Buffer cl_carry        = tmp_alloc->alloc(sizeof(T) * n_groups_to_run);
+        const uint n_groups_to_run = n / values_per_block + (n % values_per_block ? 1 : 0);
+        cl::Buffer cl_carry        = n_groups_to_run > 1 ? tmp_alloc->alloc(sizeof(T) * n_groups_to_run) : cl::Buffer();
 
         auto kernel_prescan = builder.make_kernel("prefix_sum_prescan_unroll");
         kernel_prescan.setArg(0, values);

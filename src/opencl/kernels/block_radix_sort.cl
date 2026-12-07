@@ -29,7 +29,7 @@
 #define SPLA_BLOCK_RADIX_SORT_CL
 
 #include "common_def.cl"
-#include "block_scan.cl"
+#include "prefix_sum.cl"
 
 #define SPLA_BLOCK_RADIX_BITS 4u
 #define SPLA_BLOCK_RADIX_DIGITS 16u

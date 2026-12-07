@@ -54,6 +54,9 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T45 | #318 | Fix nested conditional barriers and SLM OOB write in spla_mxm_merge_max_chunks_kernel | [done #318] |
 | T46 | #319 | OpenCL mxm: fix MergeGeneralized blocked indexing and cap initial chunk pool | [done #319] |
 | T47 | #324 | OpenCL mxm: optimize merge_max_chunks and block_scan subgroups | [done #324] |
+| T48 | #325 | OpenCL primitives: consolidate block_scan into prefix_sum and refactor mxm_assign_combine_blocks | [pending] |
+| T49 | #326 | OpenCL primitives: consolidate block_radix_sort into sort_radix and reuse in cl_sort_by_key | [pending] |
+| T50 | #327 | OpenCL primitives: extend reduce.cl with subgroup/barrier-safe warp reduction and share with mxm_helper_functions | [pending] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -208,6 +211,9 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T43 was completed on `feature/315-multi-segment-row-list-pointers` with `(315-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T44 was completed on `feature/316-merge-max-chunks-private-mem` with `(316-S<n>)` subtask commits and fast-forward merged into `mxm-opencl`; the final PR to `main` is opened only on explicit request.
 - T45 runs on `feature/318-fix-merge-max-chunks-barriers-slm` with `(318-S<n>)` subtask commits and fast-forward merges into `mxm-opencl`.
+- T48 runs on `feature/325-consolidate-block-scan-prefix-sum` with `(325-S<n>)` subtask commits and fast-forward merges into `mxm-opencl`.
+- T49 runs on `feature/326-consolidate-block-radix-sort-sort-radix` with `(326-S<n>)` subtask commits and fast-forward merges into `mxm-opencl`.
+- T50 runs on `feature/327-extend-reduce-warp-reduction` with `(327-S<n>)` subtask commits and fast-forward merges into `mxm-opencl`.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.

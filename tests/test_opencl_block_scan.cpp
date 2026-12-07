@@ -3,7 +3,7 @@
 #include <spla.hpp>
 
 #include <opencl/cl_block_scan.hpp>
-#include <opencl/generated/auto_block_scan.hpp>
+#include <opencl/generated/auto_prefix_sum.hpp>
 #include <opencl/generated/auto_work_distribution.hpp>
 
 #include <algorithm>
@@ -290,7 +290,7 @@ TEST(block_scan, subgroup_detection_and_program_builder) {
     queue.enqueueReadBuffer(out_buf, CL_TRUE, 0, sizeof(int), &has_subgroups_flag);
     EXPECT_EQ(has_subgroups_flag, accelerator->has_subgroups() ? 1 : 0);
 
-    const std::string block_scan_src = source_block_scan;
+    const std::string block_scan_src = source_prefix_sum;
     EXPECT_NE(block_scan_src.find("#ifdef cl_khr_subgroups"), std::string::npos);
 
     struct CLNameVersionProbe {
@@ -373,7 +373,7 @@ TEST(block_scan, subgroup_detection_and_program_builder) {
                 .add_define("BS_SIZE", static_cast<int>(scan_size))
                 .add_define("WARP_SIZE", static_cast<int>(accelerator->get_wave_size()))
                 .add_define("LM_NUM_MEM_BANKS", static_cast<int>(accelerator->get_num_of_mem_banks()))
-                .set_source(source_block_scan)
+                .set_source(source_prefix_sum)
                 .acquire();
 
         auto scan_kernel = scan_builder.make_kernel("spla_block_scan_sum_int_kernel");
@@ -422,7 +422,7 @@ TEST(block_scan, custom_op_subgroup_and_raking) {
         }
     }
 
-    const std::string kCustomSource = std::string(source_block_scan) + R"(
+    const std::string kCustomSource = std::string(source_prefix_sum) + R"(
 static inline ulong test_lane_max(const ulong a, const ulong b) {
     const uint ah = (uint) (a >> 32);
     const uint bh = (uint) (b >> 32);

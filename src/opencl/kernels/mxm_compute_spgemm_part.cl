@@ -143,7 +143,7 @@ typedef uint CspIndex;
 #define UPDATE_VALUE_COUNT 8u
 
 #include "a_row_storage.cl"
-#include "block_scan.cl"
+#include "prefix_sum.cl"
 #include "chunk.cl"
 #include "mxm_helper_functions.cl"
 #include "sort_and_combine_device.cl"

@@ -92,7 +92,7 @@
 
 #include "common_func.cl"
 #include "block_radix_sort.cl"
-#include "block_scan.cl"
+#include "prefix_sum.cl"
 #include "chunk.cl"
 #include "work_distribution.cl"
 #include "sort_and_combine_device.cl"
