@@ -509,7 +509,7 @@ static inline bool spla_chunk_alloc(const uint          count,
     if (worstcase_rem != 0) {
         *worstcase_rem -= (int)size;
     }
-    return *chunk_offset + size <= pool_bytes;
+    return (ulong) base + (ulong) prefix + (ulong) size <= (ulong) pool_bytes;
 }
 
 static inline ulong spla_chunk_pack_pointer(const uint segment, const uint offset) {
@@ -562,7 +562,7 @@ static inline bool spla_direct_chunk_alloc(__global uint*  chunk_alloc,
     const uint prefix = next_pointers ? CHUNK_PREFIX_BYTES : 0u;
     const uint base   = atomic_add(chunk_alloc, size);
     *chunk_offset     = base + prefix;
-    return *chunk_offset + size <= pool_bytes;
+    return (ulong) base + (ulong) prefix + (ulong) size <= (ulong) pool_bytes;
 }
 
 #if CHUNK_MULTI_SEGMENT
@@ -838,9 +838,10 @@ static inline __global const uchar* spla_chunk_select_const_segment(const uint s
                                 const uint    local_id) {                                 \
             (void) threads;                                                               \
             (void) local_id;                                                              \
-            const uint sg_id          = get_sub_group_id();                               \
-            const uint sg_lid         = get_sub_group_local_id();                         \
             const uint sg_size        = get_sub_group_size();                             \
+            const uint sg_log2        = 31u - (uint) clz(sg_size);                        \
+            const uint sg_id          = local_id >> sg_log2;                              \
+            const uint sg_lid         = local_id & (sg_size - 1u);                        \
             const uint num_sg         = get_num_sub_groups();                             \
             const type lane_exclusive = sg_scan_exc(input);                               \
             const type lane_inclusive = op(lane_exclusive, input);                        \
@@ -994,9 +995,10 @@ static inline __global const uchar* spla_chunk_select_const_segment(const uint s
                                 const uint    threads,                                                           \
                                 const uint    local_id) {                                                        \
             (void) threads;                                                                                      \
-            const uint sg_id      = get_sub_group_id();                                                          \
-            const uint sg_lid     = get_sub_group_local_id();                                                    \
             const uint sg_size    = get_sub_group_size();                                                        \
+            const uint sg_log2    = 31u - (uint) clz(sg_size);                                                   \
+            const uint sg_id      = local_id >> sg_log2;                                                         \
+            const uint sg_lid     = local_id & (sg_size - 1u);                                                   \
             const uint num_sg     = get_num_sub_groups();                                                        \
             const type thread_agg = input;                                                                       \
             SPLA_BLOCK_SCAN_INTRA_SUBGROUP(                                                                      \
@@ -1034,9 +1036,10 @@ static inline __global const uchar* spla_chunk_select_const_segment(const uint s
                 thread_agg = op(thread_agg, values[LM_ADDR(base + i)]);                                          \
             }                                                                                                    \
             barrier(CLK_LOCAL_MEM_FENCE);                                                                        \
-            const uint sg_id   = get_sub_group_id();                                                             \
-            const uint sg_lid  = get_sub_group_local_id();                                                       \
             const uint sg_size = get_sub_group_size();                                                           \
+            const uint sg_log2 = 31u - (uint) clz(sg_size);                                                      \
+            const uint sg_id   = local_id >> sg_log2;                                                            \
+            const uint sg_lid  = local_id & (sg_size - 1u);                                                      \
             const uint num_sg  = get_num_sub_groups();                                                           \
             SPLA_BLOCK_SCAN_INTRA_SUBGROUP(                                                                      \
                     type, partial, lane_exclusive, values, items, base, local_id, sg_lid, sg_size, op, identity) \
@@ -1088,9 +1091,10 @@ static inline __global const uchar* spla_chunk_select_const_segment(const uint s
                 thread_agg = op(thread_agg, values[LM_ADDR(base + i)]);                         \
             }                                                                                   \
             barrier(CLK_LOCAL_MEM_FENCE);                                                       \
-            const uint sg_id          = get_sub_group_id();                                     \
-            const uint sg_lid         = get_sub_group_local_id();                               \
             const uint sg_size        = get_sub_group_size();                                   \
+            const uint sg_log2        = 31u - (uint) clz(sg_size);                              \
+            const uint sg_id          = local_id >> sg_log2;                                    \
+            const uint sg_lid         = local_id & (sg_size - 1u);                              \
             const uint num_sg         = get_num_sub_groups();                                   \
             const type lane_exclusive = sg_scan_exc(thread_agg);                                \
             const type lane_inclusive = op(lane_exclusive, thread_agg);                         \
@@ -2182,9 +2186,10 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
     // 1) Intra-subgroup inclusive scan of SacEntry in scratch->scan.{states,indices,values}.
     // 2) Publish inclusive lane results and subgroup aggregates to scratch->scan.part_* across 1 barrier.
     // 3) Compute subgroup prefixes and block aggregate in registers, then scan per-thread entries[].
-    const uint sg_id   = get_sub_group_id();
-    const uint sg_lid  = get_sub_group_local_id();
     const uint sg_size = get_sub_group_size();
+    const uint sg_log2 = 31u - (uint) clz(sg_size);
+    const uint sg_id   = thread_id >> sg_log2;
+    const uint sg_lid  = thread_id & (sg_size - 1u);
     const uint num_sg  = get_num_sub_groups();
 
     SacEntry partial = aggregate;

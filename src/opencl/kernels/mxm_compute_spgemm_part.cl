@@ -518,6 +518,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
     const uint group = (uint) get_group_id(0);
 
     __local CspCommon common;
+    __local volatile uint anti_licm_zero;
 
     (void) chunk_worst_case;
     (void) direct_indices_base;
@@ -529,6 +530,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
     }
     // Single-barrier init: initialize scalar state, clear A-row storage, and zero direct_flags together.
     if (lid == 0u) {
+        anti_licm_zero = 0u;
         uint global_run_flag = *run_flags;
         if (status_mask != 0u) {
             global_run_flag |= atomic_or(run_flags, status_mask) | status_mask;
@@ -644,7 +646,9 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         }
     }
 
-#if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
+// Avoid IGC SIMD16 non-deterministic miscompilation in this setup subgroup block;
+// hot-loop subgroup reductions (L860, L948) and sac/prefix_sum remain enabled.
+#if 0 && defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
     const uint sg_direct = sub_group_reduce_add(local_direct_rows);
     if (sg_direct != 0u && get_sub_group_local_id() == 0u) {
         atomic_add(&common.direct_chunk_rows, sg_direct);
@@ -785,66 +789,74 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         barrier(CLK_LOCAL_MEM_FENCE);
     }
     while (wd_work_available(common.work_sum) > 0) {
+        const uint lid_wd = lid + anti_licm_zero;
         if (lid == 0u) {
             common.min_col = (CspIndex) -1;
             common.max_col = 0u;
             common.min_row = (CspIndex) -1;
             common.max_row = 0u;
         }
-        int       local_entry[CSP_COMBINE_ELEMENTS_PER_THREAD];
-        int       element_b[CSP_COMBINE_ELEMENTS_PER_THREAD];
-        const int assigned = wd_assign_striped(common.work_sum,
-                                               common.temp.work_dist.work_offsets,
-                                               common.temp.work_dist.scan_max,
-                                               local_entry,
-                                               element_b,
-                                               (int) CSP_COMBINE_ITEMS - (int) common.temp_data,
-                                               lid);
+        CspIndex              local_min_col = (CspIndex) -1;
+        CspIndex              local_max_col = 0;
+        CspIndex              local_min_row = (CspIndex) -1;
+        CspIndex              local_max_row = 0;
+        CSP_VALUE_TYPE        values[CSP_MERGE_ELEMENTS_PER_THREAD];
+        AROW_ENCODED_ROW_TYPE r_arr[CSP_MERGE_ELEMENTS_PER_THREAD];
+        CspIndex              c_arr[CSP_MERGE_ELEMENTS_PER_THREAD];
+        {
+            int       local_entry[CSP_COMBINE_ELEMENTS_PER_THREAD];
+            int       element_b[CSP_COMBINE_ELEMENTS_PER_THREAD];
+            const int assigned = wd_assign_striped(common.work_sum,
+                                                   common.temp.work_dist.work_offsets,
+                                                   common.temp.work_dist.scan_max,
+                                                   local_entry,
+                                                   element_b,
+                                                   (int) CSP_COMBINE_ITEMS - (int) common.temp_data,
+                                                   lid_wd);
 
-        // Only lid == 0 updates/reads consumedwork inside the loop; wd_assign_striped already ends with a barrier.
-        if (lid == 0u) {
-            common.consumedwork += (uint) CSP_COMBINE_ITEMS - common.temp_data;
-        }
+            // Only lid == 0 updates/reads consumedwork inside the loop; wd_assign_striped already ends with a barrier.
+            if (lid == 0u) {
+                common.consumedwork += (uint) CSP_COMBINE_ITEMS - common.temp_data;
+            }
 
-        CspIndex       local_min_col = (CspIndex) -1;
-        CspIndex       local_max_col = 0;
-        CspIndex       local_min_row = (CspIndex) -1;
-        CspIndex       local_max_row = 0;
-        CSP_VALUE_TYPE values[CSP_MERGE_ELEMENTS_PER_THREAD];
-
-        #pragma unroll
-        for (uint i = 0u; i < CSP_MERGE_ELEMENTS_PER_THREAD; ++i) {
-            if (i < (uint) assigned) {
-                const uint                  aentry    = (uint) local_entry[i];
-                const uint                  fetch_row = (uint) common.a_col_ids[aentry];
-                const uint                  b_index   = offsets_b[fetch_row] + (uint) element_b[i];
-                const AROW_ENCODED_ROW_TYPE r         = spla_arow_get_encoded_row(common.arow_row_ids,
-                                                                                  common.arow_references,
-                                                                                  aentry);
-                const CspIndex              c         = (CspIndex) indices_b[b_index];
-                values[i]                             = (CSP_VALUE_TYPE) CSP_MUL(common.a_values[aentry], values_b[b_index]);
-                local_min_col                         = min(local_min_col, c);
-                local_max_col                         = max(local_max_col, c);
-                local_min_row                         = min(local_min_row, (CspIndex) r);
-                local_max_row                         = max(local_max_row, (CspIndex) r);
-            } else if (i < CSP_COMBINE_ELEMENTS_PER_THREAD) {
-                const int slot = (int) (i * CSP_THREADS + lid) - ((int) CSP_COMBINE_ITEMS - (int) common.temp_data);
-                if (slot >= 0) {
-                    const uint                  access = (uint) slot;
-                    const AROW_ENCODED_ROW_TYPE r      = common.comb.current.row_ids[access];
-                    const CspIndex              c      = common.comb.current.col_ids[access];
-                    values[i]                          = common.comb.current.values[access];
-                    element_b[i]                       = 1;
-                    local_min_col                      = min(local_min_col, c);
-                    local_max_col                      = max(local_max_col, c);
-                    local_min_row                      = min(local_min_row, (CspIndex) r);
-                    local_max_row                      = max(local_max_row, (CspIndex) r);
+            #pragma unroll
+            for (uint i = 0u; i < CSP_MERGE_ELEMENTS_PER_THREAD; ++i) {
+                if (i < (uint) assigned) {
+                    const uint                  aentry    = (uint) local_entry[i];
+                    const uint                  fetch_row = (uint) common.a_col_ids[aentry];
+                    const uint                  b_index   = offsets_b[fetch_row] + (uint) element_b[i];
+                    const AROW_ENCODED_ROW_TYPE r         = spla_arow_get_encoded_row(common.arow_row_ids,
+                                                                                      common.arow_references,
+                                                                                      aentry);
+                    const CspIndex              c         = (CspIndex) indices_b[b_index];
+                    r_arr[i]                              = r;
+                    c_arr[i]                              = c;
+                    values[i]                             = (CSP_VALUE_TYPE) CSP_MUL(common.a_values[aentry], values_b[b_index]);
+                    local_min_col                         = min(local_min_col, c);
+                    local_max_col                         = max(local_max_col, c);
+                    local_min_row                         = min(local_min_row, (CspIndex) r);
+                    local_max_row                         = max(local_max_row, (CspIndex) r);
+                } else if (i < CSP_COMBINE_ELEMENTS_PER_THREAD) {
+                    const int slot = (int) (i * CSP_THREADS + lid_wd) - ((int) CSP_COMBINE_ITEMS - (int) common.temp_data);
+                    if (slot >= 0) {
+                        const uint                  access = (uint) slot;
+                        const AROW_ENCODED_ROW_TYPE r      = common.comb.current.row_ids[access];
+                        const CspIndex              c      = common.comb.current.col_ids[access];
+                        r_arr[i]                           = r;
+                        c_arr[i]                           = c;
+                        values[i]                          = common.comb.current.values[access];
+                        local_min_col                      = min(local_min_col, c);
+                        local_max_col                      = max(local_max_col, c);
+                        local_min_row                      = min(local_min_row, (CspIndex) r);
+                        local_max_row                      = max(local_max_row, (CspIndex) r);
+                    } else {
+                        c_arr[i]  = (CspIndex) -1;
+                        values[i] = CSP_ADDITIVE_IDENTITY;
+                    }
                 } else {
-                    element_b[i] = -1;
-                    values[i]    = CSP_ADDITIVE_IDENTITY;
+                    c_arr[i]  = (CspIndex) -1;
+                    values[i] = CSP_ADDITIVE_IDENTITY;
                 }
-            } else {
-                values[i] = CSP_ADDITIVE_IDENTITY;
             }
         }
 #if defined(SPLA_HAS_SUBGROUPS) && (SPLA_HAS_SUBGROUPS == 1)
@@ -875,33 +887,21 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         uint   states[CSP_MERGE_ELEMENTS_PER_THREAD];
         #pragma unroll
         for (uint i = 0u; i < CSP_MERGE_ELEMENTS_PER_THREAD; ++i) {
-            if (i < (uint) assigned) {
-                const uint                  aentry    = (uint) local_entry[i];
-                const uint                  fetch_row = (uint) common.a_col_ids[aentry];
-                const uint                  b_index   = offsets_b[fetch_row] + (uint) element_b[i];
-                const AROW_ENCODED_ROW_TYPE r         = spla_arow_get_encoded_row(common.arow_row_ids,
-                                                                                  common.arow_references,
-                                                                                  aentry);
-                const CspIndex              c         = (CspIndex) indices_b[b_index];
-                keys[i]                               = csp_make_key(r, c, common.min_row, common.min_col, key_col_bits);
-            } else if (i < CSP_COMBINE_ELEMENTS_PER_THREAD && element_b[i] >= 0) {
-                const uint                  access = (uint) ((int) (i * CSP_THREADS + lid) -
-                                                             ((int) CSP_COMBINE_ITEMS - (int) common.temp_data));
-                const AROW_ENCODED_ROW_TYPE r      = common.comb.current.row_ids[access];
-                const CspIndex              c      = common.comb.current.col_ids[access];
-                keys[i]                            = csp_make_key(r, c, common.min_row, common.min_col, key_col_bits);
+            if (c_arr[i] != (CspIndex) -1) {
+                keys[i] = csp_make_key(r_arr[i], c_arr[i], common.min_row, common.min_col, key_col_bits);
             } else {
                 keys[i] = (SacKey) -1;
             }
         }
 
+        const uint lid_sac   = lid + anti_licm_zero;
         const uint temp_data = spla_sac_sort_and_combine_entries_with_col_bits(&common.temp.sac,
                                                                                keys,
                                                                                values,
                                                                                states,
                                                                                key_row_bits + key_col_bits,
                                                                                key_col_bits,
-                                                                               lid);
+                                                                               lid_sac);
 
         if (lid == 0u) {
             common.temp_data    = temp_data;
@@ -925,6 +925,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         const int emit_now      = common.temp_data >= CSP_TEMP_ITEMS_PER_BLOCK || workavailable <= 0;
 
         if (emit_now != 0) {
+            const uint lid_emit   = lid + anti_licm_zero;
             const uint emit_total = workavailable > 0 && common.last_row_count < CSP_TEMP_ITEMS_PER_BLOCK
                                             ? common.temp_data - common.last_row_count
                                             : common.temp_data;
@@ -969,13 +970,13 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                                               ? (uint) common.max_row
                                               : min((uint) (last_idx >> key_col_bits) + (uint) common.min_row,
                                                     (uint) common.max_row);
-                common.comb.current.row_ids[lid + 1u] = (AROW_ENCODED_ROW_TYPE) last_row;
+                common.comb.current.row_ids[lid_emit + 1u] = (AROW_ENCODED_ROW_TYPE) last_row;
                 if (lid == 0u) {
                     common.comb.current.row_ids[0u] = (AROW_ENCODED_ROW_TYPE) common.min_row;
                 }
                 barrier(CLK_LOCAL_MEM_FENCE);
 
-                uint prev_row = (uint) common.comb.current.row_ids[lid];
+                uint prev_row = (uint) common.comb.current.row_ids[lid_emit];
                 #pragma unroll
                 for (uint i = 0u; i < CSP_MERGE_ELEMENTS_PER_THREAD; ++i) {
                     const SacKey idx = keys[i];
@@ -1002,7 +1003,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                 }
                 local_breaks    = (uint) popcount(chunk_breaks);
                 my_break_offset = spla_block_scan_sum_uint_scalar(
-                        common.temp.emit.break_scan, local_breaks, &total_breaks, CSP_THREADS, lid);
+                        common.temp.emit.break_scan, local_breaks, &total_breaks, CSP_THREADS, lid_emit);
                 if (lid == 0u) {
                     common.total_breaks = total_breaks;
                 }
@@ -1066,7 +1067,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                                           chunk_pointer_position,
                                           rows,
                                           group,
-                                          lid,
+                                          lid_emit,
                                           emit_start,
                                           num,
                                           remaining,

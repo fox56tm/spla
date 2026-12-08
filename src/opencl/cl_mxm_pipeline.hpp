@@ -611,6 +611,12 @@ namespace spla {
             if (status != Status::Ok) {
                 return status;
             }
+            const auto max_alloc_bytes =
+                    static_cast<std::size_t>(accelerator->get_device().getInfo<CL_DEVICE_MAX_MEM_ALLOC_SIZE>());
+            if (max_alloc_bytes != 0u && estimate.chunk_pool_bytes > max_alloc_bytes) {
+                estimate.chunk_pool_bytes =
+                        (max_alloc_bytes / configs.pool_traits.index_alignment) * configs.pool_traits.index_alignment;
+            }
 
             ChunkPool            pool;
             const ChunkPoolGuard pool_guard(pool, chunk_allocator, allocator);
@@ -704,8 +710,9 @@ namespace spla {
             compute_buffers.cols                     = b_cols;
             compute_buffers.row_slots                = a_rows;
             compute_buffers.shared_row_capacity      = a_rows;
+            constexpr auto max_uint32                = static_cast<std::size_t>(std::numeric_limits<uint>::max());
             constexpr auto max_index                 = static_cast<std::size_t>(0x7fffffffu);
-            if (estimate.chunk_pool_bytes > max_index || estimate.chunk_pointer_count > max_index) {
+            if (estimate.chunk_pool_bytes > max_uint32 || estimate.chunk_pointer_count > max_index) {
                 return Status::NotImplemented;
             }
 

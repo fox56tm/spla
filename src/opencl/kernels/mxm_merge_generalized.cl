@@ -156,8 +156,13 @@ typedef struct {
     MGG_INDEX_TYPE current_max_column;
     MGG_INDEX_TYPE global_path;
     MGG_INDEX_TYPE elements_handled;
+#if CHUNK_MULTI_SEGMENT
     ulong          index_offset[MGG_MAX_CHUNKS];
     ulong          value_offset[MGG_MAX_CHUNKS];
+#else
+    uint           index_offset[MGG_MAX_CHUNKS];
+    uint           value_offset[MGG_MAX_CHUNKS];
+#endif
     uint           index_kind[MGG_MAX_CHUNKS];
     uint           value_kind[MGG_MAX_CHUNKS];
     MGG_LEFT_TYPE  multiplier[MGG_MAX_CHUNKS];
@@ -229,8 +234,15 @@ static inline uint spla_mgg_binary_search(__global const ChunkIndex* values,
 static inline __global const ChunkIndex* spla_mgg_index_ptr(__global const uchar*            chunks,
                                                              __global const MGG_INDEX_TYPE* direct_indices_base,
                                                              const uint                     kind,
+#if CHUNK_MULTI_SEGMENT
                                                              const ulong                    byte_offset
+#else
+                                                             const uint                     offset_word
+#endif
                                                              CHUNK_MULTI_SEGMENT_CONST_PARAMS) {
+#if !CHUNK_MULTI_SEGMENT
+    const ulong byte_offset = ((ulong) offset_word) << 2;
+#endif
     if (kind == 0u) {
 #if CHUNK_MULTI_SEGMENT
         __global const uchar* seg_ptr = spla_chunk_select_const_segment(
@@ -247,10 +259,19 @@ static inline __global const ChunkIndex* spla_mgg_index_ptr(__global const uchar
 static inline MGG_VALUE_TYPE spla_mgg_read_value(__global const uchar*           chunks,
                                                   __global const MGG_RIGHT_TYPE* direct_values_base,
                                                   const uint                     value_kind,
+#if CHUNK_MULTI_SEGMENT
                                                   const ulong                    byte_offset,
+#else
+                                                  const uint                     offset_word,
+#endif
                                                   const uint                     element,
                                                   const MGG_LEFT_TYPE            multiplier
                                                   CHUNK_MULTI_SEGMENT_CONST_PARAMS) {
+#if !CHUNK_MULTI_SEGMENT
+    const ulong byte_offset = (sizeof(MGG_VALUE_TYPE) >= 4u && sizeof(MGG_RIGHT_TYPE) >= 4u)
+                                      ? (((ulong) offset_word) << 2)
+                                      : (ulong) offset_word;
+#endif
     if (value_kind == 0u) {
         const __global MGG_RIGHT_TYPE* values =
             (__global const MGG_RIGHT_TYPE*) (((__global const uchar*) direct_values_base) + byte_offset);
@@ -298,6 +319,7 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
 
     __local MxMMergeGeneralizedCommon common;
     __local MggScratch scratch;
+    __local volatile uint anti_licm_zero;
 
     if (lid == 0u) {
         const uint handled = shared_rows_handled[block + restart_offset];
@@ -379,20 +401,26 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
                 head = spla_chunk_read_next_back(header);
             }
 
+#if CHUNK_MULTI_SEGMENT
+            common.index_offset[chunk_slots] = index_rel;
+            common.value_offset[chunk_slots] = value_rel;
+#else
+            common.index_offset[chunk_slots] = (uint) (index_rel >> 2);
+            common.value_offset[chunk_slots] = (sizeof(MGG_VALUE_TYPE) >= 4u && sizeof(MGG_RIGHT_TYPE) >= 4u)
+                                                       ? (uint) (value_rel >> 2)
+                                                       : (uint) value_rel;
+#endif
             if (count > 0u) {
                 __global const ChunkIndex* indices = spla_mgg_index_ptr(chunks,
                                                                        direct_indices_base,
                                                                        index_kind,
-                                                                       index_rel
+                                                                       common.index_offset[chunk_slots]
                                                                        CHUNK_MULTI_SEGMENT_ARGS);
                 const MGG_INDEX_TYPE chunk_min = (MGG_INDEX_TYPE) indices[0];
                 const MGG_INDEX_TYPE chunk_max = (MGG_INDEX_TYPE) indices[count - 1u];
                 minimum = min(minimum, chunk_min);
                 maximum = max(maximum, chunk_max);
             }
-
-            common.index_offset[chunk_slots]   = index_rel;
-            common.value_offset[chunk_slots]   = value_rel;
             common.index_kind[chunk_slots]     = index_kind;
             common.value_kind[chunk_slots]     = value_kind;
             common.multiplier[chunk_slots]     = multiplier;
@@ -480,6 +508,7 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
     barrier(CLK_LOCAL_MEM_FENCE);
 
     if (lid == 0u) {
+        anti_licm_zero = 0u;
         const uint helper = block * path_stride + MGG_MAX_CHUNKS;
         common.global_path     = (MGG_INDEX_TYPE) restart_chunk_elements_consumed_and_path[helper + MGG_GLOBAL_PATH_OFFSET];
         common.elements_handled = (MGG_INDEX_TYPE) restart_chunk_elements_consumed_and_path[helper + MGG_ELEMENTS_HANDLED_OFFSET];
@@ -489,6 +518,7 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
 
     uint sampling_required = 0u;
     while (true) {
+        const uint lid_s = lid + anti_licm_zero;
         if (sampling_required != 0u) {
             if (lid == 0u) {
                 const MGG_INDEX_TYPE previous_min = common.current_min_column;
@@ -513,9 +543,9 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
             const MGG_INDEX_TYPE sample = spla_mgg_get_sample(common.current_min_column,
                                                               common.current_max_column,
                                                               MGG_THREADS,
-                                                              lid);
+                                                              lid_s);
             MGG_INDEX_TYPE offset = 0u;
-            const uint     wid    = lid / WARP_SIZE;
+            const uint     wid    = lid_s / WARP_SIZE;
             for (uint round = 0u; round < (uint) common.num_chunks; ++round) {
                 const uint source = common.indexing[(wid + round) % (uint) common.num_chunks];
                 const __global ChunkIndex* indices = spla_mgg_index_ptr(chunks,
@@ -525,65 +555,68 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
                                                                        CHUNK_MULTI_SEGMENT_ARGS);
                 offset += spla_mgg_binary_search(indices, common.element_count[source], (ChunkIndex) sample);
             }
-            common.sample_offsets[lid] = offset;
-            restart_sample_offsets[block * MGG_THREADS + lid] = offset;
+            common.sample_offsets[lid_s] = offset;
+            restart_sample_offsets[block * MGG_THREADS + lid_s] = offset;
         }
         barrier(CLK_LOCAL_MEM_FENCE);
 
         uint path_boundary = 0u;
         uint last_path     = 0u;
         if (common.sample_offsets[MGG_THREADS - 1u] - common.elements_handled <= (MGG_INDEX_TYPE) MGG_TILE) {
-            if (lid == MGG_THREADS - 1u) {
+            if (lid_s == MGG_THREADS - 1u) {
                 last_path = 1u;
             }
         } else {
-            path_boundary = lid >= common.global_path && lid < MGG_THREADS - 1u &&
-                            common.sample_offsets[lid] - common.elements_handled <= (MGG_INDEX_TYPE) MGG_TILE &&
-                            common.sample_offsets[lid + 1u] - common.elements_handled > (MGG_INDEX_TYPE) MGG_TILE &&
-                            common.sample_offsets[lid] - common.elements_handled != 0u;
+            path_boundary = lid_s >= common.global_path && lid_s < MGG_THREADS - 1u &&
+                            common.sample_offsets[lid_s] - common.elements_handled <= (MGG_INDEX_TYPE) MGG_TILE &&
+                            common.sample_offsets[lid_s + 1u] - common.elements_handled > (MGG_INDEX_TYPE) MGG_TILE &&
+                            common.sample_offsets[lid_s] - common.elements_handled != 0u;
         }
 
-        sampling_required = spla_mgg_block_and(&scratch, !(path_boundary != 0u || last_path != 0u), lid);
+        sampling_required = spla_mgg_block_and(&scratch, !(path_boundary != 0u || last_path != 0u), lid_s);
         if (sampling_required != 0u) {
             continue;
         }
 
         if (path_boundary != 0u || last_path != 0u) {
-            common.global_path = lid + 1u;
+            common.global_path = lid_s + 1u;
             common.completed   = last_path;
         }
         barrier(CLK_LOCAL_MEM_FENCE);
 
+        const uint lid_w = lid + anti_licm_zero;
         MGG_INDEX_TYPE look_for = spla_mgg_get_sample(common.current_min_column,
                                                       common.current_max_column,
                                                       MGG_THREADS,
                                                       (uint) (common.global_path - 1u));
         int chunk_work_elements[MGG_LENGTH_SAMPLES_PER_THREAD];
-        for (uint i = 0u; i < MGG_LENGTH_SAMPLES_PER_THREAD; ++i) {
-            chunk_work_elements[i] = 0;
-        }
-        for (uint chunk = lid; chunk < (uint) common.num_chunks; chunk += MGG_THREADS) {
-            const uint source = common.indexing[chunk];
-            const __global ChunkIndex* indices = spla_mgg_index_ptr(chunks,
-                                                                   direct_indices_base,
-                                                                   common.index_kind[source],
-                                                                   common.index_offset[source]
-                                                                   CHUNK_MULTI_SEGMENT_ARGS);
-            const uint count = common.element_count[source];
-            const MGG_INDEX_TYPE previous = common.elements_consumed[chunk];
-            const uint current = count > (uint) previous
-                               ? spla_mgg_binary_search(indices + previous, count - (uint) previous, (ChunkIndex) look_for)
-                               : 0u;
-            common.current_path_elements[chunk] = current;
-            common.elements_consumed[chunk] += (MGG_INDEX_TYPE) current;
-            chunk_work_elements[chunk / MGG_THREADS] = (int) current;
+        _Pragma("unroll")
+        for (uint s = 0u; s < MGG_LENGTH_SAMPLES_PER_THREAD; ++s) {
+            chunk_work_elements[s] = 0;
+            const uint chunk = lid_w + s * MGG_THREADS;
+            if (chunk < (uint) common.num_chunks) {
+                const uint source = common.indexing[chunk];
+                const __global ChunkIndex* indices = spla_mgg_index_ptr(chunks,
+                                                                       direct_indices_base,
+                                                                       common.index_kind[source],
+                                                                       common.index_offset[source]
+                                                                       CHUNK_MULTI_SEGMENT_ARGS);
+                const uint count = common.element_count[source];
+                const MGG_INDEX_TYPE previous = common.elements_consumed[chunk];
+                const uint current = count > (uint) previous
+                                   ? spla_mgg_binary_search(indices + previous, count - (uint) previous, (ChunkIndex) look_for)
+                                   : 0u;
+                common.current_path_elements[chunk] = current;
+                common.elements_consumed[chunk] += (MGG_INDEX_TYPE) current;
+                chunk_work_elements[s] = (int) current;
+            }
         }
         barrier(CLK_LOCAL_MEM_FENCE);
 
         wd_initialize(scratch.work.work_sum,
                       scratch.work.scan_sum,
                       chunk_work_elements,
-                      lid);
+                      lid_w);
         int work_chunk[MGG_ELEMENTS_PER_THREAD];
         int work_element[MGG_ELEMENTS_PER_THREAD];
         wd_assign_striped(scratch.work.work_sum,
@@ -592,7 +625,7 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
                           work_chunk,
                           work_element,
                           (int) MGG_TILE,
-                          lid);
+                          lid_w);
 
         SacKey         keys[MGG_ELEMENTS_PER_THREAD];
         MGG_VALUE_TYPE values[MGG_ELEMENTS_PER_THREAD];
@@ -623,12 +656,13 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
         }
         barrier(CLK_LOCAL_MEM_FENCE);
 
+        const uint lid_sac = lid + anti_licm_zero;
         const uint num_out = spla_sac_sort_and_combine_entries((__local SacScratch*) &scratch.sac,
                                                                keys,
                                                                values,
                                                                entries,
                                                                MGG_KEY_BITS,
-                                                               lid);
+                                                               lid_sac);
         barrier(CLK_LOCAL_MEM_FENCE);
 
         if (lid == 0u) {
@@ -671,6 +705,7 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
             return;
         }
 
+        const uint lid_out = lid + anti_licm_zero;
         for (uint written = 0u; written < num_out; written += MGG_THREADS) {
             for (uint i = 0u; i < MGG_ELEMENTS_PER_THREAD; ++i) {
                 const uint state     = entries[i].state;
@@ -682,17 +717,17 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
                 }
             }
             barrier(CLK_LOCAL_MEM_FENCE);
-            if (written + lid < num_out) {
+            if (written + lid_out < num_out) {
                 __global uchar* header = spla_chunk_header(chunks, common.chunk_offset);
                 __global MGG_VALUE_TYPE* values = spla_chunk_values(header, num_out);
                 __global MGG_INDEX_TYPE* indices = spla_chunk_indices(header, num_out);
-                values[written + lid]  = scratch.out.data[LM_ADDR(lid)];
-                indices[written + lid] = (MGG_INDEX_TYPE) scratch.out.index[LM_ADDR(lid)];
+                values[written + lid_out]  = scratch.out.data[LM_ADDR(lid_out)];
+                indices[written + lid_out] = (MGG_INDEX_TYPE) scratch.out.index[LM_ADDR(lid_out)];
             }
             barrier(CLK_LOCAL_MEM_FENCE);
         }
 
-        for (uint wip = lid; wip < MGG_MAX_CHUNKS; wip += MGG_THREADS) {
+        for (uint wip = lid_out; wip < MGG_MAX_CHUNKS; wip += MGG_THREADS) {
             restart_chunk_elements_consumed_and_path[block * path_stride + wip] =
                 (uint) common.elements_consumed[wip];
         }

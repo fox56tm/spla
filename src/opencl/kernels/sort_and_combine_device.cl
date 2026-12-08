@@ -159,9 +159,10 @@ static uint spla_sac_combine_entries(__local SacScratch* scratch,
     // 1) Intra-subgroup inclusive scan of SacEntry in scratch->scan.{states,indices,values}.
     // 2) Publish inclusive lane results and subgroup aggregates to scratch->scan.part_* across 1 barrier.
     // 3) Compute subgroup prefixes and block aggregate in registers, then scan per-thread entries[].
-    const uint sg_id   = get_sub_group_id();
-    const uint sg_lid  = get_sub_group_local_id();
     const uint sg_size = get_sub_group_size();
+    const uint sg_log2 = 31u - (uint) clz(sg_size);
+    const uint sg_id   = thread_id >> sg_log2;
+    const uint sg_lid  = thread_id & (sg_size - 1u);
     const uint num_sg  = get_num_sub_groups();
 
     SacEntry partial = aggregate;

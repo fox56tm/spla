@@ -224,7 +224,7 @@ namespace spla {
                                                            const MergeSimpleBuffers& buffers) {
             static_cast<void>(config);
             if (buffers.block_count == 0u || buffers.shared_row_count == 0u || buffers.row_slots == 0u ||
-                buffers.chunk_size == 0u || buffers.chunk_size > 0x7fffffffu ||
+                buffers.chunk_size == 0u ||
                 buffers.chunk_pointer_capacity == 0u || buffers.chunk_pointer_capacity > 0x7fffffffu) {
                 return Status::InvalidArgument;
             }

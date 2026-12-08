@@ -419,7 +419,7 @@ static inline bool spla_chunk_alloc(const uint          count,
     if (worstcase_rem != 0) {
         *worstcase_rem -= (int)size;
     }
-    return *chunk_offset + size <= pool_bytes;
+    return (ulong) base + (ulong) prefix + (ulong) size <= (ulong) pool_bytes;
 }
 
 static inline ulong spla_chunk_pack_pointer(const uint segment, const uint offset) {
@@ -472,7 +472,7 @@ static inline bool spla_direct_chunk_alloc(__global uint*  chunk_alloc,
     const uint prefix = next_pointers ? CHUNK_PREFIX_BYTES : 0u;
     const uint base   = atomic_add(chunk_alloc, size);
     *chunk_offset     = base + prefix;
-    return *chunk_offset + size <= pool_bytes;
+    return (ulong) base + (ulong) prefix + (ulong) size <= (ulong) pool_bytes;
 }
 
 #if CHUNK_MULTI_SEGMENT

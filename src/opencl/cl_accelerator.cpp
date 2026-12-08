@@ -196,8 +196,9 @@ namespace spla {
 
         m_opencl_c_major                = 1;
         m_opencl_c_minor                = 2;
-        m_has_subgroups                 = false;
-        m_has_subgroup_shuffle_relative = false;
+        m_has_subgroups                    = false;
+        m_has_subgroup_shuffle_relative    = false;
+        m_has_intel_required_subgroup_size = false;
 
         const std::string opencl_c_ver = m_device.getInfo<CL_DEVICE_OPENCL_C_VERSION>();
         const std::size_t prefix_pos   = opencl_c_ver.find("OpenCL C ");
@@ -236,11 +237,14 @@ namespace spla {
         std::string        ext_token;
         bool               has_khr_subgroups                 = false;
         bool               has_khr_subgroup_shuffle_relative = false;
+        bool               has_intel_reqd_subgroup_size      = false;
         while (ext_stream >> ext_token) {
             if (ext_token == "cl_khr_subgroups") {
                 has_khr_subgroups = true;
             } else if (ext_token == "cl_khr_subgroup_shuffle_relative") {
                 has_khr_subgroup_shuffle_relative = true;
+            } else if (ext_token == "cl_intel_required_subgroup_size") {
+                has_intel_reqd_subgroup_size = true;
             }
         }
 
@@ -266,7 +270,8 @@ namespace spla {
         m_has_subgroups                 = max_subgroups_ok &&
                           ((supports_clc_20_plus && has_khr_subgroups) ||
                            (supports_clc_30_plus && has_opencl_c_subgroups));
-        m_has_subgroup_shuffle_relative = m_has_subgroups && has_khr_subgroup_shuffle_relative;
+        m_has_subgroup_shuffle_relative    = m_has_subgroups && has_khr_subgroup_shuffle_relative;
+        m_has_intel_required_subgroup_size = m_has_subgroups && has_intel_reqd_subgroup_size;
 
         std::stringstream desc;
         desc << "OpenCL Acc " << m_platform.getInfo<CL_PLATFORM_NAME>()

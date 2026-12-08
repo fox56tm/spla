@@ -22,8 +22,8 @@ namespace spla {
             uint                         threads                             = 128;
             uint                         retain_elements_per_thread          = 1;
             static constexpr std::size_t merge_pointer_reserve               = 16 * 1024;
-            // Must stay <= 0x7fffffffu (and 16-byte aligned) so cl_mxm_pipeline accepts the initial pool.
-            static constexpr std::size_t max_pool_bytes              = 0x70000000ull;
+            // Must stay <= 0xffffffffu (16-byte aligned, with headroom below 4 GiB for atomic_add) so uint32 offsets never wrap.
+            static constexpr std::size_t max_pool_bytes              = 0xE0000000ull;
             static constexpr std::size_t index_alignment             = 16;
             static constexpr std::size_t chunk_header_overhead_bytes = 48;
         };

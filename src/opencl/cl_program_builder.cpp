@@ -141,6 +141,10 @@ namespace spla {
             builder << function.second->get_type_res()->get_cpp() << " "
                     << function.first << function.second->get_source_cl() << "\n";
         }
+        if (use_subgroups && acc->has_subgroups() && acc->has_intel_required_subgroup_size()) {
+            builder << "#pragma OPENCL EXTENSION cl_intel_required_subgroup_size : enable\n";
+            builder << "#define __kernel __kernel __attribute__((intel_reqd_sub_group_size(16)))\n";
+        }
         builder << m_source;
 
         m_program_code       = builder.str();

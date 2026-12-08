@@ -335,7 +335,7 @@ namespace spla {
         static inline Status validate_merge_max_chunks_buffers(const MergeMaxChunksConfig&  config,
                                                                const MergeMaxChunksBuffers& buffers) {
             if (buffers.block_count == 0u || buffers.row_slots == 0u || buffers.chunk_size == 0u ||
-                buffers.chunk_size > 0x7fffffffu || buffers.chunk_pointer_capacity == 0u ||
+                buffers.chunk_pointer_capacity == 0u ||
                 buffers.chunk_pointer_capacity > 0x7fffffffu || buffers.direct_indices_count == 0u ||
                 buffers.direct_values_count == 0u) {
                 return Status::InvalidArgument;

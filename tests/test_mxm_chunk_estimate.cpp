@@ -187,7 +187,7 @@ TEST(estimate, max_clamp_and_pool_cap) {
     ASSERT_EQ(estimate_chunk_pool(input, ChunkPoolTraits{}, estimate), spla::Status::Ok);
 
     EXPECT_EQ(estimate.expected_nnz, 500000000u);
-    EXPECT_EQ(estimate.chunk_pool_bytes, 0x70000000u);
+    EXPECT_EQ(estimate.chunk_pool_bytes, 0xE0000000u);
     EXPECT_EQ(estimate.chunk_pointer_count, 343815543u);
     EXPECT_EQ(estimate.chunk_pointer_bytes, 2750524344u);
 }

@@ -106,6 +106,8 @@ namespace spla {
         [[nodiscard]] bool has_subgroups() const { return m_has_subgroups; }
         /** @return True if device supports subgroups and `cl_khr_subgroup_shuffle_relative` (`sub_group_shuffle_up`) */
         [[nodiscard]] bool has_subgroup_shuffle_relative() const { return m_has_subgroup_shuffle_relative; }
+        /** @return True if device supports `cl_intel_required_subgroup_size` */
+        [[nodiscard]] bool has_intel_required_subgroup_size() const { return m_has_intel_required_subgroup_size; }
         /** @return Highest supported OpenCL C major version (including OpenCL 3.0+ from CL_DEVICE_OPENCL_C_ALL_VERSIONS) */
         [[nodiscard]] uint get_opencl_c_major() const { return m_opencl_c_major; }
         /** @return Highest supported OpenCL C minor version */
@@ -141,8 +143,9 @@ namespace spla {
         bool        m_is_img                        = false;
         uint        m_opencl_c_major                = 1;
         uint        m_opencl_c_minor                = 2;
-        bool        m_has_subgroups                 = false;
-        bool        m_has_subgroup_shuffle_relative = false;
+        bool        m_has_subgroups                    = false;
+        bool        m_has_subgroup_shuffle_relative    = false;
+        bool        m_has_intel_required_subgroup_size = false;
 
         ankerl::svector<cl::CommandQueue, 2> m_queues;
     };
