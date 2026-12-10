@@ -136,14 +136,16 @@ namespace spla {
             return ((value + alignment - 1u) / alignment) * alignment;
         }
 
-        static inline std::size_t mgg_common_local_bytes(const MergeGeneralizedConfig& config) {
-            const auto chunks     = static_cast<std::size_t>(config.max_chunks);
-            const auto left_bytes = mgg_type_bytes(config.left_type);
-            const auto left_align = std::max(sizeof(std::uint32_t), std::min<std::size_t>(left_bytes, 8u));
+        static inline std::size_t mgg_common_local_bytes(const MergeGeneralizedConfig& config,
+                                                         bool                          multi_segment = false) {
+            const auto chunks       = static_cast<std::size_t>(config.max_chunks);
+            const auto left_bytes   = mgg_type_bytes(config.left_type);
+            const auto left_align   = std::max(sizeof(std::uint32_t), std::min<std::size_t>(left_bytes, 8u));
+            const auto offset_bytes = multi_segment ? sizeof(std::uint64_t) : sizeof(std::uint32_t);
 
             std::size_t bytes = 12u * sizeof(std::uint32_t);
-            bytes             = mgg_align_up(bytes, sizeof(std::uint64_t));
-            bytes += 2u * chunks * sizeof(std::uint64_t);
+            bytes             = mgg_align_up(bytes, offset_bytes);
+            bytes += 2u * chunks * offset_bytes;
             bytes = mgg_align_up(bytes, sizeof(std::uint32_t));
             bytes += 2u * chunks * sizeof(std::uint32_t);
             bytes = mgg_align_up(bytes, left_align);
@@ -151,7 +153,7 @@ namespace spla {
             bytes = mgg_align_up(bytes, sizeof(std::uint32_t));
             bytes += 5u * chunks * sizeof(std::uint32_t);
             bytes += static_cast<std::size_t>(config.threads) * sizeof(std::uint32_t);
-            bytes += sizeof(std::uint32_t);
+            bytes += 2u * sizeof(std::uint32_t);
             return mgg_align_up(bytes, sizeof(std::uint64_t));
         }
 
@@ -196,17 +198,19 @@ namespace spla {
         }
 
         static inline std::size_t merge_generalized_local_memory_bytes(const MergeGeneralizedConfig& config,
-                                                                       const MergeGeneralizedLimits& limits) {
+                                                                       const MergeGeneralizedLimits& limits,
+                                                                       bool                          multi_segment = false) {
             const auto scratch = std::max({mgg_reduce_local_bytes(config, limits.mem_banks),
                                            mgg_index_sort_local_bytes(config, limits.mem_banks),
                                            mgg_work_local_bytes(config, limits.mem_banks),
                                            mgg_sac_local_bytes(config, limits.mem_banks),
                                            mgg_out_local_bytes(config, limits.mem_banks)});
-            return mgg_common_local_bytes(config) + mgg_align_up(scratch, sizeof(std::uint64_t));
+            return mgg_common_local_bytes(config, multi_segment) + mgg_align_up(scratch, sizeof(std::uint64_t));
         }
 
         static inline Status validate_merge_generalized_config(const MergeGeneralizedConfig& config,
-                                                               const MergeGeneralizedLimits& limits = current_merge_generalized_limits()) {
+                                                               const MergeGeneralizedLimits& limits        = current_merge_generalized_limits(),
+                                                               bool                          multi_segment = false) {
             if (limits.max_wgs == 0u || limits.max_local_mem == 0u || limits.mem_banks == 0u ||
                 limits.wave_size == 0u) {
                 return Status::NoAcceleration;
@@ -269,7 +273,7 @@ namespace spla {
                 mgg_wd_scan_max_size(config) > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
                 return Status::InvalidArgument;
             }
-            if (merge_generalized_local_memory_bytes(config, limits) > limits.max_local_mem) {
+            if (merge_generalized_local_memory_bytes(config, limits, multi_segment) > limits.max_local_mem) {
                 return Status::InvalidArgument;
             }
             return Status::Ok;
@@ -368,8 +372,9 @@ namespace spla {
             if (get_acc_cl() == nullptr) {
                 return Status::NoAcceleration;
             }
-            const auto limits = current_merge_generalized_limits();
-            if (validate_merge_generalized_config(config, limits) != Status::Ok ||
+            const auto limits        = current_merge_generalized_limits();
+            const bool multi_segment = buffers.chunk_segments.size() > 1u;
+            if (validate_merge_generalized_config(config, limits, multi_segment) != Status::Ok ||
                 validate_merge_generalized_buffers(config, buffers) != Status::Ok) {
                 return Status::InvalidArgument;
             }

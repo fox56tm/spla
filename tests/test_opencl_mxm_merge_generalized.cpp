@@ -808,6 +808,15 @@ namespace {
         EXPECT_EQ(spla::cl_mxm::mgg_wd_scan_sum_size(config), 8u);
         EXPECT_EQ(spla::cl_mxm::mgg_wd_scan_max_size(config), 32u);
         EXPECT_GT(spla::cl_mxm::merge_generalized_local_memory_bytes(config, limits), 0u);
+        EXPECT_LT(spla::cl_mxm::mgg_common_local_bytes(config, false),
+                  spla::cl_mxm::mgg_common_local_bytes(config, true));
+        EXPECT_LT(spla::cl_mxm::merge_generalized_local_memory_bytes(config, limits, false),
+                  spla::cl_mxm::merge_generalized_local_memory_bytes(config, limits, true));
+        auto full_chunks_config                      = config;
+        full_chunks_config.threads                   = 128u;
+        full_chunks_config.input_elements_per_thread = 2u;
+        full_chunks_config.max_chunks                = 256u;
+        EXPECT_LT(spla::cl_mxm::mgg_common_local_bytes(full_chunks_config, false), 11264u);
         EXPECT_EQ(spla::cl_mxm::validate_merge_generalized_config(config, limits), spla::Status::Ok);
     }
 
