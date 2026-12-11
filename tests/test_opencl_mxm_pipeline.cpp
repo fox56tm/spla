@@ -357,9 +357,12 @@ TEST(mxm_pipeline, multiplies_small_explicit_zeros) {
 }
 
 TEST(mxm_pipeline, reports_chunk_overflow_for_wide_explicit_zeros) {
-    constexpr uint m = 100u;
-    constexpr uint n = 1000u;
-    constexpr uint k = 200u;
+    const uint tile_elems = spla::cl_mxm::CL_MXM_THREADS *
+                            std::max(spla::cl_mxm::CL_MXM_INPUT_ELEMENTS_PER_THREAD,
+                                     spla::cl_mxm::CL_MXM_NNZ_PER_THREAD);
+    constexpr uint m = 16u;
+    const uint     k = std::max(200u, tile_elems + 128u);
+    const uint     n = std::max(k, spla::cl_mxm::CL_MXM_MAX_CHUNKS_GENERALIZED * 2u);
 
     RowEntries<float> A(m);
     RowEntries<float> B(n);
