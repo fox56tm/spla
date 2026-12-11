@@ -450,6 +450,7 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
     {
         ChunkSortType keys[MGG_LENGTH_SAMPLES_PER_THREAD];
         uint          payload[MGG_LENGTH_SAMPLES_PER_THREAD];
+        #pragma unroll
         for (uint i = 0u; i < MGG_LENGTH_SAMPLES_PER_THREAD; ++i) {
             const uint slot = i * MGG_THREADS + lid;
             keys[i]    = slot < (uint) common.num_chunks ? common.sort_keys[slot] : (ChunkSortType) ~0;
@@ -460,6 +461,7 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
                             payload,
                             MGG_KEY_BITS,
                             lid);
+        #pragma unroll
         for (uint i = 0u; i < MGG_LENGTH_SAMPLES_PER_THREAD; ++i) {
             const uint slot = lid * MGG_LENGTH_SAMPLES_PER_THREAD + i;
             common.indexing[slot] = payload[i];
@@ -631,6 +633,7 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
         MGG_VALUE_TYPE values[MGG_ELEMENTS_PER_THREAD];
         SacEntry       entries[MGG_ELEMENTS_PER_THREAD];
 
+        #pragma unroll
         for (uint i = 0u; i < MGG_ELEMENTS_PER_THREAD; ++i) {
             if (work_element[i] >= 0) {
                 const uint source = common.indexing[(uint) work_chunk[i]];
@@ -707,6 +710,7 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint*         blo
 
         const uint lid_out = lid + anti_licm_zero;
         for (uint written = 0u; written < num_out; written += MGG_THREADS) {
+            #pragma unroll
             for (uint i = 0u; i < MGG_ELEMENTS_PER_THREAD; ++i) {
                 const uint state     = entries[i].state;
                 const uint memoffset = spla_sac_memoffset(state);

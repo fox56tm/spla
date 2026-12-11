@@ -552,6 +552,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
             uint              output_count[MMC_LENGTH_SAMPLES_PER_THREAD];
             uint              sample_ids[MMC_LENGTH_SAMPLES_PER_THREAD];
 
+            #pragma unroll
             for (uint i = 0u; i < MMC_LENGTH_SAMPLES_PER_THREAD; ++i) {
                 const uint sample_slot = i * MMC_THREADS + lid_s;
                 const uint chunk       = sample_slot / (MMC_PATH_OPTIONS + 1u);
@@ -576,6 +577,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
             barrier(CLK_LOCAL_MEM_FENCE);
 
             const uint path_items = MMC_PATH_SCAN_SIZE / MMC_THREADS;
+            #pragma unroll
             for (uint i = 0u; i < MMC_LENGTH_SAMPLES_PER_THREAD; ++i) {
                 const uint     slot    = lid_s * path_items + i;
                 const uint     chunk   = payloads[LM_ADDR(i)].chunk;
@@ -594,6 +596,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
             barrier(CLK_LOCAL_MEM_FENCE);
 
             spla_mmc_scan_path(scratch.sample.paths, MMC_PATH_SCAN_SIZE, MMC_THREADS, lid_s);
+            #pragma unroll
             for (uint i = 0u; i < MMC_LENGTH_SAMPLES_PER_THREAD; ++i) {
                 const uint slot = lid_s * path_items + i;
                 scratch.sample.paths[LM_ADDR(slot)] = spla_mmc_path_max(scratch.sample.paths[LM_ADDR(slot)],
@@ -604,6 +607,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
             for (uint chunk = 0u; chunk < (uint) common.num_chunks; ++chunk) {
                 const uint count = common.element_count[common.indexing[chunk]];
                 const uint step  = spla_mmc_ceil_div(count, MMC_PATH_OPTIONS);
+                #pragma unroll
                 for (uint i = 0u; i < MMC_LENGTH_SAMPLES_PER_THREAD; ++i) {
                     const MmcPath field = (scratch.sample.paths[LM_ADDR(lid_s * path_items + i)] >> (chunk * MMC_PATH_BITS)) & MMC_PATH_MASK;
                     output_count[i] += min(count, step * (uint) field);
@@ -621,6 +625,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
             }
             barrier(CLK_LOCAL_MEM_FENCE);
 
+            #pragma unroll
             for (uint i = MMC_LENGTH_SAMPLES_PER_THREAD - 1u; i > 0u; --i) {
                 if (sample_ids[i - 1u] == sample_ids[i]) {
                     output_count[i - 1u] = output_count[i];
@@ -665,6 +670,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
                 output_count[MMC_LENGTH_SAMPLES_PER_THREAD - 1u] =
                         scratch.sample.down_stream_count[LM_ADDR(lid_s + 1u)];
             }
+            #pragma unroll
             for (uint i = MMC_LENGTH_SAMPLES_PER_THREAD - 1u; i > 0u; --i) {
                 if (sample_ids[i - 1u] == sample_ids[i]) {
                     output_count[i - 1u] = output_count[i];
@@ -676,6 +682,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
                 common.use_path   = scratch.sample.paths[LM_ADDR(lid_s * path_items + (MMC_LENGTH_SAMPLES_PER_THREAD - 1u))];
                 common.use_max_id = scratch.sample.down_stream_indices[LM_ADDR(lid_s + 1u)];
             }
+            #pragma unroll
             for (uint i = 0u; i + 1u < MMC_LENGTH_SAMPLES_PER_THREAD; ++i) {
                 if (output_count[i] <= MMC_THRESHOLD &&
                     output_count[i + 1u] > MMC_THRESHOLD) {
@@ -829,6 +836,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
         MMC_VALUE_TYPE values[MMC_ELEMENTS_PER_THREAD];
         SacEntry       entries[MMC_ELEMENTS_PER_THREAD];
 
+        #pragma unroll
         for (uint i = 0u; i < MMC_ELEMENTS_PER_THREAD; ++i) {
             if (work_element[i] >= 0) {
                 const uint source  = common.indexing[(uint) work_element[i]];
@@ -911,6 +919,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
         }
 
         for (uint written = 0u; written < num_out; written += MMC_THREADS) {
+            #pragma unroll
             for (uint i = 0u; i < MMC_ELEMENTS_PER_THREAD; ++i) {
                 const uint state    = entries[i].state;
                 const uint memoffset = spla_sac_memoffset(state);
