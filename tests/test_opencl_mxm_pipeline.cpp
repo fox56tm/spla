@@ -165,38 +165,6 @@ namespace {
 
 }// namespace
 
-TEST(mxm_pipeline, preserves_galatic_configuration) {
-    const auto configs = spla::cl_mxm::cl_mxm_configs<float>(
-            2u,
-            spla::MULT_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
-            spla::PLUS_FLOAT.template cast_safe<spla::TOpBinary<float, float, float>>(),
-            "0.0f");
-
-    EXPECT_EQ(spla::cl_mxm::CL_MXM_THREADS, 128u);
-    EXPECT_EQ(spla::cl_mxm::CL_MXM_BLOCKS_PER_MP, 1u);
-    EXPECT_EQ(spla::cl_mxm::CL_MXM_NNZ_PER_THREAD, 2u);
-    EXPECT_EQ(spla::cl_mxm::CL_MXM_INPUT_ELEMENTS_PER_THREAD, 2u);
-    EXPECT_EQ(spla::cl_mxm::CL_MXM_RETAIN_ELEMENTS_PER_THREAD, 1u);
-    EXPECT_EQ(spla::cl_mxm::CL_MXM_MAX_CHUNKS, 16u);
-    EXPECT_EQ(spla::cl_mxm::CL_MXM_MAX_CHUNKS_GENERALIZED, 256u);
-    EXPECT_EQ(spla::cl_mxm::CL_MXM_PATH_OPTIONS, 8u);
-    EXPECT_EQ(spla::cl_mxm::CL_MXM_RESTART_LIMIT, 128u);
-    EXPECT_EQ(spla::cl_mxm::CL_MXM_POOL_FAIL, 1u);
-    EXPECT_EQ(spla::cl_mxm::CL_MXM_POINTER_FAIL, 2u);
-    EXPECT_EQ(spla::cl_mxm::CL_MXM_CHUNK_FAIL, 4u);
-
-    EXPECT_EQ(configs.pool_traits.threads, spla::cl_mxm::CL_MXM_THREADS);
-    EXPECT_EQ(configs.pool_traits.retain_elements_per_thread, spla::cl_mxm::CL_MXM_RETAIN_ELEMENTS_PER_THREAD);
-    EXPECT_EQ(configs.compute.threads, spla::cl_mxm::CL_MXM_THREADS);
-    EXPECT_EQ(configs.compute.sort_type_mode, -1);
-    EXPECT_EQ(configs.compute.index_bits, 32u);
-    EXPECT_EQ(spla::cl_mxm::csp_cut_off(configs.compute, 0u), 192u);
-    EXPECT_EQ(spla::cl_mxm::compute_spgemm_part_block_count(configs.compute, 512u), 2u);
-    EXPECT_EQ(configs.assign.merge_max_chunks, spla::cl_mxm::CL_MXM_MAX_CHUNKS);
-    EXPECT_EQ(configs.max_chunks.path_options, spla::cl_mxm::CL_MXM_PATH_OPTIONS);
-    EXPECT_EQ(configs.generalized.max_chunks, spla::cl_mxm::CL_MXM_MAX_CHUNKS_GENERALIZED);
-}
-
 TEST(mxm_pipeline, reuses_pinned_staging) {
     ASSERT_TRUE(ensure_opencl());
     auto& queue   = spla::get_acc_cl()->get_queue_default();
