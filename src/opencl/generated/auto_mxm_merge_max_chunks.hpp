@@ -2952,6 +2952,7 @@ __kernel void spla_mxm_merge_max_chunks_kernel(__global const uint*         bloc
                 }
             }
 
+            barrier(CLK_LOCAL_MEM_FENCE);
             spla_mmc_sort_samples((__local MmcSampleSortScratch*) &scratch.sample_sort,
                                   ids,
                                   payloads,

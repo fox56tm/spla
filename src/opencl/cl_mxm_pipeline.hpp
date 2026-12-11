@@ -36,10 +36,10 @@
 namespace spla {
     namespace cl_mxm {
 
-        static constexpr uint CL_MXM_THREADS                    = 128u;
+        static constexpr uint CL_MXM_THREADS                    = 256u;
         static constexpr uint CL_MXM_BLOCKS_PER_MP              = 1u;
         static constexpr uint CL_MXM_NNZ_PER_THREAD             = 2u;
-        static constexpr uint CL_MXM_INPUT_ELEMENTS_PER_THREAD  = 2u;
+        static constexpr uint CL_MXM_INPUT_ELEMENTS_PER_THREAD  = 4u;
         static constexpr uint CL_MXM_RETAIN_ELEMENTS_PER_THREAD = 1u;
         static constexpr uint CL_MXM_MAX_CHUNKS                 = 16u;
         static constexpr uint CL_MXM_MAX_CHUNKS_GENERALIZED     = 256u;
