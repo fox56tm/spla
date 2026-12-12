@@ -183,7 +183,7 @@ namespace spla {
             bytes = mmc_align_up(bytes, left_align);
             bytes += chunks * left_bytes;
             bytes = mmc_align_up(bytes, sizeof(std::uint32_t));
-            bytes += 4u * chunks * sizeof(std::uint32_t);
+            bytes += 3u * chunks * sizeof(std::uint32_t);
             return mmc_align_up(bytes, sizeof(std::uint64_t));
         }
 
