@@ -63,7 +63,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T54 | #336 | OpenCL mxm: shrink MergeGeneralized local memory footprint and fix mgg_common_local_bytes | [done #336] |
 | T55 | #339 | OpenCL mxm: align csp_emit_chunk_range and retained ring-buffer with GALATIC | [done #339] |
 | T56 | #340 | OpenCL mxm: reduce register pressure and spills in mxm_merge_simple.cl | [done #340] |
-| T57 | #341 | OpenCL mxm: reduce register pressure and spills in mxm_merge_generalized.cl | |
+| T57 | #341 | OpenCL mxm: reduce register pressure and spills in mxm_merge_generalized.cl | [done #341] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.

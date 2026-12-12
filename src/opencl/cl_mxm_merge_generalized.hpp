@@ -151,7 +151,7 @@ namespace spla {
             bytes = mgg_align_up(bytes, left_align);
             bytes += chunks * left_bytes;
             bytes = mgg_align_up(bytes, sizeof(std::uint32_t));
-            bytes += 5u * chunks * sizeof(std::uint32_t);
+            bytes += 4u * chunks * sizeof(std::uint32_t);
             bytes += static_cast<std::size_t>(config.threads) * sizeof(std::uint32_t);
             bytes += 2u * sizeof(std::uint32_t);
             return mgg_align_up(bytes, sizeof(std::uint64_t));
