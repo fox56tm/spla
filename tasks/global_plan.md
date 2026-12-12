@@ -61,6 +61,9 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T52 | #329 | OpenCL primitives: optimize block_scan and spla_block_scan_sum_uint in prefix_sum.cl | [done #329] |
 | T53 | #330 | OpenCL primitives: optimize DeviceScan coalesced loads/stores and items_per_thread | [done #330] |
 | T54 | #336 | OpenCL mxm: shrink MergeGeneralized local memory footprint and fix mgg_common_local_bytes | [done #336] |
+| T55 | #339 | OpenCL mxm: align csp_emit_chunk_range and retained ring-buffer with GALATIC | [done #339] |
+| T56 | #340 | OpenCL mxm: reduce register pressure and spills in mxm_merge_simple.cl | [done #340] |
+| T57 | #341 | OpenCL mxm: reduce register pressure and spills in mxm_merge_generalized.cl | |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.

@@ -2479,22 +2479,22 @@ typedef union {
     MxMMergeSimpleOut  out;
 } MxMMergeSimpleScratch;
 
-__kernel void spla_mxm_merge_simple_kernel(__global const uint*  block_offsets,
-                                           __global const uint*  shared_rows,
-                                           __global const ulong* output_row_list_heads,
-                                           __global uint*        output_row_count,
-                                           __global uchar*       chunks,
-                                           __global uint*        chunk_alloc,
-                                           const uint            chunk_size,
-                                           __global ulong*       chunks_pointers,
-                                           __global uint*        chunk_pointer_alloc,
-                                           const uint            chunk_pointer_capacity,
-                                           __global uint*        run_flag,
-                                           __global uint*        shared_rows_handled,
-                                           const uint            restart_offset,
-                                           __global uint*        chunk_pointer_pos,
-                                           const uint            sort_bits,
-                                           const uint            segment
+__kernel void spla_mxm_merge_simple_kernel(__global const uint* restrict  block_offsets,
+                                           __global const uint* restrict  shared_rows,
+                                           __global const ulong* restrict output_row_list_heads,
+                                           __global uint* restrict        output_row_count,
+                                           __global uchar* restrict       chunks,
+                                           __global uint* restrict        chunk_alloc,
+                                           const uint                     chunk_size,
+                                           __global ulong* restrict       chunks_pointers,
+                                           __global uint* restrict        chunk_pointer_alloc,
+                                           const uint                     chunk_pointer_capacity,
+                                           __global uint* restrict        run_flag,
+                                           __global uint* restrict        shared_rows_handled,
+                                           const uint                     restart_offset,
+                                           __global uint* restrict        chunk_pointer_pos,
+                                           const uint                     sort_bits,
+                                           const uint                     segment
                                            CHUNK_MULTI_SEGMENT_PARAMS) {
     const uint lid   = (uint) get_local_id(0);
     const uint block = (uint) get_group_id(0);
@@ -2622,11 +2622,6 @@ __kernel void spla_mxm_merge_simple_kernel(__global const uint*  block_offsets,
     thread_counts[1] = scratch.load.counts[LM_ADDR(lid * 2u + 1u)];
     barrier(CLK_LOCAL_MEM_FENCE);
 
-    ulong source_offset[MS_ELEMENTS_PER_THREAD];
-    uint  source_value_offset[MS_ELEMENTS_PER_THREAD];
-    uint  source_index_offset[MS_ELEMENTS_PER_THREAD];
-    uint  source_row[MS_ELEMENTS_PER_THREAD];
-
     wd_initialize(scratch.work.work_sum, scratch.work.scan_sum, thread_counts, lid);
     int work_element[MS_ELEMENTS_PER_THREAD];
     int within_element[MS_ELEMENTS_PER_THREAD];
@@ -2639,57 +2634,52 @@ __kernel void spla_mxm_merge_simple_kernel(__global const uint*  block_offsets,
                                            lid);
     (void) assigned;
 
-    for (uint i = 0u; i < MS_ELEMENTS_PER_THREAD; ++i) {
-        if (work_element[i] >= 0) {
-            const uint slot = (uint) work_element[i];
-            source_offset[i]       = common.chunk_offset[LM_ADDR(slot)];
-            source_value_offset[i] = common.value_offset[LM_ADDR(slot)];
-            source_index_offset[i] = common.index_offset[LM_ADDR(slot)];
-            source_row[i]          = slot / 2u;
-        } else {
-            source_offset[i]       = 0ul;
-            source_value_offset[i] = 0u;
-            source_index_offset[i] = 0u;
-            source_row[i]          = 0u;
-        }
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-
-    SacKey keys[MS_ELEMENTS_PER_THREAD];
-    MS_VALUE_TYPE values[MS_ELEMENTS_PER_THREAD];
     const SacKey column_mask = ((SacKey) 1 << MS_COL_BITS) - (SacKey) 1;
+    SacEntry     entries[MS_ELEMENTS_PER_THREAD];
+    uint         num_out;
+    {
+        SacKey        keys[MS_ELEMENTS_PER_THREAD];
+        MS_VALUE_TYPE values[MS_ELEMENTS_PER_THREAD];
 
-    for (uint i = 0u; i < MS_ELEMENTS_PER_THREAD; ++i) {
-        if (work_element[i] >= 0) {
+        #pragma unroll
+        for (uint i = 0u; i < MS_ELEMENTS_PER_THREAD; ++i) {
+            if (work_element[i] >= 0) {
+                const uint  slot          = (uint) work_element[i];
+                const ulong source_offset = common.chunk_offset[LM_ADDR(slot)];
+                const uint  src_val_off   = common.value_offset[LM_ADDR(slot)];
+                const uint  src_idx_off   = common.index_offset[LM_ADDR(slot)];
+                const uint  source_row    = slot >> 1u;
 #if CHUNK_MULTI_SEGMENT
-            __global uchar* src_seg = spla_chunk_select_segment(
-                    spla_chunk_pointer_segment(source_offset[i]), chunks CHUNK_MULTI_SEGMENT_ARGS);
-            __global uchar* header = src_seg + spla_chunk_pointer_offset(source_offset[i]);
+                __global uchar* src_seg = spla_chunk_select_segment(
+                        spla_chunk_pointer_segment(source_offset), chunks CHUNK_MULTI_SEGMENT_ARGS);
+                __global uchar* header = src_seg + spla_chunk_pointer_offset(source_offset);
 #else
-            __global uchar* header = chunks + spla_chunk_pointer_offset(source_offset[i]);
+                __global uchar* header = chunks + spla_chunk_pointer_offset(source_offset);
 #endif
-            __global MS_VALUE_TYPE* value_ptr =
-                    (__global MS_VALUE_TYPE*) (header + CHUNK_MEMBER_OFFSET + source_value_offset[i]);
-            __global const MS_INDEX_TYPE* index_ptr =
-                    (__global const MS_INDEX_TYPE*) ((__global uchar*) value_ptr + source_index_offset[i]);
-            const MS_INDEX_TYPE column = index_ptr[within_element[i]];
-            values[i] = value_ptr[within_element[i]];
-            const MS_INDEX_TYPE reduced = column - common.min_column_id[LM_ADDR(source_row[i])];
-            keys[i] = ((SacKey) source_row[i] << MS_COL_BITS) | ((SacKey) reduced & column_mask);
-        } else {
-            values[i] = MS_ADDITIVE_IDENTITY;
-            keys[i]   = (SacKey) ~0;
+                __global MS_VALUE_TYPE* value_ptr =
+                        (__global MS_VALUE_TYPE*) (header + CHUNK_MEMBER_OFFSET + src_val_off);
+                __global const MS_INDEX_TYPE* index_ptr =
+                        (__global const MS_INDEX_TYPE*) ((__global uchar*) value_ptr + src_idx_off);
+                const MS_INDEX_TYPE column = index_ptr[within_element[i]];
+                values[i] = value_ptr[within_element[i]];
+                const MS_INDEX_TYPE reduced = column - common.min_column_id[LM_ADDR(source_row)];
+                keys[i] = ((SacKey) source_row << MS_COL_BITS) | ((SacKey) reduced & column_mask);
+            } else {
+                values[i] = MS_ADDITIVE_IDENTITY;
+                keys[i]   = (SacKey) ~0;
+            }
         }
+        barrier(CLK_LOCAL_MEM_FENCE);
+
+        num_out = spla_sac_sort_and_combine_entries((__local SacScratch*) &scratch.sac,
+                                                    keys,
+                                                    values,
+                                                    entries,
+                                                    sort_bits,
+                                                    lid);
     }
 
-    SacEntry entries[MS_ELEMENTS_PER_THREAD];
-    const uint num_out = spla_sac_sort_and_combine_entries((__local SacScratch*) &scratch.sac,
-                                                           keys,
-                                                           values,
-                                                           entries,
-                                                           sort_bits,
-                                                           lid);
-
+    #pragma unroll
     for (uint i = 0u; i < MS_ELEMENTS_PER_THREAD; ++i) {
         if ((entries[i].state & 0x10000u) != 0u) {
             const uint row = (uint) (entries[i].index >> MS_COL_BITS);
@@ -2741,6 +2731,7 @@ __kernel void spla_mxm_merge_simple_kernel(__global const uint*  block_offsets,
     }
 
     for (uint written = 0u; written < num_out; written += MS_THREADS) {
+        #pragma unroll
         for (uint i = 0u; i < MS_ELEMENTS_PER_THREAD; ++i) {
             const uint state    = entries[i].state;
             const uint memoffset = spla_sac_memoffset(state);
