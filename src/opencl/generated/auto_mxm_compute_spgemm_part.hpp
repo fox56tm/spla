@@ -3238,41 +3238,42 @@ static inline int csp_emit_chunk_range(__local CspCommon*            common,
     const uint headers    = shared_last != 0 ? 2u : 1u;
 
     if (lid == 0u) {
-        const uint     sorting_bits = 32u - (uint) clz((uint) CSP_NNZ_PER_BLOCK);
-        const CspIndex first_row    = spla_arow_decode_row(common->arow_row_ids, common->min_broken_row);
+        const uint          sorting_bits = 32u - (uint) clz((uint) CSP_NNZ_PER_BLOCK);
+        const CspIndex      first_row    = spla_arow_decode_row(common->arow_row_ids, common->min_broken_row);
+        const ChunkSortType sort_key =
+                ((ChunkSortType) group << sorting_bits) | (common->chunk_counter + (headers - 1u));
+        spla_chunk_place(chunks,
+                         (uint) common->chunk_start_offset,
+                         emitted,
+                         (ChunkIndex) first_row,
+                         common->emit_first_count,
+                         common->emit_last_count,
+                         sort_key);
+
+        // Single-row chunks must link with first_row = 0 (back/last_count); keep both headers in lid == 0u
+        // to avoid a cross-lane barrier after spla_chunk_place.
         for (uint slot = 0u; slot < headers; ++slot) {
-            const ChunkSortType sort_key = ((ChunkSortType) group << sorting_bits) | (common->chunk_counter + slot);
-            spla_chunk_place(chunks,
-                             (uint) common->chunk_start_offset,
-                             emitted,
-                             (ChunkIndex) first_row,
-                             common->emit_first_count,
-                             common->emit_last_count,
-                             sort_key);
+            const int                   is_first_row = (slot == 0u && common->min_broken_row != common->max_broken_row) ? 1 : 0;
+            const AROW_ENCODED_ROW_TYPE encoded_row  = is_first_row != 0 ? common->min_broken_row : common->max_broken_row;
+            const uint                  row          = (uint) spla_arow_decode_row(common->arow_row_ids, encoded_row);
+            if (row < rows) {
+                spla_chunk_add_potentially_shared_row(row,
+                                                      chunks,
+                                                      common->chunk_start_offset,
+                                                      is_first_row,
+                                                      output_row_list_heads,
+                                                      shared_rows_tracker,
+                                                      shared_rows_alloc,
+                                                      0
+#if CHUNK_MULTI_SEGMENT
+                                                      ,
+                                                      common->segment
+#endif
+                );
+                atomic_add(output_row_chunk_count + row, 1u);
+            }
         }
         common->chunk_counter += headers;
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-
-    if (lid < headers) {
-        const AROW_ENCODED_ROW_TYPE encoded_row = lid == 0u ? common->min_broken_row : common->max_broken_row;
-        const uint                  row         = (uint) spla_arow_decode_row(common->arow_row_ids, encoded_row);
-        if (row < rows) {
-            spla_chunk_add_potentially_shared_row(row,
-                                                  chunks,
-                                                  common->chunk_start_offset,
-                                                  lid == 0u ? 1 : 0,
-                                                  output_row_list_heads,
-                                                  shared_rows_tracker,
-                                                  shared_rows_alloc,
-                                                  0
-#if CHUNK_MULTI_SEGMENT
-                                                  ,
-                                                  common->segment
-#endif
-            );
-            atomic_add(output_row_chunk_count + row, 1u);
-        }
     }
 
     return 1;
