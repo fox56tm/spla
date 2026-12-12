@@ -1,28 +1,21 @@
-# Detailed Plan: #341 — OpenCL mxm: reduce register pressure and spills in mxm_merge_generalized.cl
+# Detailed Plan: #342 — OpenCL mxm: further reduce register pressure and spills in mxm_merge_simple.cl
 
 ## Subtasks
 
-### S1: Narrow load/combine scope, hoist write-loop chunk pointers, simplify `anti_licm_zero` addressing, add `restrict`, and move `sort_keys` into `MggScratch` [done]
+### S1: Narrow `work_element`, `within_element`, `thread_counts`, and `column_mask` lifetimes and remove `access`/`count`/`value_offset`/`index_offset` private arrays in `mxm_merge_simple.cl` [done]
 
 **Code:**
-- `src/opencl/kernels/mxm_merge_generalized.cl`:
-  - Move `sort_keys[MGG_MAX_CHUNKS]` from `MxMMergeGeneralizedCommon` into the `MggScratch` union (with `barrier(CLK_LOCAL_MEM_FENCE)` between reading `scratch.sort_keys` into private `keys` and calling `spla_mgg_sort_index` on `scratch.index_sort`).
-  - Add `restrict` to non-aliasing `__global` pointer parameters of `spla_mxm_merge_generalized_kernel`.
-  - Simplify redundant `lid_s`, `lid_w`, `lid_sac`, `lid_out` reads of `anti_licm_zero` to a single `lid_loop = lid + anti_licm_zero` at the top of the `while (true)` loop, and factor repeated `start + (uint) work_element[i]` / `(uint) work_chunk[i]` addressing in the load loop.
-  - Narrow the scope of `work_chunk`, `work_element`, `keys`, and `values` to a `{ ... }` block enclosing `wd_assign_striped`, the load loop, and `spla_sac_sort_and_combine_entries` (matching `GALATIC/include/device/acSpGEMM_MergeGeneralized.cuh:541-593`).
-  - Hoist invariant `out_header`, `out_values`, and `out_indices` lookups out of the `written` write loop.
-- `src/opencl/cl_mxm_merge_generalized.hpp`:
-  - Update `mgg_common_local_bytes` from `5u * chunks` to `4u * chunks` (since `sort_keys` moved into `MggScratch`) and include `MGG_MAX_CHUNKS * sizeof(uint32_t)` in `mgg_index_sort_local_bytes` / `merge_generalized_local_memory_bytes`.
-- Regenerate `src/opencl/generated/auto_mxm_merge_generalized.hpp` via `python ./generate.py`.
+- `src/opencl/kernels/mxm_merge_simple.cl`:
+  - Scope `thread_counts` to `wd_initialize` so it dies before `wd_assign_striped`.
+  - Scope `work_element` and `within_element` to an inner `{ ... }` block enclosing `wd_assign_striped` and the `keys`/`values` load loop so both 8-element `int` arrays die before `spla_sac_sort_and_combine_entries` is called.
+  - Scope `column_mask` locally to the load loop and the `written` output loop instead of holding it live across `spla_sac_sort_and_combine_entries`, `spla_chunk_alloc`, and `spla_chunk_place`.
+- Regenerate `src/opencl/generated/auto_mxm_merge_simple.hpp` via `python ./generate.py`.
 
 **Tests:**
-- Run `test_opencl_mxm_merge_generalized` and full `run_tests.py` (37 test suites).
-- Measure register spill (`//.spill size`, `//.spill flag`, `*_simd*_entry_*.asm` via `IGC_ShaderDumpEnable=1`) and `CL_KERNEL_MAX_SUB_GROUP_SIZE_FOR_NDRANGE` with `LWS=256`.
-- Verify correctness against SuiteSparse:GraphBLAS on all 7 graphs × 5 semirings for 3 iterations.
+- Run `test_opencl_mxm_merge_simple` and `IGC_ShaderDumpEnable=1` + `CL_KERNEL_MAX_SUB_GROUP_SIZE_FOR_NDRANGE` (`LWS=256`).
 
 **Docs:**
-- Update `tasks/global_plan.md` and `tasks/detailed_plan.md` (with `Closes #341` on the S1 commit).
+- Update `tasks/global_plan.md` and `tasks/detailed_plan.md` (`Closes #342`).
 
 **Spec:**
-- `sort_keys` is written in `if (lid == 0u)` before any `MggScratch` member is used, and read into private `keys` right before `spla_mgg_sort_index`; a `barrier(CLK_LOCAL_MEM_FENCE)` after loading `keys` ensures `scratch.index_sort` does not overwrite `scratch.sort_keys` prematurely.
-- `common.chunk_offset` and `num_out` are invariant across the `written` loop, so hoisting `spla_chunk_header`, `spla_chunk_values`, and `spla_chunk_indices` out of the loop eliminates repeated address calculations per iteration.
+- `work_element` and `within_element` are only consumed by the `keys`/`values` load loop; narrowing them into an inner block frees 16 `int` registers per thread before `spla_sac_sort_and_combine_entries`.
