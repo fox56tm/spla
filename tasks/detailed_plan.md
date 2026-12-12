@@ -1,21 +1,20 @@
-# Detailed Plan: #342 — OpenCL mxm: further reduce register pressure and spills in mxm_merge_simple.cl
+# Detailed Plan: #343 — OpenCL mxm: further reduce register pressure and spills in mxm_merge_generalized.cl
 
 ## Subtasks
 
-### S1: Narrow `work_element`, `within_element`, `thread_counts`, and `column_mask` lifetimes and remove `access`/`count`/`value_offset`/`index_offset` private arrays in `mxm_merge_simple.cl` [done]
+### S1: Narrow `chunk_work_elements` and `wd_initialize` scope and factor `sample_offsets` difference in `mxm_merge_generalized.cl` [done]
 
 **Code:**
-- `src/opencl/kernels/mxm_merge_simple.cl`:
-  - Scope `thread_counts` to `wd_initialize` so it dies before `wd_assign_striped`.
-  - Scope `work_element` and `within_element` to an inner `{ ... }` block enclosing `wd_assign_striped` and the `keys`/`values` load loop so both 8-element `int` arrays die before `spla_sac_sort_and_combine_entries` is called.
-  - Scope `column_mask` locally to the load loop and the `written` output loop instead of holding it live across `spla_sac_sort_and_combine_entries`, `spla_chunk_alloc`, and `spla_chunk_place`.
-- Regenerate `src/opencl/generated/auto_mxm_merge_simple.hpp` via `python ./generate.py`.
+- `src/opencl/kernels/mxm_merge_generalized.cl`:
+  - Wrap `chunk_work_elements` and `wd_initialize` in an inner `{ ... }` block so `chunk_work_elements` and `look_for` die before `wd_assign_striped` and `spla_sac_sort_and_combine_entries`.
+  - Factor repeated `common.elements_handled` and `common.sample_offsets[lid_s] - handled` computations in the path-boundary check.
+- Regenerate `src/opencl/generated/auto_mxm_merge_generalized.hpp` via `python ./generate.py`.
 
 **Tests:**
-- Run `test_opencl_mxm_merge_simple` and `IGC_ShaderDumpEnable=1` + `CL_KERNEL_MAX_SUB_GROUP_SIZE_FOR_NDRANGE` (`LWS=256`).
+- Run `test_opencl_mxm_merge_generalized` and `IGC_ShaderDumpEnable=1` + `CL_KERNEL_MAX_SUB_GROUP_SIZE_FOR_NDRANGE` (`LWS=256`).
 
 **Docs:**
-- Update `tasks/global_plan.md` and `tasks/detailed_plan.md` (`Closes #342`).
+- Update `tasks/global_plan.md` and `tasks/detailed_plan.md` (`Closes #343`).
 
 **Spec:**
-- `work_element` and `within_element` are only consumed by the `keys`/`values` load loop; narrowing them into an inner block frees 16 `int` registers per thread before `spla_sac_sort_and_combine_entries`.
+- `chunk_work_elements` and `look_for` are only used to populate `scratch.work` via `wd_initialize`, so scoping them to an inner block prevents them from overlapping with `wd_assign_striped` and `spla_sac_sort_and_combine_entries`.

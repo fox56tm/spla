@@ -65,7 +65,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T56 | #340 | OpenCL mxm: reduce register pressure and spills in mxm_merge_simple.cl | [done #340] |
 | T57 | #341 | OpenCL mxm: reduce register pressure and spills in mxm_merge_generalized.cl | [done #341] |
 | T58 | #342 | OpenCL mxm: further reduce register pressure and spills in mxm_merge_simple.cl | [done #342] |
-| T59 | #343 | OpenCL mxm: further reduce register pressure and spills in mxm_merge_generalized.cl | |
+| T59 | #343 | OpenCL mxm: further reduce register pressure and spills in mxm_merge_generalized.cl | [done #343] |
 | T60 | #344 | OpenCL mxm: reduce register pressure and spills in mxm_merge_max_chunks.cl | |
 
 ## Dependencies

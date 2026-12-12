@@ -2949,15 +2949,19 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint* restrict   
 
             uint path_boundary = 0u;
             uint last_path     = 0u;
-            if (common.sample_offsets[MGG_THREADS - 1u] - common.elements_handled <= (MGG_INDEX_TYPE) MGG_TILE) {
-                if (lid_s == MGG_THREADS - 1u) {
-                    last_path = 1u;
+            {
+                const MGG_INDEX_TYPE handled = common.elements_handled;
+                if (common.sample_offsets[MGG_THREADS - 1u] - handled <= (MGG_INDEX_TYPE) MGG_TILE) {
+                    if (lid_s == MGG_THREADS - 1u) {
+                        last_path = 1u;
+                    }
+                } else {
+                    const MGG_INDEX_TYPE cur = common.sample_offsets[lid_s] - handled;
+                    path_boundary = lid_s >= common.global_path && lid_s < MGG_THREADS - 1u &&
+                                    cur <= (MGG_INDEX_TYPE) MGG_TILE &&
+                                    common.sample_offsets[lid_s + 1u] - handled > (MGG_INDEX_TYPE) MGG_TILE &&
+                                    cur != 0u;
                 }
-            } else {
-                path_boundary = lid_s >= common.global_path && lid_s < MGG_THREADS - 1u &&
-                                common.sample_offsets[lid_s] - common.elements_handled <= (MGG_INDEX_TYPE) MGG_TILE &&
-                                common.sample_offsets[lid_s + 1u] - common.elements_handled > (MGG_INDEX_TYPE) MGG_TILE &&
-                                common.sample_offsets[lid_s] - common.elements_handled != 0u;
             }
 
             sampling_required = spla_mgg_block_and(&scratch, !(path_boundary != 0u || last_path != 0u), lid_s);
@@ -2972,8 +2976,6 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint* restrict   
             barrier(CLK_LOCAL_MEM_FENCE);
         }
 
-        SacEntry entries[MGG_ELEMENTS_PER_THREAD];
-        uint     num_out;
         {
             const uint lid_w = lid + anti_licm_zero;
             MGG_INDEX_TYPE look_for = spla_mgg_get_sample(common.current_min_column,
@@ -3008,6 +3010,12 @@ __kernel void spla_mxm_merge_generalized_kernel(__global const uint* restrict   
                           scratch.work.scan_sum,
                           chunk_work_elements,
                           lid_w);
+        }
+
+        SacEntry entries[MGG_ELEMENTS_PER_THREAD];
+        uint     num_out;
+        {
+            const uint lid_w = lid + anti_licm_zero;
             int work_chunk[MGG_ELEMENTS_PER_THREAD];
             int work_element[MGG_ELEMENTS_PER_THREAD];
             wd_assign_striped(scratch.work.work_sum,
