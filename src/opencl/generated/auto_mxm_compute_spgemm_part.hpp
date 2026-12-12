@@ -3122,6 +3122,7 @@ static inline int csp_emit_chunk_range(__local CspCommon*            common,
                                        const uint                  lid,
                                        const uint                  start,
                                        const uint                  emitted,
+                                       const uint                  write_end,
                                        const uint                  remaining,
                                        const uint                  runflag,
                                        const uint                  capacity,
@@ -3177,8 +3178,8 @@ static inline int csp_emit_chunk_range(__local CspCommon*            common,
     __global CSP_VALUE_TYPE* val_start   = spla_chunk_values(header, emitted);
     __global ChunkIndex*     index_start = spla_chunk_indices(header, emitted);
 
-    for (uint written = start; written < emitted_end; written += CSP_TEMP_ITEMS_PER_BLOCK) {
-        const uint batch_end = min(written + CSP_TEMP_ITEMS_PER_BLOCK, emitted_end);
+    for (uint written = start; written < write_end; written += CSP_TEMP_ITEMS_PER_BLOCK) {
+        const uint batch_end = min(written + CSP_TEMP_ITEMS_PER_BLOCK, write_end);
         #pragma unroll
         for (uint i = 0u; i < CSP_MERGE_ELEMENTS_PER_THREAD; ++i) {
             const uint state = states[i];
@@ -3598,6 +3599,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         wd_remove_work(common.work_sum, (int) skip_work, lid);
         barrier(CLK_LOCAL_MEM_FENCE);
     }
+    uint temp_offset = 0u;
     while (wd_work_available(common.work_sum) > 0) {
         const uint lid_wd = lid + anti_licm_zero;
         if (lid == 0u) {
@@ -3649,7 +3651,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                 } else if (i < CSP_COMBINE_ELEMENTS_PER_THREAD) {
                     const int slot = (int) (i * CSP_THREADS + lid_wd) - ((int) CSP_COMBINE_ITEMS - (int) common.temp_data);
                     if (slot >= 0) {
-                        const uint                  access = (uint) slot;
+                        const uint                  access = (temp_offset + (uint) slot) % (uint) CSP_TEMP_ITEMS_PER_BLOCK;
                         const AROW_ENCODED_ROW_TYPE r      = common.comb.current.row_ids[access];
                         const CspIndex              c      = common.comb.current.col_ids[access];
                         r_arr[i]                           = r;
@@ -3856,7 +3858,8 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                 }
                 barrier(CLK_LOCAL_MEM_FENCE);
 
-                const uint num = common.emit_num;
+                const uint num       = common.emit_num;
+                const uint write_end = (c + 1u == chunk_count) ? common.temp_data : (emit_start + num);
                 if (!csp_emit_chunk_range(&common,
                                           keys,
                                           values,
@@ -3880,12 +3883,14 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                                           lid_emit,
                                           emit_start,
                                           num,
+                                          write_end,
                                           remaining,
                                           common.runflag,
                                           capacity,
                                           chunk_pointer_capacity)) {
                     return;
                 }
+                temp_offset = num % (uint) CSP_TEMP_ITEMS_PER_BLOCK;
 
                 if (lid == 0u) {
                     if (remaining == num) {
@@ -3904,28 +3909,10 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                     barrier(CLK_LOCAL_MEM_FENCE);
                 }
             }
-            barrier(CLK_LOCAL_MEM_FENCE);
 
-            const uint emitted_total = emit_total - common.alloc_data;
-            const uint retained      = common.temp_data - emitted_total;
-            if (retained != 0u) {
-                #pragma unroll
-                for (uint i = 0u; i < CSP_MERGE_ELEMENTS_PER_THREAD; ++i) {
-                    const uint state = states[i];
-                    if (keys[i] == (SacKey) -1 || (state & 0x1u) == 0u) {
-                        continue;
-                    }
-                    const uint poffset = spla_sac_memoffset(state);
-                    if (poffset >= emitted_total) {
-                        const uint     slot      = poffset - emitted_total;
-                        const SacKey   index     = keys[i];
-                        const CspIndex local_row = (CspIndex) (index >> key_col_bits);
-                        const CspIndex local_col = (CspIndex) (index & CSP_KEY_MASK(key_col_bits));
-                        common.comb.current.row_ids[slot] = (AROW_ENCODED_ROW_TYPE) (common.min_row + local_row);
-                        common.comb.current.col_ids[slot] = common.min_col + local_col;
-                        common.comb.current.values[slot]  = values[i];
-                    }
-                }
+            const uint retained = common.temp_data - emit_total;
+            if (chunk_count == 0u) {
+                temp_offset = 0u;
             }
             if (lid == 0u) {
                 common.temp_data = retained;
@@ -3949,6 +3936,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                 common.comb.current.col_ids[poffset] = common.min_col + local_col;
                 common.comb.current.values[poffset]  = values[i];
             }
+            temp_offset = 0u;
         }
 
         barrier(CLK_LOCAL_MEM_FENCE);
