@@ -771,20 +771,8 @@ namespace spla {
 
             const uint restart_rows = merge_offsets.shared_rows_simple + merge_offsets.shared_rows_max_chunks +
                                       merge_offsets.shared_rows_generalized;
-            uint output_count = 0u;
 
-            if (restart_rows == 0u) {
-                status = compute_row_offsets(queue, split.output_row_offsets, a_rows, tmp_alloc);
-                if (status != Status::Ok) {
-                    return status;
-                }
-                queue.enqueueCopyBuffer(split.output_row_offsets,
-                                        status_layout.output_count,
-                                        static_cast<std::size_t>(a_rows) * sizeof(uint),
-                                        0u,
-                                        sizeof(uint));
-                output_count = staging.read<uint>(queue, status_layout.output_count, 1u)[0u];
-            } else {
+            if (restart_rows != 0u) {
                 const uint max_blocks      = std::max(block_count, a_rows) + 2u;
                 auto       dummy_offsets   = cl_mxm_uninit_buffer<uint>(allocator, max_blocks);
                 auto       handled         = cl_mxm_buffer<uint>(allocator, queue, restart_rows, 0u);
@@ -934,26 +922,12 @@ namespace spla {
 
                     merge_queues.mark_done();
                     merge_queues.make_source_wait(queue);
-                    status = cl_mxm_copy_row_counts<T>(queue, output_row_count, split.output_row_offsets, a_rows);
-                    if (status != Status::Ok) {
-                        return status;
-                    }
-                    status = compute_row_offsets(queue, split.output_row_offsets, a_rows, tmp_alloc);
-                    if (status != Status::Ok) {
-                        return status;
-                    }
-                    queue.enqueueCopyBuffer(split.output_row_offsets,
-                                            status_layout.output_count,
-                                            static_cast<std::size_t>(a_rows) * sizeof(uint),
-                                            0u,
-                                            sizeof(uint));
                     const auto merge_snapshot = status_layout.snapshot(queue, staging);
                     const uint merge_flags    = merge_snapshot[status_layout.flag_slot()];
                     if ((merge_flags & CL_MXM_CHUNK_FAIL) != 0u) {
                         return Status::NotImplemented;
                     }
                     if (merge_flags == 0u) {
-                        output_count = merge_snapshot[status_layout.output_count_slot()];
                         break;
                     }
                     status = cl_mxm_handle_restart(queue,
@@ -972,7 +946,23 @@ namespace spla {
                     sync_restart_sizes();
                     status_layout.reset_flags(queue);
                 }
+
+                status = cl_mxm_copy_row_counts<T>(queue, output_row_count, split.output_row_offsets, a_rows);
+                if (status != Status::Ok) {
+                    return status;
+                }
             }
+
+            status = compute_row_offsets(queue, split.output_row_offsets, a_rows, tmp_alloc);
+            if (status != Status::Ok) {
+                return status;
+            }
+            queue.enqueueCopyBuffer(split.output_row_offsets,
+                                    status_layout.output_count,
+                                    static_cast<std::size_t>(a_rows) * sizeof(uint),
+                                    0u,
+                                    sizeof(uint));
+            const uint output_count = staging.read<uint>(queue, status_layout.output_count, 1u)[0u];
 
             cl_mxm_resize_csr<T>(a_rows, output_count, R);
             if (a_rows != 0u) {

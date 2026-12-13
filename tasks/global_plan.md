@@ -69,7 +69,7 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T60 | #344 | OpenCL mxm: reduce register pressure and spills in mxm_merge_max_chunks.cl | [done #344] |
 | T61 | #345 | OpenCL mxm: keep SLM under 32 KiB for retain=2 on pair semirings | [done #345] |
 | T62 | #346 | OpenCL mxm: remove expected_overlap, expected_overlap_inv, and nnz_buffer | [done #346] |
-| T63 | #347 | OpenCL mxm: move compute_row_offsets out of the merge loop | pending |
+| T63 | #347 | OpenCL mxm: move compute_row_offsets out of the merge loop | [done #347] |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
