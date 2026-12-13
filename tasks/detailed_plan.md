@@ -1,27 +1,29 @@
-# Detailed Plan: #344 — OpenCL mxm: reduce register pressure and spills in mxm_merge_max_chunks.cl
+# Detailed Plan: #345 — OpenCL mxm: keep SLM under 32 KiB for retain=2 on pair semirings
 
 ## Subtasks
 
-### S1: Narrow lifetimes, hoist write-loop pointers, add `restrict`, and move `sort_keys` into `MxMMergeMaxChunksScratch` in `mxm_merge_max_chunks.cl` [done]
+### S1: Union radix-sort exchange, remove `CspTempMem.setup` bank-padding, and enable `RETAIN = 2` [done]
 
 **Code:**
-- `src/opencl/kernels/mxm_merge_max_chunks.cl`:
-  - Move `sort_keys[MMC_MAX_CHUNKS]` from `MxMMergeMaxChunksCommon` into the `MxMMergeMaxChunksScratch` union (with `barrier(CLK_LOCAL_MEM_FENCE)` after loading `keys[0]` before `spla_mmc_sort_index`).
-  - Add `restrict` to non-aliasing `__global` pointer parameters of `spla_mxm_merge_max_chunks_kernel`.
-  - Narrow `ids` and `payloads` to an inner block enclosing `spla_mmc_sort_samples` and `path_input`/`paths`/`sample_ids` setup so `payloads` dies before `spla_mmc_scan_path` and downstream propagation.
-  - Scope `thread_counts` to `wd_initialize`, and narrow `work_element`, `within_element`, `keys`, and `values` to the load/combine block (with `work_element` and `within_element` in an inner block before `spla_sac_sort_and_combine_entries`).
-  - Hoist invariant `out_header`, `out_values`, and `out_indices` lookups out of the `written` write loop.
-- `src/opencl/cl_mxm_merge_max_chunks.hpp`:
-  - Update `mmc_common_local_bytes` from `4u * chunks` to `3u * chunks` to reflect `sort_keys` moving into `MxMMergeMaxChunksScratch`.
-- Regenerate `src/opencl/generated/auto_mxm_merge_max_chunks.hpp` via `python ./generate.py`.
+- `src/opencl/kernels/sort_radix.cl`:
+  - In `SPLA_DEFINE_BLOCK_RADIX_SORT_SCRATCH`, change `exchange` from `struct { key_type keys[slots]; payload_type payloads[slots]; } exchange;` to `union { key_type keys[slots]; payload_type payloads[slots]; } exchange;`.
+  - In `SPLA_DEFINE_BLOCK_RADIX_SORT`, split the exchange into two sequential phases separated by `barrier(CLK_LOCAL_MEM_FENCE)`:
+    1. Scatter `keys[i]` to `scratch->exchange.keys[exchange_addr(ranks[i])]`, `barrier(CLK_LOCAL_MEM_FENCE)`, gather `keys[i]` from `scratch->exchange.keys[exchange_addr(thread_id * items + i)]`.
+    2. `barrier(CLK_LOCAL_MEM_FENCE)`, scatter `payloads[i]` to `scratch->exchange.payloads[exchange_addr(ranks[i])]`, `barrier(CLK_LOCAL_MEM_FENCE)`, gather `payloads[i]` from `scratch->exchange.payloads[exchange_addr(thread_id * items + i)]`.
+  - Verify `radix_sort_local` in `sort_radix.cl` has no `exchange` buffer and remains consistent.
+- `src/opencl/kernels/mxm_compute_spgemm_part.cl`:
+  - Remove `LM_SIZE(...)` padding on `CspTempMem.setup.direct_scan` and `CspTempMem.setup.compact` (`columns`, `values`, `rows`, `work`), and replace `LM_ADDR(...)` with direct indexing at their access sites (`spla_block_scan_sum_uint_scalar` still fits within `CSP_NNZ_PER_BLOCK` = 512 uints).
+- `src/opencl/cl_mxm_pipeline.hpp`:
+  - Set `CL_MXM_RETAIN_ELEMENTS_PER_THREAD = 2u`.
+- Regenerate `src/opencl/generated/*.hpp` via `python ./generate.py`.
 
 **Tests:**
-- Run `test_opencl_mxm_merge_max_chunks` and full `run_tests.py` (37 test suites).
-- Measure register spill (`//.spill size`, `//.spill flag`, `//.private memory size`, `*_simd*_entry_*.asm` via `IGC_ShaderDumpEnable=1`) and `CL_KERNEL_MAX_SUB_GROUP_SIZE_FOR_NDRANGE` with `LWS=256`.
-- Run 7 graphs × 5 semirings correctness check against SuiteSparse:GraphBLAS for 3 iterations.
+- Run `python ./build.py --build-dir=build --build-type=Release --tests=YES` and `python ./run_tests.py --build-dir=build` (plus GPU run if available).
+- Verify SLM size < 32,768 B for `compute_spgemm_part`, `merge_simple`, `merge_generalized`, and `merge_max_chunks` on `pair_plus` with `RETAIN = 2`.
+- Run 7 graphs × 5 semirings correctness check against SuiteSparse:GraphBLAS (`bench/run_mxm_bench.sh`).
 
 **Docs:**
-- Update `tasks/global_plan.md` and `tasks/detailed_plan.md` (`Closes #344`).
+- Update `tasks/global_plan.md` and `tasks/detailed_plan.md` (`Closes #345`).
 
 **Spec:**
-- Aligns `mxm_merge_max_chunks.cl` with the register-pressure reductions in `mxm_merge_simple.cl` and `mxm_merge_generalized.cl` and `GALATIC/include/device/acSpGEMM_MergeMaxChunks.cuh`.
+- Reduces `SacRadixSortScratch`, `MggIndexSortScratch`, `MmcIndexSortScratch`, and `MmcSampleSortScratch` exchange SLM by overlapping `keys` and `payloads`, and saves 384 B in `CspTempMem.setup` so all mxm kernels stay under 32 KiB SLM at `RETAIN = 2` on `pair_*` semirings.

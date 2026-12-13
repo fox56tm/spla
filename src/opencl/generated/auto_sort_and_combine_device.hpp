@@ -694,7 +694,7 @@ __kernel void prefix_sum_propagate(__global TYPE*       g_values,
             } aliasable;                                                                   \
             uint scan_storage[LM_SIZE(threads + 1u)];                                      \
         } radix;                                                                           \
-        struct {                                                                           \
+        union {                                                                            \
             key_type     keys[slots];                                                      \
             payload_type payloads[slots];                                                  \
         } exchange;                                                                        \
@@ -768,16 +768,23 @@ __kernel void prefix_sum_propagate(__global TYPE*       g_values,
                                                                                                                     \
             _Pragma("unroll")                                                                                       \
             for (uint i = 0u; i < items; ++i) {                                                                      \
-                const uint slot                 = exchange_addr(ranks[i]);                                          \
-                scratch->exchange.keys[slot]     = keys[i];                                                         \
-                scratch->exchange.payloads[slot] = payloads[i];                                                     \
+                scratch->exchange.keys[exchange_addr(ranks[i])] = keys[i];                                          \
             }                                                                                                       \
             barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
             _Pragma("unroll")                                                                                       \
             for (uint i = 0u; i < items; ++i) {                                                                      \
-                const uint slot = exchange_addr(thread_id * items + i);                                             \
-                keys[i]         = scratch->exchange.keys[slot];                                                     \
-                payloads[i]     = scratch->exchange.payloads[slot];                                                 \
+                keys[i] = scratch->exchange.keys[exchange_addr(thread_id * items + i)];                             \
+            }                                                                                                       \
+            barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
+                                                                                                                    \
+            _Pragma("unroll")                                                                                       \
+            for (uint i = 0u; i < items; ++i) {                                                                      \
+                scratch->exchange.payloads[exchange_addr(ranks[i])] = payloads[i];                                  \
+            }                                                                                                       \
+            barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
+            _Pragma("unroll")                                                                                       \
+            for (uint i = 0u; i < items; ++i) {                                                                      \
+                payloads[i] = scratch->exchange.payloads[exchange_addr(thread_id * items + i)];                     \
             }                                                                                                       \
         }                                                                                                           \
     }

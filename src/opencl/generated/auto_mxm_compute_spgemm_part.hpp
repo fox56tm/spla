@@ -1948,7 +1948,7 @@ static inline void spla_mxm_update_max_value_array_full_local(__local UPDATE_VAL
             } aliasable;                                                                   \
             uint scan_storage[LM_SIZE(threads + 1u)];                                      \
         } radix;                                                                           \
-        struct {                                                                           \
+        union {                                                                            \
             key_type     keys[slots];                                                      \
             payload_type payloads[slots];                                                  \
         } exchange;                                                                        \
@@ -2022,16 +2022,23 @@ static inline void spla_mxm_update_max_value_array_full_local(__local UPDATE_VAL
                                                                                                                     \
             _Pragma("unroll")                                                                                       \
             for (uint i = 0u; i < items; ++i) {                                                                      \
-                const uint slot                 = exchange_addr(ranks[i]);                                          \
-                scratch->exchange.keys[slot]     = keys[i];                                                         \
-                scratch->exchange.payloads[slot] = payloads[i];                                                     \
+                scratch->exchange.keys[exchange_addr(ranks[i])] = keys[i];                                          \
             }                                                                                                       \
             barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
             _Pragma("unroll")                                                                                       \
             for (uint i = 0u; i < items; ++i) {                                                                      \
-                const uint slot = exchange_addr(thread_id * items + i);                                             \
-                keys[i]         = scratch->exchange.keys[slot];                                                     \
-                payloads[i]     = scratch->exchange.payloads[slot];                                                 \
+                keys[i] = scratch->exchange.keys[exchange_addr(thread_id * items + i)];                             \
+            }                                                                                                       \
+            barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
+                                                                                                                    \
+            _Pragma("unroll")                                                                                       \
+            for (uint i = 0u; i < items; ++i) {                                                                      \
+                scratch->exchange.payloads[exchange_addr(ranks[i])] = payloads[i];                                  \
+            }                                                                                                       \
+            barrier(CLK_LOCAL_MEM_FENCE);                                                                           \
+            _Pragma("unroll")                                                                                       \
+            for (uint i = 0u; i < items; ++i) {                                                                      \
+                payloads[i] = scratch->exchange.payloads[exchange_addr(thread_id * items + i)];                     \
             }                                                                                                       \
         }                                                                                                           \
     }
@@ -2977,12 +2984,12 @@ typedef union {
 
 typedef union {
     struct {
-        uint direct_scan[LM_SIZE(CSP_NNZ_PER_BLOCK)];
+        uint direct_scan[CSP_NNZ_PER_BLOCK];
         struct {
-            CspIndex              columns[LM_SIZE(CSP_NNZ_PER_BLOCK)];
-            CSP_LEFT_TYPE         values[LM_SIZE(CSP_NNZ_PER_BLOCK)];
-            AROW_ENCODED_ROW_TYPE rows[LM_SIZE(CSP_NNZ_PER_BLOCK)];
-            int                   work[LM_SIZE(CSP_NNZ_PER_BLOCK)];
+            CspIndex              columns[CSP_NNZ_PER_BLOCK];
+            CSP_LEFT_TYPE         values[CSP_NNZ_PER_BLOCK];
+            AROW_ENCODED_ROW_TYPE rows[CSP_NNZ_PER_BLOCK];
+            int                   work[CSP_NNZ_PER_BLOCK];
         } compact;
     } setup;
     struct {
@@ -3562,32 +3569,32 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
         barrier(CLK_LOCAL_MEM_FENCE);
         _Pragma("unroll")
         for (uint i = 0u; i < CSP_NNZ_PER_THREAD; ++i) {
-            common.temp.setup.direct_scan[LM_ADDR(lid * CSP_NNZ_PER_THREAD + i)] = direct_out[i];
+            common.temp.setup.direct_scan[lid * CSP_NNZ_PER_THREAD + i] = direct_out[i];
         }
         barrier(CLK_LOCAL_MEM_FENCE);
 
         for (uint i = 0u; i < CSP_NNZ_PER_THREAD; ++i) {
             const uint position   = lid + i * CSP_THREADS;
             const uint is_direct  = common.comb.setup.direct_flags[LM_ADDR(position)];
-            const uint direct_pos = common.temp.setup.direct_scan[LM_ADDR(position)];
+            const uint direct_pos = common.temp.setup.direct_scan[position];
             const uint target     = is_direct != 0u
                                             ? direct_pos
                                             : common.direct_chunk_rows + (position - direct_pos);
-            common.temp.setup.compact.columns[LM_ADDR(target)] = common.a_col_ids[position];
-            common.temp.setup.compact.values[LM_ADDR(target)]  = common.a_values[position];
-            common.temp.setup.compact.rows[LM_ADDR(target)] =
+            common.temp.setup.compact.columns[target] = common.a_col_ids[position];
+            common.temp.setup.compact.values[target]  = common.a_values[position];
+            common.temp.setup.compact.rows[target] =
                     spla_arow_get_encoded_row(common.arow_row_ids, common.arow_references, position);
-            common.temp.setup.compact.work[LM_ADDR(target)] = thread_work[i];
+            common.temp.setup.compact.work[target] = thread_work[i];
         }
         barrier(CLK_LOCAL_MEM_FENCE);
 
         for (uint i = 0u; i < CSP_NNZ_PER_THREAD; ++i) {
             const uint position        = lid + i * CSP_THREADS;
-            common.a_col_ids[position] = common.temp.setup.compact.columns[LM_ADDR(position)];
-            common.a_values[position]  = common.temp.setup.compact.values[LM_ADDR(position)];
+            common.a_col_ids[position] = common.temp.setup.compact.columns[position];
+            common.a_values[position]  = common.temp.setup.compact.values[position];
             spla_arow_store_encoded_row(common.arow_row_ids, common.arow_references, position,
-                                        common.temp.setup.compact.rows[LM_ADDR(position)]);
-            thread_work[i] = common.temp.setup.compact.work[LM_ADDR(position)];
+                                        common.temp.setup.compact.rows[position]);
+            thread_work[i] = common.temp.setup.compact.work[position];
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
