@@ -446,13 +446,6 @@ namespace spla {
             return fresh;
         }
 
-        static inline std::uint32_t cl_mxm_float_bits(float value) {
-            std::uint32_t bits = 0u;
-            static_assert(sizeof(bits) == sizeof(value));
-            std::memcpy(&bits, &value, sizeof(bits));
-            return bits;
-        }
-
         struct ClMxmRestartState {
             uint pool         = 0u;
             uint pointers     = 0u;
@@ -665,53 +658,38 @@ namespace spla {
             auto output_row_count    = cl_mxm_buffer<uint>(allocator, queue, a_rows, 0u);
             auto shared_rows_tracker = cl_mxm_uninit_buffer<uint>(allocator, a_rows);
 
-            const float overlap          = std::min(1.0f,
-                                                    (static_cast<float>(nnz_b) / static_cast<float>(b_rows)) /
-                                                            static_cast<float>(b_cols));
-            const float overlap_inv      = overlap > 0.0f ? 1.0f / overlap : 0.0f;
-            const auto  overlap_bits     = cl_mxm_float_bits(overlap);
-            const auto  overlap_inv_bits = cl_mxm_float_bits(overlap_inv);
-
-            auto expected_overlap     = cl_mxm_buffer<uint>(allocator, queue, a_rows, overlap_bits);
-            auto expected_overlap_inv = cl_mxm_buffer<uint>(allocator, queue, a_rows, overlap_inv_bits);
-
-            auto nnz_buffer = cl_mxm_buffer<uint>(allocator, queue, block_count, nnz_a);
-
             ComputeSpgemmPartBuffers compute_buffers;
-            compute_buffers.values_a                 = A.Ax;
-            compute_buffers.indices_a                = A.Aj;
-            compute_buffers.offsets_a                = A.Ap;
-            compute_buffers.values_b                 = B.Ax;
-            compute_buffers.indices_b                = B.Aj;
-            compute_buffers.offsets_b                = B.Ap;
-            compute_buffers.starting_ids             = split.block_starts;
-            compute_buffers.nnz                      = nnz_buffer;
-            compute_buffers.chunks                   = pool.chunk_storage.empty() ? cl::Buffer() : pool.chunk_storage.front();
-            compute_buffers.chunk_alloc              = status_layout.chunk_alloc;
-            compute_buffers.chunk_worst_case         = status_layout.chunk_worst_case;
-            compute_buffers.chunks_pointers          = pool.chunk_pointers;
-            compute_buffers.chunk_pointer_alloc      = status_layout.pointer_alloc;
-            compute_buffers.output_row_count         = output_row_count;
-            compute_buffers.output_row_list_heads    = split.output_row_list_head;
-            compute_buffers.output_row_chunk_count   = split.output_row_chunk_count;
-            compute_buffers.shared_rows_tracker      = shared_rows_tracker;
-            compute_buffers.shared_rows_alloc        = status_layout.shared_rows_alloc;
-            compute_buffers.expected_row_overlap     = expected_overlap;
-            compute_buffers.expected_row_overlap_inv = expected_overlap_inv;
-            compute_buffers.run_flags                = status_layout.flags;
-            compute_buffers.completion_status        = split.completion_status;
-            compute_buffers.chunk_counter            = split.chunk_counter;
-            compute_buffers.chunk_pointer_position   = status_layout.pointer_position;
-            compute_buffers.direct_indices_base      = B.Aj;
-            compute_buffers.direct_values_base       = B.Ax;
-            compute_buffers.nnz_count                = nnz_a;
-            compute_buffers.nnz_b_count              = nnz_b;
-            compute_buffers.rows                     = a_rows;
-            compute_buffers.cols                     = b_cols;
-            compute_buffers.row_slots                = a_rows;
-            compute_buffers.shared_row_capacity      = a_rows;
-            constexpr auto max_uint32                = static_cast<std::size_t>(std::numeric_limits<uint>::max());
-            constexpr auto max_index                 = static_cast<std::size_t>(0x7fffffffu);
+            compute_buffers.values_a               = A.Ax;
+            compute_buffers.indices_a              = A.Aj;
+            compute_buffers.offsets_a              = A.Ap;
+            compute_buffers.values_b               = B.Ax;
+            compute_buffers.indices_b              = B.Aj;
+            compute_buffers.offsets_b              = B.Ap;
+            compute_buffers.starting_ids           = split.block_starts;
+            compute_buffers.chunks                 = pool.chunk_storage.empty() ? cl::Buffer() : pool.chunk_storage.front();
+            compute_buffers.chunk_alloc            = status_layout.chunk_alloc;
+            compute_buffers.chunk_worst_case       = status_layout.chunk_worst_case;
+            compute_buffers.chunks_pointers        = pool.chunk_pointers;
+            compute_buffers.chunk_pointer_alloc    = status_layout.pointer_alloc;
+            compute_buffers.output_row_count       = output_row_count;
+            compute_buffers.output_row_list_heads  = split.output_row_list_head;
+            compute_buffers.output_row_chunk_count = split.output_row_chunk_count;
+            compute_buffers.shared_rows_tracker    = shared_rows_tracker;
+            compute_buffers.shared_rows_alloc      = status_layout.shared_rows_alloc;
+            compute_buffers.run_flags              = status_layout.flags;
+            compute_buffers.completion_status      = split.completion_status;
+            compute_buffers.chunk_counter          = split.chunk_counter;
+            compute_buffers.chunk_pointer_position = status_layout.pointer_position;
+            compute_buffers.direct_indices_base    = B.Aj;
+            compute_buffers.direct_values_base     = B.Ax;
+            compute_buffers.nnz_count              = nnz_a;
+            compute_buffers.nnz_b_count            = nnz_b;
+            compute_buffers.rows                   = a_rows;
+            compute_buffers.cols                   = b_cols;
+            compute_buffers.row_slots              = a_rows;
+            compute_buffers.shared_row_capacity    = a_rows;
+            constexpr auto max_uint32              = static_cast<std::size_t>(std::numeric_limits<uint>::max());
+            constexpr auto max_index               = static_cast<std::size_t>(0x7fffffffu);
             if (estimate.chunk_pool_bytes > max_uint32 || estimate.chunk_pointer_count > max_index) {
                 return Status::NotImplemented;
             }

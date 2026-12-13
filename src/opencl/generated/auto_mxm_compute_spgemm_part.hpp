@@ -3306,7 +3306,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                                                   __global const CspIndex*       restrict indices_b,
                                                   __global const uint*           restrict offsets_b,
                                                   __global const uint*                  starting_ids,
-                                                  __global const uint*                  nnz,
+                                                  const uint                            nnz,
                                                   const uint                            rows,
                                                   __global uchar*                       chunks,
                                                   __global uint*                        chunk_alloc,
@@ -3320,8 +3320,6 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
                                                   __global uint*                        output_row_chunk_count,
                                                   __global uint*                        shared_rows_tracker,
                                                   __global uint*                        shared_rows_alloc,
-                                                  __global const uint*                  expected_row_overlap,
-                                                  __global const uint*                  expected_row_overlap_inv,
                                                   __global uint*                        run_flags,
                                                   __global uint*                        completion_status,
                                                   __global uint*                        chunk_counter,
@@ -3341,8 +3339,6 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
     (void) chunk_worst_case;
     (void) direct_indices_base;
     (void) direct_values_base;
-    (void) expected_row_overlap;
-    (void) expected_row_overlap_inv;
     if (lid < 2u) {
         common.block_start_end[lid] = starting_ids[group + lid];
     }
@@ -3388,7 +3384,7 @@ __kernel void spla_mxm_compute_spgemm_part_kernel(__global const CSP_LEFT_TYPE* 
     }
 
     const uint group_nnz_start = group * CSP_NNZ_PER_BLOCK;
-    const int  worknnz         = (int) min(CSP_NNZ_PER_BLOCK, nnz[group] - group_nnz_start);
+    const int  worknnz         = (int) min(CSP_NNZ_PER_BLOCK, nnz - group_nnz_start);
     const uint first_row       = common.block_start_end[0];
     const uint end_row         = common.block_start_end[1];
 

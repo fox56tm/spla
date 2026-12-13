@@ -55,7 +55,6 @@ namespace spla {
             cl::Buffer indices_b;
             cl::Buffer offsets_b;
             cl::Buffer starting_ids;
-            cl::Buffer nnz;
             cl::Buffer chunks;
             cl::Buffer chunk_alloc;
             cl::Buffer chunk_worst_case;
@@ -66,8 +65,6 @@ namespace spla {
             cl::Buffer output_row_chunk_count;
             cl::Buffer shared_rows_tracker;
             cl::Buffer shared_rows_alloc;
-            cl::Buffer expected_row_overlap;
-            cl::Buffer expected_row_overlap_inv;
             cl::Buffer run_flags;
             cl::Buffer completion_status;
             cl::Buffer chunk_counter;
@@ -381,7 +378,7 @@ namespace spla {
                 !has_bytes(buffers.indices_b, static_cast<std::size_t>(buffers.nnz_b_count) * index_bytes) ||
                 !has_bytes(buffers.offsets_b, (static_cast<std::size_t>(buffers.cols) + 1u) * sizeof(uint)) ||
                 !has_bytes(buffers.starting_ids, (static_cast<std::size_t>(block_count) + 2u) * scalar) ||
-                !has_bytes(buffers.nnz, per_group) || !has_bytes(buffers.chunks, buffers.chunk_size) ||
+                !has_bytes(buffers.chunks, buffers.chunk_size) ||
                 !has_bytes(buffers.chunk_alloc, scalar) || !has_bytes(buffers.chunk_worst_case, scalar) ||
                 !has_bytes(buffers.chunks_pointers,
                            static_cast<std::size_t>(buffers.chunk_pointer_capacity) * sizeof(std::uint64_t)) ||
@@ -393,8 +390,6 @@ namespace spla {
                 !has_bytes(buffers.shared_rows_tracker,
                            static_cast<std::size_t>(buffers.shared_row_capacity) * scalar) ||
                 !has_bytes(buffers.shared_rows_alloc, scalar) ||
-                !has_bytes(buffers.expected_row_overlap, static_cast<std::size_t>(buffers.row_slots) * scalar) ||
-                !has_bytes(buffers.expected_row_overlap_inv, static_cast<std::size_t>(buffers.row_slots) * scalar) ||
                 !has_bytes(buffers.run_flags, scalar) || !has_bytes(buffers.completion_status, per_group) ||
                 !has_bytes(buffers.chunk_counter, per_group) ||
                 !has_bytes(buffers.chunk_pointer_position, scalar)) {
@@ -490,7 +485,7 @@ namespace spla {
             kernel.setArg(4, buffers.indices_b);
             kernel.setArg(5, buffers.offsets_b);
             kernel.setArg(6, buffers.starting_ids);
-            kernel.setArg(7, buffers.nnz);
+            kernel.setArg(7, buffers.nnz_count);
             kernel.setArg(8, buffers.rows);
             kernel.setArg(9, buffers.chunks);
             kernel.setArg(10, buffers.chunk_alloc);
@@ -504,17 +499,15 @@ namespace spla {
             kernel.setArg(18, buffers.output_row_chunk_count);
             kernel.setArg(19, buffers.shared_rows_tracker);
             kernel.setArg(20, buffers.shared_rows_alloc);
-            kernel.setArg(21, buffers.expected_row_overlap);
-            kernel.setArg(22, buffers.expected_row_overlap_inv);
-            kernel.setArg(23, buffers.run_flags);
-            kernel.setArg(24, buffers.completion_status);
-            kernel.setArg(25, buffers.chunk_counter);
-            kernel.setArg(26, buffers.chunk_pointer_position);
-            kernel.setArg(27, buffers.direct_indices_base);
-            kernel.setArg(28, buffers.direct_values_base);
-            kernel.setArg(29, csp_cut_off(config, buffers.cut_off));
-            kernel.setArg(30, config.status_mask);
-            kernel.setArg(31, buffers.segment);
+            kernel.setArg(21, buffers.run_flags);
+            kernel.setArg(22, buffers.completion_status);
+            kernel.setArg(23, buffers.chunk_counter);
+            kernel.setArg(24, buffers.chunk_pointer_position);
+            kernel.setArg(25, buffers.direct_indices_base);
+            kernel.setArg(26, buffers.direct_values_base);
+            kernel.setArg(27, csp_cut_off(config, buffers.cut_off));
+            kernel.setArg(28, config.status_mask);
+            kernel.setArg(29, buffers.segment);
 
             queue.enqueueNDRangeKernel(kernel,
                                        cl::NullRange,

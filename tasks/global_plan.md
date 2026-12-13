@@ -68,6 +68,8 @@ Integration branch: `mxm-opencl` (stacked mode)
 | T59 | #343 | OpenCL mxm: further reduce register pressure and spills in mxm_merge_generalized.cl | [done #343] |
 | T60 | #344 | OpenCL mxm: reduce register pressure and spills in mxm_merge_max_chunks.cl | [done #344] |
 | T61 | #345 | OpenCL mxm: keep SLM under 32 KiB for retain=2 on pair semirings | [done #345] |
+| T62 | #346 | OpenCL mxm: remove expected_overlap, expected_overlap_inv, and nnz_buffer | [done #346] |
+| T63 | #347 | OpenCL mxm: move compute_row_offsets out of the merge loop | pending |
 
 ## Dependencies
 - T2 follows T1; it adds a reusable A-row storage module to the same mxm work.
@@ -228,6 +230,8 @@ Integration branch: `mxm-opencl` (stacked mode)
 - T49 runs on `feature/326-consolidate-block-radix-sort-sort-radix` with `(326-S<n>)` subtask commits and fast-forward merges into `mxm-opencl`.
 - T50 runs on `feature/327-extend-reduce-warp-reduction` with `(327-S<n>)` subtask commits and fast-forward merges into `mxm-opencl`.
 - T54 runs on `feature/336-merge-generalized-local-mem` with `(336-S1)` commit and fast-forward merges into `mxm-opencl`.
+- T62 runs on `feature/346-remove-unused-compute-buffers` with `(346-S<n>)` commit and fast-forward merges into `mxm-opencl`.
+- T63 runs on `feature/347-move-compute-row-offsets-out-of-loop` with `(347-S<n>)` commit and fast-forward merges into `mxm-opencl`.
 
 ## Final integration
 - Single PR `mxm-opencl` → `main`, on explicit request.

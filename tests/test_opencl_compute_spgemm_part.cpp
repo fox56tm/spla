@@ -349,7 +349,6 @@ namespace {
         std::vector<uint> starting_ids(block_count + 2u, end_row);
         starting_ids[0] = first_row;
         starting_ids[1] = end_row;
-        std::vector<uint>          nnz(block_count, static_cast<uint>(indices_a.size()));
         std::vector<uint>          chunk_counter(block_count, 0u);
         std::vector<uint>          run_flags(1u, initial_run_flags);
         std::vector<uint>          chunk_worst_case(block_count, 0u);
@@ -364,47 +363,42 @@ namespace {
         std::vector<uint>          row_chunk_counts(row_slots, 0u);
         std::vector<uint>          shared_rows_tracker(row_slots, 0u);
         std::vector<uint>          shared_rows_alloc(block_count, 0u);
-        std::vector<uint>          expected_overlap(row_slots, 0u);
-        std::vector<uint>          expected_overlap_inv(row_slots, 0u);
 
         spla::cl_mxm::ComputeSpgemmPartBuffers buffers;
-        buffers.values_a                 = make_input(queue, values_a);
-        buffers.indices_a                = make_input(queue, indices_a);
-        buffers.offsets_a                = make_input(queue, offsets_a);
-        buffers.values_b                 = make_input(queue, values_b);
-        buffers.indices_b                = make_input(queue, indices_b);
-        buffers.offsets_b                = make_input(queue, offsets_b);
-        buffers.starting_ids             = make_input(queue, starting_ids);
-        buffers.nnz                      = make_input(queue, nnz);
-        buffers.chunks                   = make_input(queue, pool);
-        buffers.chunk_alloc              = make_input(queue, chunk_alloc);
-        buffers.chunk_worst_case         = make_input(queue, chunk_worst_case);
-        buffers.chunks_pointers          = make_input(queue, pointers);
-        buffers.chunk_pointer_alloc      = make_input(queue, pointer_alloc);
-        buffers.output_row_count         = make_input(queue, row_counts);
-        buffers.output_row_list_heads    = make_input(queue, row_heads);
-        buffers.output_row_chunk_count   = make_input(queue, row_chunk_counts);
-        buffers.shared_rows_tracker      = make_input(queue, shared_rows_tracker);
-        buffers.shared_rows_alloc        = make_input(queue, shared_rows_alloc);
-        buffers.expected_row_overlap     = make_input(queue, expected_overlap);
-        buffers.expected_row_overlap_inv = make_input(queue, expected_overlap_inv);
-        buffers.run_flags                = make_input(queue, run_flags);
-        buffers.completion_status        = make_input(queue, completion);
-        buffers.chunk_counter            = make_input(queue, chunk_counter);
-        buffers.chunk_pointer_position   = make_input(queue, pointer_position);
-        buffers.direct_indices_base      = make_input(queue, indices_b);
-        buffers.direct_values_base       = make_input(queue, values_b);
-        buffers.nnz_count                = static_cast<uint>(indices_a.size());
-        buffers.nnz_b_count              = static_cast<uint>(indices_b.size());
-        buffers.rows                     = rows_override != 0u ? rows_override : static_cast<uint>(offsets_a.size() - 1u);
-        buffers.cols                     = static_cast<uint>(offsets_b.size() - 1u);
-        buffers.row_slots                = row_slots;
-        buffers.shared_row_capacity      = row_slots;
-        buffers.chunk_size               = pool_bytes;
-        buffers.chunk_pointer_capacity   = pointer_capacity;
-        buffers.direct_indices_count     = buffers.nnz_b_count;
-        buffers.direct_values_count      = buffers.nnz_b_count;
-        buffers.cut_off                  = cut_off;
+        buffers.values_a               = make_input(queue, values_a);
+        buffers.indices_a              = make_input(queue, indices_a);
+        buffers.offsets_a              = make_input(queue, offsets_a);
+        buffers.values_b               = make_input(queue, values_b);
+        buffers.indices_b              = make_input(queue, indices_b);
+        buffers.offsets_b              = make_input(queue, offsets_b);
+        buffers.starting_ids           = make_input(queue, starting_ids);
+        buffers.chunks                 = make_input(queue, pool);
+        buffers.chunk_alloc            = make_input(queue, chunk_alloc);
+        buffers.chunk_worst_case       = make_input(queue, chunk_worst_case);
+        buffers.chunks_pointers        = make_input(queue, pointers);
+        buffers.chunk_pointer_alloc    = make_input(queue, pointer_alloc);
+        buffers.output_row_count       = make_input(queue, row_counts);
+        buffers.output_row_list_heads  = make_input(queue, row_heads);
+        buffers.output_row_chunk_count = make_input(queue, row_chunk_counts);
+        buffers.shared_rows_tracker    = make_input(queue, shared_rows_tracker);
+        buffers.shared_rows_alloc      = make_input(queue, shared_rows_alloc);
+        buffers.run_flags              = make_input(queue, run_flags);
+        buffers.completion_status      = make_input(queue, completion);
+        buffers.chunk_counter          = make_input(queue, chunk_counter);
+        buffers.chunk_pointer_position = make_input(queue, pointer_position);
+        buffers.direct_indices_base    = make_input(queue, indices_b);
+        buffers.direct_values_base     = make_input(queue, values_b);
+        buffers.nnz_count              = static_cast<uint>(indices_a.size());
+        buffers.nnz_b_count            = static_cast<uint>(indices_b.size());
+        buffers.rows                   = rows_override != 0u ? rows_override : static_cast<uint>(offsets_a.size() - 1u);
+        buffers.cols                   = static_cast<uint>(offsets_b.size() - 1u);
+        buffers.row_slots              = row_slots;
+        buffers.shared_row_capacity    = row_slots;
+        buffers.chunk_size             = pool_bytes;
+        buffers.chunk_pointer_capacity = pointer_capacity;
+        buffers.direct_indices_count   = buffers.nnz_b_count;
+        buffers.direct_values_count    = buffers.nnz_b_count;
+        buffers.cut_off                = cut_off;
         return buffers;
     }
 
@@ -608,16 +602,10 @@ TEST(OpenCLMxmComputeSpgemmPart, OrdinaryCaseBitsIgnoreExpectedOverlap) {
     const std::vector<uint> indices_b = {0u, 2u, 1u, 2u, 0u, 1u, 2u};
     const std::vector<int>  values_b  = {10, 20, 30, 40, 50, 60, 70};
 
-    auto&             queue   = accelerator->get_queue_default();
-    auto              config  = make_config<int>();
-    auto              buffers = make_buffers(queue, config, offsets_a, indices_a, values_a, offsets_b, indices_b, values_b,
-                                             0u, 2u, 1000u, 0u, 0u);
-    std::vector<uint> expected_overlap(kOutputRows, 1u);
-    std::vector<uint> expected_overlap_inv(kOutputRows, 0x7FFFFFFFu);
-    expected_overlap[1]              = 0x7FFFFFFFu;
-    expected_overlap_inv[1]          = 0u;
-    buffers.expected_row_overlap     = make_input(queue, expected_overlap);
-    buffers.expected_row_overlap_inv = make_input(queue, expected_overlap_inv);
+    auto& queue   = accelerator->get_queue_default();
+    auto  config  = make_config<int>();
+    auto  buffers = make_buffers(queue, config, offsets_a, indices_a, values_a, offsets_b, indices_b, values_b,
+                                 0u, 2u, 1000u, 0u, 0u);
     ASSERT_EQ(spla::cl_mxm::compute_spgemm_part(queue, config, buffers), spla::Status::Ok);
 
     const RunResult result = read_result(queue, config, buffers, kPoolBytes, kPointerCapacity, kOutputRows);
@@ -1880,7 +1868,6 @@ TEST(OpenCLMxmComputeSpgemmPart, WrapperConfigAndValidation) {
             &broken.indices_b,
             &broken.offsets_b,
             &broken.starting_ids,
-            &broken.nnz,
             &broken.chunks,
             &broken.chunk_alloc,
             &broken.chunk_worst_case,
@@ -1891,8 +1878,6 @@ TEST(OpenCLMxmComputeSpgemmPart, WrapperConfigAndValidation) {
             &broken.output_row_chunk_count,
             &broken.shared_rows_tracker,
             &broken.shared_rows_alloc,
-            &broken.expected_row_overlap,
-            &broken.expected_row_overlap_inv,
             &broken.run_flags,
             &broken.completion_status,
             &broken.chunk_counter,
@@ -1931,10 +1916,7 @@ TEST(OpenCLMxmComputeSpgemmPart, WrapperConfigAndValidation) {
     shared_broken.shared_row_capacity = 1u;
     EXPECT_EQ(spla::cl_mxm::validate_compute_spgemm_part_buffers(config, shared_broken),
               spla::Status::InvalidArgument);
-    auto group_broken = group_buffers;
-    group_broken.nnz  = make_input(queue, std::vector<uint>{0u});
-    EXPECT_EQ(spla::cl_mxm::validate_compute_spgemm_part_buffers(config, group_broken), spla::Status::InvalidArgument);
-    group_broken                   = group_buffers;
+    auto group_broken              = group_buffers;
     group_broken.completion_status = make_input(queue, std::vector<uint>{0u});
     EXPECT_EQ(spla::cl_mxm::validate_compute_spgemm_part_buffers(config, group_broken), spla::Status::InvalidArgument);
     group_broken               = group_buffers;
@@ -2335,7 +2317,7 @@ TEST(OpenCLMxmComputeSpgemmPart, SubgroupAndFallbackEquivalenceWithDirectSplit) 
         kernel.setArg(4, buffers.indices_b);
         kernel.setArg(5, buffers.offsets_b);
         kernel.setArg(6, buffers.starting_ids);
-        kernel.setArg(7, buffers.nnz);
+        kernel.setArg(7, buffers.nnz_count);
         kernel.setArg(8, buffers.rows);
         kernel.setArg(9, buffers.chunks);
         kernel.setArg(10, buffers.chunk_alloc);
@@ -2349,17 +2331,15 @@ TEST(OpenCLMxmComputeSpgemmPart, SubgroupAndFallbackEquivalenceWithDirectSplit) 
         kernel.setArg(18, buffers.output_row_chunk_count);
         kernel.setArg(19, buffers.shared_rows_tracker);
         kernel.setArg(20, buffers.shared_rows_alloc);
-        kernel.setArg(21, buffers.expected_row_overlap);
-        kernel.setArg(22, buffers.expected_row_overlap_inv);
-        kernel.setArg(23, buffers.run_flags);
-        kernel.setArg(24, buffers.completion_status);
-        kernel.setArg(25, buffers.chunk_counter);
-        kernel.setArg(26, buffers.chunk_pointer_position);
-        kernel.setArg(27, buffers.direct_indices_base);
-        kernel.setArg(28, buffers.direct_values_base);
-        kernel.setArg(29, spla::cl_mxm::csp_cut_off(config, buffers.cut_off));
-        kernel.setArg(30, config.status_mask);
-        kernel.setArg(31, buffers.segment);
+        kernel.setArg(21, buffers.run_flags);
+        kernel.setArg(22, buffers.completion_status);
+        kernel.setArg(23, buffers.chunk_counter);
+        kernel.setArg(24, buffers.chunk_pointer_position);
+        kernel.setArg(25, buffers.direct_indices_base);
+        kernel.setArg(26, buffers.direct_values_base);
+        kernel.setArg(27, spla::cl_mxm::csp_cut_off(config, buffers.cut_off));
+        kernel.setArg(28, config.status_mask);
+        kernel.setArg(29, buffers.segment);
 
         const auto block_count = spla::cl_mxm::compute_spgemm_part_block_count(config, buffers.nnz_count);
         queue.enqueueNDRangeKernel(kernel,
