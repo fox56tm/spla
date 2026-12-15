@@ -7,6 +7,7 @@ project(spla LANGUAGES CXX)
 option(SPLA_BUILD_TESTS "Build test folder with modules tests" YES)
 option(SPLA_BUILD_EXAMPLES "Build library example applications with algorithms" YES)
 option(SPLA_BUILD_OPENCL "Build library with opencl backend" YES)
+option(SPLA_FORCE_SIMD16 "Force SIMD16 (intel_reqd_sub_group_size(16)) for OpenCL kernels" OFF)
 
 ######################################################################
 ## Internal definitions
@@ -397,6 +398,9 @@ if (SPLA_BUILD_OPENCL)
     target_link_libraries(spla PUBLIC OpenCL::HeadersCpp)
     target_compile_definitions(spla PUBLIC CL_TARGET_OPENCL_VERSION=120)
     list(APPEND SPLA_DEFINES SPLA_BUILD_OPENCL)
+    if (SPLA_FORCE_SIMD16)
+        list(APPEND SPLA_DEFINES SPLA_FORCE_SIMD16)
+    endif ()
 endif ()
 
 spla_target_compile_definitions(spla)
