@@ -2,6 +2,7 @@ GALATIC/
 GraphBLAS/
 graphblas_install/
 matrices/
+build/
 compat_inc/
 __pycache__/
 mxm_galatic

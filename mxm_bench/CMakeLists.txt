@@ -1,0 +1,90 @@
+cmake_minimum_required(VERSION 3.18 FATAL_ERROR)
+project(mxm_bench LANGUAGES C CXX)
+
+option(ENABLE_GALATIC "Build mxm_galatic (CUDA)" ON)
+option(ENABLE_SPLA "Build mxm_spla (OpenCL)" ON)
+option(ENABLE_GRAPHBLAS "Build mxm_graphblas (SuiteSparse:GraphBLAS)" ON)
+
+set(GALATIC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/GALATIC" CACHE PATH "Path to GALATIC repository")
+
+set(GALATIC_THREADS 256 CACHE STRING "GALATIC tile threads")
+set(GALATIC_BLOCKS_PER_MP 1 CACHE STRING "GALATIC blocks per MP")
+set(GALATIC_NNZ_PER_THREAD 2 CACHE STRING "GALATIC nnz per thread")
+set(GALATIC_INPUT_PER_THREAD 4 CACHE STRING "GALATIC input per thread")
+set(GALATIC_RETAIN_PER_THREAD 2 CACHE STRING "GALATIC retain per thread")
+set(GALATIC_MAX_CHUNKS 16 CACHE STRING "GALATIC max chunks")
+set(GALATIC_MAX_CHUNKS_GEN 256 CACHE STRING "GALATIC max generalized chunks")
+set(GALATIC_PATH_OPTIONS 8 CACHE STRING "GALATIC path options")
+
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(ENABLE_SPLA OR ENABLE_GRAPHBLAS)
+    set(SPLA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(SPLA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(SPLA_BUILD_OPENCL ON CACHE BOOL "" FORCE)
+    set(SPLA_FORCE_SIMD16 OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/.." "${CMAKE_CURRENT_BINARY_DIR}/spla")
+endif()
+
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+
+if(ENABLE_GALATIC)
+    enable_language(CUDA)
+    if(NOT CMAKE_CUDA_ARCHITECTURES)
+        if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.24")
+            set(CMAKE_CUDA_ARCHITECTURES native)
+        else()
+            set(CMAKE_CUDA_ARCHITECTURES 75)
+        endif()
+    endif()
+
+    add_executable(mxm_galatic mxm_galatic.cu)
+    target_compile_features(mxm_galatic PRIVATE cuda_std_17)
+    target_compile_options(mxm_galatic PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)
+    target_include_directories(mxm_galatic PRIVATE
+        "${GALATIC_DIR}/include"
+        "${GALATIC_DIR}/source"
+    )
+    target_compile_definitions(mxm_galatic PRIVATE
+        GALATIC_THREADS=${GALATIC_THREADS}
+        GALATIC_BLOCKS_PER_MP=${GALATIC_BLOCKS_PER_MP}
+        GALATIC_NNZ_PER_THREAD=${GALATIC_NNZ_PER_THREAD}
+        GALATIC_INPUT_PER_THREAD=${GALATIC_INPUT_PER_THREAD}
+        GALATIC_RETAIN_PER_THREAD=${GALATIC_RETAIN_PER_THREAD}
+        GALATIC_MAX_CHUNKS=${GALATIC_MAX_CHUNKS}
+        GALATIC_MAX_CHUNKS_GEN=${GALATIC_MAX_CHUNKS_GEN}
+        GALATIC_PATH_OPTIONS=${GALATIC_PATH_OPTIONS}
+    )
+
+    # CUDA 13.0 (CCCL 3.0) removed unused <cub/iterator/transform_input_iterator.cuh>
+    find_path(CCCL_TRANSFORM_INPUT_ITER
+        NAMES cub/iterator/transform_input_iterator.cuh
+        HINTS ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
+        NO_DEFAULT_PATH
+    )
+    if(NOT CCCL_TRANSFORM_INPUT_ITER)
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/compat_inc/cub/iterator/transform_input_iterator.cuh" "#pragma once\n")
+        target_include_directories(mxm_galatic PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/compat_inc")
+    endif()
+endif()
+
+if(ENABLE_SPLA)
+    add_executable(mxm_spla mxm_spla.cpp)
+    target_link_libraries(mxm_spla PRIVATE spla)
+    target_compile_features(mxm_spla PRIVATE cxx_std_17)
+endif()
+
+if(ENABLE_GRAPHBLAS)
+    find_package(GraphBLAS CONFIG REQUIRED)
+    if(TARGET SuiteSparse::GraphBLAS)
+        set(GRAPHBLAS_TARGET SuiteSparse::GraphBLAS)
+    elseif(TARGET GraphBLAS::GraphBLAS)
+        set(GRAPHBLAS_TARGET GraphBLAS::GraphBLAS)
+    else()
+        message(FATAL_ERROR "GraphBLAS CMake config found, but neither SuiteSparse::GraphBLAS nor GraphBLAS::GraphBLAS target is defined.")
+    endif()
+
+    add_executable(mxm_graphblas mxm_graphblas.cpp)
+    target_link_libraries(mxm_graphblas PRIVATE spla ${GRAPHBLAS_TARGET})
+    target_compile_features(mxm_graphblas PRIVATE cxx_std_17)
+endif()

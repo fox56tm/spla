@@ -1,6 +1,9 @@
 // Small SuiteSparse:GraphBLAS mxm benchmark: C = A * A (same matrix loading as mxm_spla)
 // usage: mxm_graphblas <file.mtx> [semiring=plus_times|min_plus|lor_land|pair_min|pair_plus] [warmup=2] [niters=5] [--verify-each-iter]
 #include <GraphBLAS.h>
+#ifdef I
+    #undef I
+#endif
 #include <spla.hpp>
 
 #include <algorithm>

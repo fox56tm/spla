@@ -28,9 +28,11 @@
 #   --path-options N           PATH_OPTIONS=8
 #
 # GraphBLAS / Repo overrides:
-#   GRAPHBLAS_DIR=...          Root containing include/GraphBLAS.h and lib/libgraphblas.so
-#   GRAPHBLAS_INC=...          Include dir containing GraphBLAS.h
-#   GRAPHBLAS_LIB=...          Library dir containing libgraphblas.so
+#   --graphblas-dir PATH       Root prefix of custom SuiteSparse:GraphBLAS (CMAKE_PREFIX_PATH)
+#   GRAPHBLAS_DIR=...          Same as --graphblas-dir
+#   ENABLE_GALATIC=0|1         (default: 1)
+#   ENABLE_SPLA=0|1            (default: 1)
+#   ENABLE_GRAPHBLAS=0|1       (default: 1)
 #   GALATIC_REPO=https://github.com/richardlett/GALATIC.git
 
 set -euo pipefail
@@ -44,6 +46,7 @@ WARMUP="${WARMUP:-5}"
 NITERS="${NITERS:-30}"
 SEMIRINGS="${SEMIRINGS:-plus_times min_plus lor_land pair_min pair_plus}"
 VERIFY_EACH_ITER="${VERIFY_EACH_ITER:-1}"
+ENABLE_GALATIC="${ENABLE_GALATIC:-1}"
 ENABLE_SPLA="${ENABLE_SPLA:-1}"
 ENABLE_GRAPHBLAS="${ENABLE_GRAPHBLAS:-1}"
 SKIP_DOWNLOAD="${SKIP_DOWNLOAD:-0}"
@@ -79,6 +82,7 @@ clean_bench() {
     echo "Cleaning downloaded repo (GALATIC), matrices, binaries, and temp files in $DIR (keeping results and raw CSVs)..."
     rm -rf \
         "$DIR/GALATIC" \
+        "$DIR/build" \
         "$DIR/matrices" \
         "$DIR/compat_inc" \
         "$DIR/__pycache__" \
@@ -113,6 +117,7 @@ while [ "$#" -gt 0 ]; do
         --max-chunks) MAX_CHUNKS="$2"; shift 2 ;;
         --max-chunks-gen) MAX_CHUNKS_GEN="$2"; shift 2 ;;
         --path-options) PATH_OPTIONS="$2"; shift 2 ;;
+        --graphblas-dir) GRAPHBLAS_DIR="$2"; shift 2 ;;
         --) shift; CLI_GRAPHS+=("$@"); break ;;
         -*) echo "Unknown option: $1" >&2; exit 2 ;;
         *) CLI_GRAPHS+=("$1"); shift ;;
@@ -130,7 +135,9 @@ ERR_LOG="$DIR/bench_errors.log"
 echo "=== Tile config: Threads=$THREADS BlocksPerMP=$BLOCKS_PER_MP NNZPerThread=$NNZ_PER_THREAD InputPerThread=$INPUT_PER_THREAD RetainPerThread=$RETAIN_PER_THREAD MaxChunks=$MAX_CHUNKS MaxChunksGen=$MAX_CHUNKS_GEN PathOpts=$PATH_OPTIONS ==="
 
 missing_tools=()
-for tool in git cmake g++ nvcc wget tar python3; do
+required_tools=(git cmake g++ wget tar python3)
+[ "$ENABLE_GALATIC" = "1" ] && required_tools+=(nvcc)
+for tool in "${required_tools[@]}"; do
     command -v "$tool" >/dev/null 2>&1 || missing_tools+=("$tool")
 done
 if [ "${#missing_tools[@]}" -gt 0 ]; then
@@ -138,179 +145,45 @@ if [ "${#missing_tools[@]}" -gt 0 ]; then
     exit 1
 fi
 
-echo "=== [1/5] Preparing GALATIC (using spla at $SPLA_DIR) ==="
-if [ ! -d "$GALATIC_DIR/.git" ] && [ ! -d "$GALATIC_DIR/include" ]; then
-    git clone --depth 1 "$GALATIC_REPO" "$GALATIC_DIR"
-fi
-# Silence upstream GALATIC unconditional debug printf when (colBits + rowBits > 32)
-if [ -f "$GALATIC_DIR/include/device/acSpGEMM_SpGEMM.cuh" ]; then
-    sed -i 's|^\([[:space:]]*\)printf("colRange: %u rowRange: %u|\1// printf("colRange: %u rowRange: %u|' \
-        "$GALATIC_DIR/include/device/acSpGEMM_SpGEMM.cuh"
-fi
-
-if [ -z "${CUDA_ARCH:-}" ]; then
-    if command -v nvidia-smi >/dev/null 2>&1; then
-        SM="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n1 | tr -d '.\r ')"
-        CUDA_ARCH="sm_${SM:-75}"
-    else
-        CUDA_ARCH="sm_75"
+if [ "$ENABLE_GALATIC" = "1" ]; then
+    echo "=== [1/3] Preparing GALATIC (using spla at $SPLA_DIR) ==="
+    if [ ! -d "$GALATIC_DIR/.git" ] && [ ! -d "$GALATIC_DIR/include" ]; then
+        git clone --depth 1 "$GALATIC_REPO" "$GALATIC_DIR"
     fi
-fi
-
-CCCL_INC=""
-if command -v nvcc >/dev/null 2>&1; then
-    NVCC_ROOT="$(cd "$(dirname "$(command -v nvcc)")/.." && pwd)"
-    for d in \
-        "$NVCC_ROOT/include/cccl" \
-        "$NVCC_ROOT/targets/x86_64-linux/include/cccl" \
-        "/usr/local/cuda/include/cccl" \
-        "/usr/local/cuda/targets/x86_64-linux/include/cccl"; do
-        if [ -f "$d/cub/cub.cuh" ]; then
-            CCCL_INC="-I$d"
-            break
-        fi
-    done
-    if [ -z "$CCCL_INC" ]; then
-        found_hdr="$(find -L /usr/local/cuda* /usr/include -name cub.cuh 2>/dev/null | head -n1 || true)"
-        if [ -n "$found_hdr" ]; then
-            CCCL_INC="-I$(cd "$(dirname "$found_hdr")/.." && pwd)"
-        fi
-    fi
-    # CUDA 13.0 (CCCL 3.0) removed unused <cub/iterator/transform_input_iterator.cuh>
-    if ! find -L /usr/local/cuda* /usr/include -name transform_input_iterator.cuh 2>/dev/null | grep -q .; then
-        mkdir -p "$DIR/compat_inc/cub/iterator"
-        printf '#pragma once\n' > "$DIR/compat_inc/cub/iterator/transform_input_iterator.cuh"
-        CCCL_INC="$CCCL_INC -I$DIR/compat_inc"
+    # Silence upstream GALATIC unconditional debug printf when (colBits + rowBits > 32)
+    if [ -f "$GALATIC_DIR/include/device/acSpGEMM_SpGEMM.cuh" ]; then
+        sed -i 's|^\([[:space:]]*\)printf("colRange: %u rowRange: %u|\1// printf("colRange: %u rowRange: %u|' \
+            "$GALATIC_DIR/include/device/acSpGEMM_SpGEMM.cuh"
     fi
 else
-    echo "ERROR: nvcc not found in PATH" >&2
-    exit 1
+    echo "=== [1/3] Skipping GALATIC (ENABLE_GALATIC=0) ==="
 fi
 
-echo "=== [2/5] Building mxm_galatic (CUDA, $CUDA_ARCH ${CCCL_INC}) ==="
-nvcc -O3 -std=c++17 --expt-relaxed-constexpr -arch="$CUDA_ARCH" \
-    -DGALATIC_THREADS="$THREADS" \
-    -DGALATIC_BLOCKS_PER_MP="$BLOCKS_PER_MP" \
-    -DGALATIC_NNZ_PER_THREAD="$NNZ_PER_THREAD" \
-    -DGALATIC_INPUT_PER_THREAD="$INPUT_PER_THREAD" \
-    -DGALATIC_RETAIN_PER_THREAD="$RETAIN_PER_THREAD" \
-    -DGALATIC_MAX_CHUNKS="$MAX_CHUNKS" \
-    -DGALATIC_MAX_CHUNKS_GEN="$MAX_CHUNKS_GEN" \
-    -DGALATIC_PATH_OPTIONS="$PATH_OPTIONS" \
-    $CCCL_INC -I"$GALATIC_DIR/include" -I"$GALATIC_DIR/source" \
-    "$DIR/mxm_galatic.cu" -o "$DIR/mxm_galatic"
-
-if [ "$ENABLE_SPLA" = "1" ]; then
-    echo "=== [3/5] Building spla (OpenCL) + mxm_spla ==="
-    cmake -S "$SPLA_DIR" -B "$SPLA_DIR/build" \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DSPLA_BUILD_TESTS=OFF \
-        -DSPLA_BUILD_EXAMPLES=OFF \
-        -DSPLA_BUILD_OPENCL=ON \
-        -DSPLA_FORCE_SIMD16=OFF
-    cmake --build "$SPLA_DIR/build" --target spla -j"$(nproc)"
-    g++ -O2 -std=c++17 "$DIR/mxm_spla.cpp" \
-        -I"$SPLA_DIR/include" -L"$SPLA_DIR/build" -lspla_x64 \
-        -Wl,-rpath,"$SPLA_DIR/build" -o "$DIR/mxm_spla"
-else
-    echo "=== [3/5] Skipping spla (OpenCL) (ENABLE_SPLA=0) ==="
+echo "=== [2/3] Building benchmarks via CMake ==="
+cmake_args=(
+    -DCMAKE_BUILD_TYPE=Release
+    -DENABLE_GALATIC="$( [ "$ENABLE_GALATIC" = "1" ] && echo ON || echo OFF )"
+    -DENABLE_SPLA="$( [ "$ENABLE_SPLA" = "1" ] && echo ON || echo OFF )"
+    -DENABLE_GRAPHBLAS="$( [ "$ENABLE_GRAPHBLAS" = "1" ] && echo ON || echo OFF )"
+    -DGALATIC_DIR="$GALATIC_DIR"
+    -DGALATIC_THREADS="$THREADS"
+    -DGALATIC_BLOCKS_PER_MP="$BLOCKS_PER_MP"
+    -DGALATIC_NNZ_PER_THREAD="$NNZ_PER_THREAD"
+    -DGALATIC_INPUT_PER_THREAD="$INPUT_PER_THREAD"
+    -DGALATIC_RETAIN_PER_THREAD="$RETAIN_PER_THREAD"
+    -DGALATIC_MAX_CHUNKS="$MAX_CHUNKS"
+    -DGALATIC_MAX_CHUNKS_GEN="$MAX_CHUNKS_GEN"
+    -DGALATIC_PATH_OPTIONS="$PATH_OPTIONS"
+)
+if [ -n "${CUDA_ARCH:-}" ]; then
+    cmake_args+=(-DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCH#sm_}")
+fi
+if [ -n "${GRAPHBLAS_DIR:-}" ]; then
+    cmake_args+=(-UGraphBLAS_DIR -DCMAKE_PREFIX_PATH="$GRAPHBLAS_DIR" -DGraphBLAS_ROOT="$GRAPHBLAS_DIR")
 fi
 
-if [ "$ENABLE_GRAPHBLAS" = "1" ]; then
-    echo "=== [4/5] Locating SuiteSparse:GraphBLAS (prefer v10) + building mxm_graphblas ==="
-else
-    echo "=== [4/5] Skipping SuiteSparse:GraphBLAS (ENABLE_GRAPHBLAS=0) ==="
-fi
-find_graphblas() {
-    local gb_inc="" gb_lib="" gb_ver=""
-    if [ -n "${GRAPHBLAS_DIR:-}" ]; then
-        [ -f "$GRAPHBLAS_DIR/include/GraphBLAS.h" ] && gb_inc="$GRAPHBLAS_DIR/include"
-        for ld in "$GRAPHBLAS_DIR/lib" "$GRAPHBLAS_DIR/lib64"; do
-            if ls "$ld"/libgraphblas.so* >/dev/null 2>&1; then
-                gb_lib="$ld"
-                break
-            fi
-        done
-    fi
-    [ -n "${GRAPHBLAS_INC:-}" ] && gb_inc="$GRAPHBLAS_INC"
-    [ -n "${GRAPHBLAS_LIB:-}" ] && gb_lib="$GRAPHBLAS_LIB"
-
-    if [ -z "$gb_inc" ] || [ -z "$gb_lib" ]; then
-        local search_roots=("$HOME/.local" "/usr/local" "/opt" "/usr")
-
-        local best_inc="" best_lib="" best_major=0
-        for root in "${search_roots[@]}"; do
-            [ -d "$root" ] || continue
-            while IFS= read -r hdr; do
-                local inc_dir maj
-                inc_dir="$(dirname "$hdr")"
-                maj="$(grep -E '^#define[[:space:]]+GxB_IMPLEMENTATION_MAJOR[[:space:]]+' "$hdr" 2>/dev/null | awk '{print $3}' | head -n1 || echo 0)"
-                maj="${maj:-0}"
-                local lib_cand=""
-                local parent_dir
-                parent_dir="$(dirname "$inc_dir")"
-                for ld in "$root/lib" "$root/lib64" "$root/lib/x86_64-linux-gnu" "$parent_dir/lib" "$parent_dir/lib64" "$parent_dir/lib/x86_64-linux-gnu" "/usr/local/lib" "/usr/lib/x86_64-linux-gnu" "/usr/lib"; do
-                    if ls "$ld"/libgraphblas.so.10* >/dev/null 2>&1 || ls "$ld"/libgraphblas.so* >/dev/null 2>&1; then
-                        lib_cand="$ld"
-                        break
-                    fi
-                done
-                if [ -n "$lib_cand" ] && [ "$maj" -ge "$best_major" ]; then
-                    best_major="$maj"
-                    best_inc="$inc_dir"
-                    best_lib="$lib_cand"
-                    if [ "$maj" -ge 10 ] && ls "$lib_cand"/libgraphblas.so.10* >/dev/null 2>&1; then
-                        break 2
-                    fi
-                fi
-            done < <(find -L "$root" -maxdepth 4 -name "GraphBLAS.h" 2>/dev/null)
-        done
-        [ -z "$gb_inc" ] && gb_inc="$best_inc"
-        [ -z "$gb_lib" ] && gb_lib="$best_lib"
-    fi
-
-    if [ -n "$gb_inc" ] && [ -f "$gb_inc/GraphBLAS.h" ]; then
-        local maj min sub
-        maj="$(grep -E '^#define[[:space:]]+GxB_IMPLEMENTATION_MAJOR[[:space:]]+' "$gb_inc/GraphBLAS.h" 2>/dev/null | awk '{print $3}' | head -n1 || echo "?")"
-        min="$(grep -E '^#define[[:space:]]+GxB_IMPLEMENTATION_MINOR[[:space:]]+' "$gb_inc/GraphBLAS.h" 2>/dev/null | awk '{print $3}' | head -n1 || echo "?")"
-        sub="$(grep -E '^#define[[:space:]]+GxB_IMPLEMENTATION_SUB[[:space:]]+' "$gb_inc/GraphBLAS.h" 2>/dev/null | awk '{print $3}' | head -n1 || echo "?")"
-        gb_ver="${maj}.${min}.${sub}"
-        echo "Found SuiteSparse:GraphBLAS v${gb_ver} (inc=$gb_inc, lib=$gb_lib)" >&2
-        if [ "$maj" != "?" ] && [ "$maj" -lt 10 ]; then
-            echo "WARNING: GraphBLAS major version is $maj (< 10); continuing anyway." >&2
-        fi
-        echo "${gb_inc}|${gb_lib}"
-        return 0
-    fi
-
-    if pkg-config --exists GraphBLAS 2>/dev/null; then
-        echo "Found SuiteSparse:GraphBLAS via pkg-config ($(pkg-config --modversion GraphBLAS 2>/dev/null || echo unknown))" >&2
-        echo "PKGCONFIG|"
-        return 0
-    fi
-
-    echo "ERROR: SuiteSparse:GraphBLAS (GraphBLAS.h / libgraphblas.so) not found on this machine." >&2
-    echo "       Install SuiteSparse:GraphBLAS (v10+ preferred) or set GRAPHBLAS_DIR=/path/to/prefix (or GRAPHBLAS_INC=... GRAPHBLAS_LIB=...)." >&2
-    return 1
-}
-
-if [ "$ENABLE_GRAPHBLAS" = "1" ]; then
-    GB_LOC="$(find_graphblas)"
-    GB_INC="${GB_LOC%%|*}"
-    GB_LIB="${GB_LOC##*|}"
-
-    if [ "$GB_INC" = "PKGCONFIG" ]; then
-        g++ -O2 -std=c++17 "$DIR/mxm_graphblas.cpp" \
-            -I"$SPLA_DIR/include" -L"$SPLA_DIR/build" -lspla_x64 -Wl,-rpath,"$SPLA_DIR/build" \
-            $(pkg-config --cflags --libs GraphBLAS) \
-            -o "$DIR/mxm_graphblas"
-    else
-        g++ -O2 -std=c++17 "$DIR/mxm_graphblas.cpp" \
-            -I"$SPLA_DIR/include" -L"$SPLA_DIR/build" -lspla_x64 -Wl,-rpath,"$SPLA_DIR/build" \
-            -I"$GB_INC" -L"$GB_LIB" -lgraphblas -Wl,-rpath,"$GB_LIB" \
-            -o "$DIR/mxm_graphblas"
-    fi
-fi
+cmake -S "$DIR" -B "$DIR/build" "${cmake_args[@]}"
+cmake --build "$DIR/build" -j"$(nproc)"
 
 suitesparse_group() {
     case "$1" in
@@ -567,7 +440,7 @@ run_one_impl() {
     record_iters "$gname" "$sr" "$TMP_LOG" "$out_iters_csv"
 }
 
-echo "=== [5/5] Running benchmarks (verify_each_iter=$VERIFY_EACH_ITER, resume=$RESUME) ==="
+echo "=== [3/3] Running benchmarks (verify_each_iter=$VERIFY_EACH_ITER, resume=$RESUME) ==="
 started_graph=1
 [ -n "$FROM_GRAPH" ] && started_graph=0
 started_sr=1
@@ -592,8 +465,10 @@ for mtx in "${GRAPH_FILES[@]}"; do
             fi
         fi
 
-        run_one_impl "GALATIC CUDA" "galatic" "$gname" "$sr" "$OUT_GAL_CSV" "$OUT_GAL_ITERS_CSV" \
-            ./mxm_galatic "$mtx" "$sr" "$WARMUP" "$NITERS" $VERIFY_FLAG
+        if [ "$ENABLE_GALATIC" = "1" ]; then
+            run_one_impl "GALATIC CUDA" "galatic" "$gname" "$sr" "$OUT_GAL_CSV" "$OUT_GAL_ITERS_CSV" \
+                ./mxm_galatic "$mtx" "$sr" "$WARMUP" "$NITERS" $VERIFY_FLAG
+        fi
 
         if [ "$ENABLE_SPLA" = "1" ]; then
             run_one_impl "spla OpenCL" "spla" "$gname" "$sr" "$OUT_SPLA_CSV" "$OUT_SPLA_ITERS_CSV" \
@@ -624,7 +499,7 @@ if [ "$ENABLE_GRAPHBLAS" = "1" ]; then
     GB_ARG2="$OUT_GB_ITERS_CSV"
 fi
 
-if [ "$ENABLE_SPLA" = "1" ]; then
+if [ "$ENABLE_GALATIC" = "1" ] && [ "$ENABLE_SPLA" = "1" ]; then
     THREADS="$THREADS" \
     BLOCKS_PER_MP="$BLOCKS_PER_MP" \
     NNZ_PER_THREAD="$NNZ_PER_THREAD" \

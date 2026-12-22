@@ -64,7 +64,7 @@ This builds all 3 benchmarks, downloads any missing matrices, runs 5 warmup + 30
 - `--max-chunks-gen N` (`MAX_CHUNKS_GEN=256`)
 - `--path-options N` (`PATH_OPTIONS=8`)
 
-**GraphBLAS / Repo Overrides:** `GRAPHBLAS_DIR`, `GRAPHBLAS_INC`, `GRAPHBLAS_LIB`, `GALATIC_REPO`, `SPLA_BENCH_DATA`
+**GraphBLAS / Repo Overrides:** `--graphblas-dir PATH` (or `GRAPHBLAS_DIR` -> `CMAKE_PREFIX_PATH`), `ENABLE_GALATIC`, `ENABLE_SPLA`, `ENABLE_GRAPHBLAS`, `GALATIC_REPO`, `SPLA_BENCH_DATA`
 
 ## Outputs
 - `results_{galatic,spla,graphblas}.csv` — per-case summary (`mean_ms`, `min_ms`, `nnz_R`, `checksum`, `hash`)
