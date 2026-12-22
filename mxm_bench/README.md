@@ -10,7 +10,7 @@ This builds all 3 benchmarks, downloads any missing matrices, runs 5 warmup + 30
 
 ## Prerequisites (Must Be Installed on Machine)
 - **CUDA Toolkit** (`nvcc`, `nvidia-smi`), **OpenCL** runtime/ICD, **CMake**, **g++**, **git**, **wget**, **python3**
-- **SuiteSparse:GraphBLAS** (v10+ preferred; headers `GraphBLAS.h` and `libgraphblas.so` in `/usr/local`, `/usr`, `~/.local`, `/opt`, `pkg-config`, or via `GRAPHBLAS_DIR` / `GRAPHBLAS_INC` + `GRAPHBLAS_LIB`). The script stops with an error if not found.
+- **SuiteSparse:GraphBLAS** (with CMake config `GraphBLASConfig.cmake`; found via `find_package(GraphBLAS CONFIG REQUIRED)`, or override with `--graphblas-dir /path/to/prefix` / `GRAPHBLAS_DIR=...`). The script stops with an error if not found.
 
 ## Auto-Downloaded / Reused on First Run
 - Uses the parent `spla` repository (`mxm-opencl` branch) directly — no separate `spla` clone needed
@@ -34,6 +34,9 @@ This builds all 3 benchmarks, downloads any missing matrices, runs 5 warmup + 30
 
 # Start from a specific graph/semiring, or stop immediately on first error
 ./run_bench.sh --from-graph cit-Patents --from-semiring pair_min --stop-on-error
+
+# Use a custom SuiteSparse:GraphBLAS installation prefix
+./run_bench.sh --graphblas-dir /path/to/graphblas
 
 # Clean start (ignore previous CSVs)
 ./run_bench.sh --fresh

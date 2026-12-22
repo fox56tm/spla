@@ -39,7 +39,6 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="$DIR/$(basename "${BASH_SOURCE[0]}")"
-SPLA_DIR="$(cd "$DIR/.." && pwd)"
 cd "$DIR"
 
 WARMUP="${WARMUP:-5}"
@@ -74,17 +73,16 @@ DEFAULT_GRAPHS=(road_usa road_central rgg_n_2_24_s0 nlpkkt160 nlpkkt200 Flan_156
 CLI_GRAPHS=()
 
 usage() {
-    sed -n '2,36p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//'
+    awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$SCRIPT_PATH"
     exit 0
 }
 
 clean_bench() {
-    echo "Cleaning downloaded repo (GALATIC), matrices, binaries, and temp files in $DIR (keeping results and raw CSVs)..."
+    echo "Cleaning downloaded repo (GALATIC), build dir, matrices, binaries, and temp files in $DIR (keeping results and raw CSVs)..."
     rm -rf \
         "$DIR/GALATIC" \
         "$DIR/build" \
         "$DIR/matrices" \
-        "$DIR/compat_inc" \
         "$DIR/__pycache__" \
         "$DIR/mxm_galatic" \
         "$DIR/mxm_spla" \
@@ -134,37 +132,20 @@ ERR_LOG="$DIR/bench_errors.log"
 
 echo "=== Tile config: Threads=$THREADS BlocksPerMP=$BLOCKS_PER_MP NNZPerThread=$NNZ_PER_THREAD InputPerThread=$INPUT_PER_THREAD RetainPerThread=$RETAIN_PER_THREAD MaxChunks=$MAX_CHUNKS MaxChunksGen=$MAX_CHUNKS_GEN PathOpts=$PATH_OPTIONS ==="
 
-missing_tools=()
-required_tools=(git cmake g++ wget tar python3)
-[ "$ENABLE_GALATIC" = "1" ] && required_tools+=(nvcc)
-for tool in "${required_tools[@]}"; do
-    command -v "$tool" >/dev/null 2>&1 || missing_tools+=("$tool")
+for tool in cmake python3; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "ERROR: missing required tool in PATH: $tool" >&2
+        exit 1
+    fi
 done
-if [ "${#missing_tools[@]}" -gt 0 ]; then
-    echo "ERROR: missing required tool(s) in PATH: ${missing_tools[*]}" >&2
-    exit 1
-fi
 
-if [ "$ENABLE_GALATIC" = "1" ]; then
-    echo "=== [1/3] Preparing GALATIC (using spla at $SPLA_DIR) ==="
-    if [ ! -d "$GALATIC_DIR/.git" ] && [ ! -d "$GALATIC_DIR/include" ]; then
-        git clone --depth 1 "$GALATIC_REPO" "$GALATIC_DIR"
-    fi
-    # Silence upstream GALATIC unconditional debug printf when (colBits + rowBits > 32)
-    if [ -f "$GALATIC_DIR/include/device/acSpGEMM_SpGEMM.cuh" ]; then
-        sed -i 's|^\([[:space:]]*\)printf("colRange: %u rowRange: %u|\1// printf("colRange: %u rowRange: %u|' \
-            "$GALATIC_DIR/include/device/acSpGEMM_SpGEMM.cuh"
-    fi
-else
-    echo "=== [1/3] Skipping GALATIC (ENABLE_GALATIC=0) ==="
-fi
-
-echo "=== [2/3] Building benchmarks via CMake ==="
+echo "=== [1/2] Building benchmarks via CMake ==="
 cmake_args=(
     -DCMAKE_BUILD_TYPE=Release
     -DENABLE_GALATIC="$( [ "$ENABLE_GALATIC" = "1" ] && echo ON || echo OFF )"
     -DENABLE_SPLA="$( [ "$ENABLE_SPLA" = "1" ] && echo ON || echo OFF )"
     -DENABLE_GRAPHBLAS="$( [ "$ENABLE_GRAPHBLAS" = "1" ] && echo ON || echo OFF )"
+    -DGALATIC_REPO="$GALATIC_REPO"
     -DGALATIC_DIR="$GALATIC_DIR"
     -DGALATIC_THREADS="$THREADS"
     -DGALATIC_BLOCKS_PER_MP="$BLOCKS_PER_MP"
@@ -339,43 +320,35 @@ purge_pair_rows() {
 }
 
 record_row() {
-    local prefix="$1"
-    local gname="$2"
-    local sr="$3"
-    local line="$4"
-    local out_csv="$5"
+    local prefix="$1" gname="$2" sr="$3" line="$4" out_csv="$5"
     if [ -z "$line" ]; then
         echo "FAILED ($prefix): $gname [$sr]" >&2
         echo "$gname,$sr,FAILED,,,,,," >> "$out_csv"
         return 1
     fi
-    local N nnzA nnzR csum hval mean minv
-    N="$(echo "$line" | sed -n 's/.* N=\([^ ]*\).*/\1/p')"
-    nnzA="$(echo "$line" | sed -n 's/.* nnz(A)=\([^ ]*\).*/\1/p')"
-    nnzR="$(echo "$line" | sed -n 's/.* nnz(R)=\([^ ]*\).*/\1/p')"
-    csum="$(echo "$line" | sed -n 's/.* checksum=\([^ ]*\).*/\1/p')"
-    hval="$(echo "$line" | sed -n 's/.* hash=\([^ ]*\).*/\1/p')"
-    mean="$(echo "$line" | sed -n 's/.* mean_ms=\([^ ]*\).*/\1/p')"
-    minv="$(echo "$line" | sed -n 's/.* min_ms=\([^ ]*\).*/\1/p')"
-    echo "$gname,$sr,$N,$nnzA,$nnzR,$csum,$hval,$mean,$minv" >> "$out_csv"
-    return 0
+    awk -v g="$gname" -v s="$sr" '
+        {
+            for (i = 1; i <= NF; i++) {
+                split($i, kv, "=")
+                v[kv[1]] = kv[2]
+            }
+            printf "%s,%s,%s,%s,%s,%s,%s,%s,%s\n", g, s, v["N"], v["nnz(A)"], v["nnz(R)"], v["checksum"], v["hash"], v["mean_ms"], v["min_ms"]
+        }
+    ' <<< "$line" >> "$out_csv"
 }
 
 record_iters() {
-    local gname="$1"
-    local sr="$2"
-    local log_file="$3"
-    local out_csv="$4"
-    grep '^iter_check ' "$log_file" | while IFS= read -r line; do
-        local it wup tms nnzR csum hval
-        it="$(echo "$line" | sed -n 's/.* iter=\([^ ]*\).*/\1/p')"
-        wup="$(echo "$line" | sed -n 's/.* warmup=\([^ ]*\).*/\1/p')"
-        tms="$(echo "$line" | sed -n 's/.* time_ms=\([^ ]*\).*/\1/p')"
-        nnzR="$(echo "$line" | sed -n 's/.* nnz=\([^ ]*\).*/\1/p')"
-        csum="$(echo "$line" | sed -n 's/.* checksum=\([^ ]*\).*/\1/p')"
-        hval="$(echo "$line" | sed -n 's/.* hash=\([^ ]*\).*/\1/p')"
-        echo "$gname,$sr,$it,$wup,$tms,$nnzR,$csum,$hval" >> "$out_csv"
-    done || true
+    local gname="$1" sr="$2" log_file="$3" out_csv="$4"
+    awk -v g="$gname" -v s="$sr" '
+        /^iter_check / {
+            delete v
+            for (i = 2; i <= NF; i++) {
+                split($i, kv, "=")
+                v[kv[1]] = kv[2]
+            }
+            printf "%s,%s,%s,%s,%s,%s,%s,%s\n", g, s, v["iter"], v["warmup"], v["time_ms"], v["nnz"], v["checksum"], v["hash"]
+        }
+    ' "$log_file" >> "$out_csv" || true
 }
 
 VERIFY_FLAG=""
@@ -440,7 +413,7 @@ run_one_impl() {
     record_iters "$gname" "$sr" "$TMP_LOG" "$out_iters_csv"
 }
 
-echo "=== [3/3] Running benchmarks (verify_each_iter=$VERIFY_EACH_ITER, resume=$RESUME) ==="
+echo "=== [2/2] Running benchmarks (verify_each_iter=$VERIFY_EACH_ITER, resume=$RESUME) ==="
 started_graph=1
 [ -n "$FROM_GRAPH" ] && started_graph=0
 started_sr=1

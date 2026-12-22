@@ -5,6 +5,7 @@ option(ENABLE_GALATIC "Build mxm_galatic (CUDA)" ON)
 option(ENABLE_SPLA "Build mxm_spla (OpenCL)" ON)
 option(ENABLE_GRAPHBLAS "Build mxm_graphblas (SuiteSparse:GraphBLAS)" ON)
 
+set(GALATIC_REPO "https://github.com/richardlett/GALATIC.git" CACHE STRING "GALATIC git repository")
 set(GALATIC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/GALATIC" CACHE PATH "Path to GALATIC repository")
 
 set(GALATIC_THREADS 256 CACHE STRING "GALATIC tile threads")
@@ -29,6 +30,18 @@ endif()
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 
 if(ENABLE_GALATIC)
+    if(NOT EXISTS "${GALATIC_DIR}/include")
+        include(FetchContent)
+        FetchContent_Declare(galatic
+            GIT_REPOSITORY "${GALATIC_REPO}"
+            GIT_TAG        HEAD
+            GIT_SHALLOW    TRUE
+            SOURCE_DIR     "${GALATIC_DIR}"
+            PATCH_COMMAND  sed -i "s|^\\([[:space:]]*\\)printf(\"colRange: %u rowRange: %u|\\1// printf(\"colRange: %u rowRange: %u|" include/device/acSpGEMM_SpGEMM.cuh
+        )
+        FetchContent_Populate(galatic)
+    endif()
+
     enable_language(CUDA)
     if(NOT CMAKE_CUDA_ARCHITECTURES)
         if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.24")
