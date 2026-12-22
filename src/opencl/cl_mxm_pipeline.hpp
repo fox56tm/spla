@@ -2,6 +2,7 @@
 #define SPLA_CL_MXM_PIPELINE_HPP
 
 #include <core/common.hpp>
+#include <core/logger.hpp>
 #include <core/tmatrix.hpp>
 #include <core/top.hpp>
 #include <core/tscalar.hpp>
@@ -27,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <type_traits>
@@ -50,6 +52,17 @@ namespace spla {
         static constexpr uint CL_MXM_POOL_FAIL    = 0x1u;
         static constexpr uint CL_MXM_POINTER_FAIL = 0x2u;
         static constexpr uint CL_MXM_CHUNK_FAIL   = 0x4u;
+
+        static inline uint cl_mxm_env_uint(const char* name, uint default_val) {
+            if (const char* v = std::getenv(name)) {
+                char*         end    = nullptr;
+                unsigned long parsed = std::strtoul(v, &end, 10);
+                if (end != v && *end == '\0' && parsed > 0ul) {
+                    return static_cast<uint>(parsed);
+                }
+            }
+            return default_val;
+        }
 
         static inline uint cl_mxm_bit_width(uint value) {
             uint bits = 0u;
@@ -91,20 +104,29 @@ namespace spla {
                                                   const std::string&                 additive_identity) {
             ClMxmConfigs configs;
 
-            configs.work_split.threads                    = CL_MXM_THREADS;
-            configs.work_split.nnz_per_thread             = CL_MXM_NNZ_PER_THREAD;
-            configs.work_split.input_elements_per_thread  = CL_MXM_INPUT_ELEMENTS_PER_THREAD;
-            configs.work_split.retain_elements_per_thread = CL_MXM_RETAIN_ELEMENTS_PER_THREAD;
+            const uint threads                    = cl_mxm_env_uint("SPLA_MXM_THREADS", CL_MXM_THREADS);
+            const uint blocks_per_mp              = cl_mxm_env_uint("SPLA_MXM_BLOCKS_PER_MP", CL_MXM_BLOCKS_PER_MP);
+            const uint nnz_per_thread             = cl_mxm_env_uint("SPLA_MXM_NNZ_PER_THREAD", CL_MXM_NNZ_PER_THREAD);
+            const uint input_elements_per_thread  = cl_mxm_env_uint("SPLA_MXM_INPUT_ELEMENTS_PER_THREAD", CL_MXM_INPUT_ELEMENTS_PER_THREAD);
+            const uint retain_elements_per_thread = cl_mxm_env_uint("SPLA_MXM_RETAIN_ELEMENTS_PER_THREAD", CL_MXM_RETAIN_ELEMENTS_PER_THREAD);
+            const uint max_chunks                 = cl_mxm_env_uint("SPLA_MXM_MAX_CHUNKS", CL_MXM_MAX_CHUNKS);
+            const uint max_chunks_generalized     = cl_mxm_env_uint("SPLA_MXM_MAX_CHUNKS_GENERALIZED", CL_MXM_MAX_CHUNKS_GENERALIZED);
+            const uint path_options               = cl_mxm_env_uint("SPLA_MXM_PATH_OPTIONS", CL_MXM_PATH_OPTIONS);
 
-            configs.pool_traits.threads                    = CL_MXM_THREADS;
-            configs.pool_traits.retain_elements_per_thread = CL_MXM_RETAIN_ELEMENTS_PER_THREAD;
+            configs.work_split.threads                    = threads;
+            configs.work_split.nnz_per_thread             = nnz_per_thread;
+            configs.work_split.input_elements_per_thread  = input_elements_per_thread;
+            configs.work_split.retain_elements_per_thread = retain_elements_per_thread;
 
-            configs.compute.threads                    = CL_MXM_THREADS;
-            configs.compute.nnz_per_thread             = CL_MXM_NNZ_PER_THREAD;
-            configs.compute.input_elements_per_thread  = CL_MXM_INPUT_ELEMENTS_PER_THREAD;
-            configs.compute.retain_elements_per_thread = CL_MXM_RETAIN_ELEMENTS_PER_THREAD;
-            configs.compute.merge_max_path_options     = CL_MXM_PATH_OPTIONS;
-            configs.compute.blocks_per_mp              = CL_MXM_BLOCKS_PER_MP;
+            configs.pool_traits.threads                    = threads;
+            configs.pool_traits.retain_elements_per_thread = retain_elements_per_thread;
+
+            configs.compute.threads                    = threads;
+            configs.compute.nnz_per_thread             = nnz_per_thread;
+            configs.compute.input_elements_per_thread  = input_elements_per_thread;
+            configs.compute.retain_elements_per_thread = retain_elements_per_thread;
+            configs.compute.merge_max_path_options     = path_options;
+            configs.compute.blocks_per_mp              = blocks_per_mp;
             configs.compute.sort_type_mode             = -1;
             configs.compute.index_bits                 = 32u;
             configs.compute.status_mask                = 0u;
@@ -115,23 +137,23 @@ namespace spla {
             configs.compute.mul_op                     = op_multiply.template as<OpBinary>();
             configs.compute.additive_identity          = additive_identity;
 
-            configs.assign.merge_max_chunks        = CL_MXM_MAX_CHUNKS;
-            configs.assign.merge_max_elements      = CL_MXM_INPUT_ELEMENTS_PER_THREAD * 2u * CL_MXM_THREADS;
-            configs.assign.simple_merge_block_size = CL_MXM_THREADS;
+            configs.assign.merge_max_chunks        = max_chunks;
+            configs.assign.merge_max_elements      = input_elements_per_thread * 2u * threads;
+            configs.assign.simple_merge_block_size = threads;
 
-            configs.simple.threads                   = CL_MXM_THREADS;
-            configs.simple.input_elements_per_thread = CL_MXM_INPUT_ELEMENTS_PER_THREAD;
-            configs.simple.key_bits                  = cols < (uint{1u} << (32u - cl_mxm_bit_width(CL_MXM_THREADS - 1u)))
+            configs.simple.threads                   = threads;
+            configs.simple.input_elements_per_thread = input_elements_per_thread;
+            configs.simple.key_bits                  = cols < (uint{1u} << (32u - cl_mxm_bit_width(threads - 1u)))
                                                                ? 32u
                                                                : 64u;
             configs.simple.value_type                = get_ttype<T>().template as<Type>();
             configs.simple.add_op                    = op_add.template as<OpBinary>();
             configs.simple.additive_identity         = additive_identity;
 
-            configs.max_chunks.threads                   = CL_MXM_THREADS;
-            configs.max_chunks.input_elements_per_thread = CL_MXM_INPUT_ELEMENTS_PER_THREAD;
-            configs.max_chunks.max_chunks                = CL_MXM_MAX_CHUNKS;
-            configs.max_chunks.path_options              = CL_MXM_PATH_OPTIONS;
+            configs.max_chunks.threads                   = threads;
+            configs.max_chunks.input_elements_per_thread = input_elements_per_thread;
+            configs.max_chunks.max_chunks                = max_chunks;
+            configs.max_chunks.path_options              = path_options;
             configs.max_chunks.left_type                 = get_ttype<T>().template as<Type>();
             configs.max_chunks.right_type                = get_ttype<T>().template as<Type>();
             configs.max_chunks.value_type                = get_ttype<T>().template as<Type>();
@@ -139,10 +161,10 @@ namespace spla {
             configs.max_chunks.multiply_op               = op_multiply.template as<OpBinary>();
             configs.max_chunks.additive_identity         = additive_identity;
 
-            configs.generalized.threads                   = CL_MXM_THREADS;
-            configs.generalized.input_elements_per_thread = CL_MXM_INPUT_ELEMENTS_PER_THREAD;
-            configs.generalized.max_chunks                = CL_MXM_MAX_CHUNKS_GENERALIZED;
-            configs.generalized.path_options              = CL_MXM_PATH_OPTIONS;
+            configs.generalized.threads                   = threads;
+            configs.generalized.input_elements_per_thread = input_elements_per_thread;
+            configs.generalized.max_chunks                = max_chunks_generalized;
+            configs.generalized.path_options              = path_options;
             configs.generalized.left_type                 = get_ttype<T>().template as<Type>();
             configs.generalized.right_type                = get_ttype<T>().template as<Type>();
             configs.generalized.value_type                = get_ttype<T>().template as<Type>();
@@ -691,6 +713,9 @@ namespace spla {
             constexpr auto max_uint32              = static_cast<std::size_t>(std::numeric_limits<uint>::max());
             constexpr auto max_index               = static_cast<std::size_t>(0x7fffffffu);
             if (estimate.chunk_pool_bytes > max_uint32 || estimate.chunk_pointer_count > max_index) {
+                LOG_MSG(Status::NotImplemented,
+                        "cl_mxm fallback to CPU: estimate exceeds 32-bit limits (chunk_pool_bytes="
+                            << estimate.chunk_pool_bytes << ", chunk_pointer_count=" << estimate.chunk_pointer_count << ")");
                 return Status::NotImplemented;
             }
 
@@ -925,6 +950,9 @@ namespace spla {
                     const auto merge_snapshot = status_layout.snapshot(queue, staging);
                     const uint merge_flags    = merge_snapshot[status_layout.flag_slot()];
                     if ((merge_flags & CL_MXM_CHUNK_FAIL) != 0u) {
+                        LOG_MSG(Status::NotImplemented,
+                                "cl_mxm fallback to CPU: CL_MXM_CHUNK_FAIL in merge stage (merge_flags="
+                                    << merge_flags << ")");
                         return Status::NotImplemented;
                     }
                     if (merge_flags == 0u) {

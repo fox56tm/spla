@@ -78,6 +78,8 @@ namespace spla {
                 if (status != Status::NotImplemented) {
                     return status;
                 }
+                LOG_MSG(Status::NotImplemented,
+                        "accelerator algo " << key_acc << " returned NotImplemented, falling back to CPU");
             }
         }
 
