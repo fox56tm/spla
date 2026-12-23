@@ -7,6 +7,18 @@ option(ENABLE_GRAPHBLAS "Build mxm_graphblas (SuiteSparse:GraphBLAS)" ON)
 
 set(GALATIC_REPO "https://github.com/richardlett/GALATIC.git" CACHE STRING "GALATIC git repository")
 set(GALATIC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/GALATIC" CACHE PATH "Path to GALATIC repository")
+set(GRAPHBLAS_REPO "https://github.com/DrTimothyAldenDavis/GraphBLAS.git" CACHE STRING "SuiteSparse:GraphBLAS git repository")
+set(GRAPHBLAS_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/GraphBLAS" CACHE PATH "Path to SuiteSparse:GraphBLAS repository")
+set(GRAPHBLAS_DIR "" CACHE PATH "Root prefix of custom SuiteSparse:GraphBLAS")
+
+if(NOT GRAPHBLAS_DIR AND DEFINED ENV{GRAPHBLAS_DIR} AND NOT "$ENV{GRAPHBLAS_DIR}" STREQUAL "")
+    set(GRAPHBLAS_DIR "$ENV{GRAPHBLAS_DIR}")
+endif()
+if(GRAPHBLAS_DIR)
+    unset(GraphBLAS_DIR CACHE)
+    list(PREPEND CMAKE_PREFIX_PATH "${GRAPHBLAS_DIR}")
+    set(GraphBLAS_ROOT "${GRAPHBLAS_DIR}")
+endif()
 
 set(GALATIC_THREADS 256 CACHE STRING "GALATIC tile threads")
 set(GALATIC_BLOCKS_PER_MP 1 CACHE STRING "GALATIC blocks per MP")
@@ -43,6 +55,10 @@ if(ENABLE_GALATIC)
     endif()
 
     enable_language(CUDA)
+    if(NOT CMAKE_CUDA_ARCHITECTURES AND DEFINED ENV{CUDA_ARCH} AND NOT "$ENV{CUDA_ARCH}" STREQUAL "")
+        string(REGEX REPLACE "^sm_" "" _env_cuda_arch "$ENV{CUDA_ARCH}")
+        set(CMAKE_CUDA_ARCHITECTURES "${_env_cuda_arch}")
+    endif()
     if(NOT CMAKE_CUDA_ARCHITECTURES)
         if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.24")
             set(CMAKE_CUDA_ARCHITECTURES native)
@@ -88,16 +104,48 @@ if(ENABLE_SPLA)
 endif()
 
 if(ENABLE_GRAPHBLAS)
-    find_package(GraphBLAS CONFIG REQUIRED)
+    find_package(GraphBLAS CONFIG QUIET)
     if(TARGET SuiteSparse::GraphBLAS)
         set(GRAPHBLAS_TARGET SuiteSparse::GraphBLAS)
     elseif(TARGET GraphBLAS::GraphBLAS)
         set(GRAPHBLAS_TARGET GraphBLAS::GraphBLAS)
     else()
-        message(FATAL_ERROR "GraphBLAS CMake config found, but neither SuiteSparse::GraphBLAS nor GraphBLAS::GraphBLAS target is defined.")
+        message(STATUS "SuiteSparse:GraphBLAS not found locally; fetching from ${GRAPHBLAS_REPO} into ${GRAPHBLAS_SRC_DIR}")
+        include(FetchContent)
+        set(GRAPHBLAS_DEMO OFF CACHE BOOL "" FORCE)
+        set(GRAPHBLAS_TESTS OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(graphblas
+            GIT_REPOSITORY "${GRAPHBLAS_REPO}"
+            GIT_TAG        stable
+            GIT_SHALLOW    TRUE
+            SOURCE_DIR     "${GRAPHBLAS_SRC_DIR}"
+        )
+        FetchContent_MakeAvailable(graphblas)
+        if(TARGET SuiteSparse::GraphBLAS)
+            set(GRAPHBLAS_TARGET SuiteSparse::GraphBLAS)
+        elseif(TARGET GraphBLAS::GraphBLAS)
+            set(GRAPHBLAS_TARGET GraphBLAS::GraphBLAS)
+        elseif(TARGET GraphBLAS)
+            set(GRAPHBLAS_TARGET GraphBLAS)
+        else()
+            message(FATAL_ERROR "Fetched GraphBLAS, but no GraphBLAS target was defined.")
+        endif()
     endif()
 
     add_executable(mxm_graphblas mxm_graphblas.cpp)
     target_link_libraries(mxm_graphblas PRIVATE spla ${GRAPHBLAS_TARGET})
     target_compile_features(mxm_graphblas PRIVATE cxx_std_17)
 endif()
+
+add_custom_target(clean_bench
+    COMMAND ${CMAKE_COMMAND} -E rm -rf
+        "${GALATIC_DIR}"
+        "${GRAPHBLAS_SRC_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/matrices"
+        "${CMAKE_CURRENT_SOURCE_DIR}/__pycache__"
+        "${CMAKE_CURRENT_SOURCE_DIR}/mxm_galatic"
+        "${CMAKE_CURRENT_SOURCE_DIR}/mxm_spla"
+        "${CMAKE_CURRENT_SOURCE_DIR}/mxm_graphblas"
+        "${CMAKE_CURRENT_SOURCE_DIR}/bench_errors.log"
+    COMMENT "Cleaning downloaded repos (GALATIC, GraphBLAS), matrices, binaries, and temp files"
+)

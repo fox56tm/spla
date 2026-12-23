@@ -7,6 +7,8 @@ import os
 import sys
 from pathlib import Path
 
+from hw_info import get_hardware_info
+
 
 def to_float(v):
     try:
@@ -195,10 +197,16 @@ def main():
         f"PathOpts={os.environ.get('PATH_OPTIONS', '8')}"
     )
 
+    hw_cpu, hw_gpu = get_hardware_info()
+    cpu_info = os.environ.get("CPU_INFO") or hw_cpu
+    gpu_info = os.environ.get("GPU_INFO") or hw_gpu
+
     if has_gb:
         md_lines = [
             "# Сравнение GALATIC (CUDA) vs spla (OpenCL) vs SuiteSparse:GraphBLAS (CPU)",
             "",
+            f"- Процессор (CPU): `{cpu_info}`",
+            f"- Видеокарта (GPU): `{gpu_info}`",
             f"- Общий тайл GPU: `{tile_desc}`",
             "",
             "| Граф | Полукольцо | GALATIC (`mean ± std`) | spla OpenCL (`mean ± std`) | GraphBLAS CPU (`mean ± std`) | spla / GALATIC (`mean` / `min`) | spla / GB (`mean` / `min`) | Совпадение 3-way (`nnz` / `checksum` / `hash`) |",
@@ -208,6 +216,8 @@ def main():
         md_lines = [
             "# Сравнение GALATIC (CUDA) vs spla (OpenCL) на одной GPU",
             "",
+            f"- Процессор (CPU): `{cpu_info}`",
+            f"- Видеокарта (GPU): `{gpu_info}`",
             f"- Общий тайл: `{tile_desc}`",
             "",
             "| Граф | Полукольцо | GALATIC (`mean ± std`) | spla OpenCL (`mean ± std`) | spla / GALATIC (`mean`) | spla / GALATIC (`min`) | Совпадение (`nnz` / `checksum` / `hash`) |",
