@@ -31,13 +31,11 @@ set(GALATIC_PATH_OPTIONS 8 CACHE STRING "GALATIC path options")
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(ENABLE_SPLA OR ENABLE_GRAPHBLAS)
-    set(SPLA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-    set(SPLA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    set(SPLA_BUILD_OPENCL ON CACHE BOOL "" FORCE)
-    set(SPLA_FORCE_SIMD16 OFF CACHE BOOL "" FORCE)
-    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/.." "${CMAKE_CURRENT_BINARY_DIR}/spla")
-endif()
+set(SPLA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(SPLA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(SPLA_BUILD_OPENCL ON CACHE BOOL "" FORCE)
+set(SPLA_FORCE_SIMD16 OFF CACHE BOOL "" FORCE)
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/.." "${CMAKE_CURRENT_BINARY_DIR}/spla")
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 
@@ -73,6 +71,7 @@ if(ENABLE_GALATIC)
     endif()
 
     add_executable(mxm_galatic mxm_galatic.cu)
+    target_link_libraries(mxm_galatic PRIVATE spla)
     target_compile_features(mxm_galatic PRIVATE cuda_std_17)
     target_compile_options(mxm_galatic PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)
     target_include_directories(mxm_galatic PRIVATE

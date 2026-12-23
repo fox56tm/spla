@@ -19,15 +19,14 @@ CUB_NAMESPACE_END
 #include "device/Multiply.cuh"
 
 #include <cuda_runtime.h>
+#include <spla/io.hpp>
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <iostream>
 #include <limits>
-#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -86,74 +85,25 @@ struct PairPlusSR : SemiRing<GalaticPair, GalaticPair, GalaticPair> {
     __host__ __device__ static GalaticPair AdditiveIdentity() { return GalaticPair{0.0f, 0}; }
 };
 
-static bool load_mtx_edges(const std::string&                        path,
-                           std::size_t&                              n_out,
-                           std::size_t&                              raw_nnz,
-                           std::vector<std::pair<uint32_t, uint32_t>>& edges) {
-    std::ifstream in(path);
-    if (!in.is_open()) {
-        std::cerr << "failed to open " << path << "\n";
-        return false;
-    }
-
-    std::string line;
-    while (std::getline(in, line)) {
-        if (!line.empty() && line[0] != '%') {
-            break;
-        }
-    }
-
-    std::size_t n_rows = 0, n_cols = 0, n_entries = 0;
-    {
-        std::istringstream hdr(line);
-        if (!(hdr >> n_rows >> n_cols >> n_entries)) {
-            std::cerr << "failed to parse mtx header in " << path << "\n";
-            return false;
-        }
-    }
-    raw_nnz = n_entries;
-
-    edges.clear();
-    edges.reserve(n_entries);
-    while (edges.size() < n_entries && std::getline(in, line)) {
-        if (line.empty() || line[0] == '%') {
-            continue;
-        }
-        std::istringstream ls(line);
-        uint32_t           r = 0, c = 0;
-        if (!(ls >> r >> c)) {
-            continue;
-        }
-        if (r == 0 || c == 0 || r > n_rows || c > n_cols) {
-            std::cerr << "invalid 1-based index (" << r << ", " << c << ") in " << path << "\n";
-            return false;
-        }
-        edges.emplace_back(r - 1u, c - 1u);
-    }
-
-    std::sort(edges.begin(), edges.end());
-    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
-    n_out = std::max(n_rows, n_cols);
-    return true;
-}
-
 template<typename T, typename FillFn>
-static void build_csr_from_edges(std::size_t                                     n,
-                                 const std::vector<std::pair<uint32_t, uint32_t>>& edges,
-                                 CSR<T>&                                         csr,
-                                 FillFn                                          fill_val) {
-    csr.alloc(n, n, edges.size());
+static void build_csr(std::size_t                    n,
+                      const std::vector<spla::uint>& Ai,
+                      const std::vector<spla::uint>& Aj,
+                      CSR<T>&                        csr,
+                      FillFn                         fill_val) {
+    const std::size_t nnz = Ai.size();
+    csr.alloc(n, n, nnz);
     std::fill(csr.row_offsets.get(), csr.row_offsets.get() + n + 1, 0u);
 
-    for (const auto& e : edges) {
-        csr.row_offsets[e.first + 1]++;
+    for (std::size_t k = 0; k < nnz; ++k) {
+        csr.row_offsets[Ai[k] + 1]++;
     }
     for (std::size_t i = 0; i < n; ++i) {
         csr.row_offsets[i + 1] += csr.row_offsets[i];
     }
-    for (std::size_t k = 0; k < edges.size(); ++k) {
-        csr.col_ids[k] = edges[k].second;
-        csr.data[k]    = fill_val(edges[k]);
+    for (std::size_t k = 0; k < nnz; ++k) {
+        csr.col_ids[k] = Aj[k];
+        csr.data[k]    = fill_val(Ai[k], Aj[k]);
     }
 }
 
@@ -410,17 +360,21 @@ int main(int argc, char** argv) {
               << GALATIC_RETAIN_PER_THREAD << "," << GALATIC_MAX_CHUNKS << ","
               << GALATIC_MAX_CHUNKS_GEN << "," << GALATIC_PATH_OPTIONS << ")\n";
 
-    std::size_t                                n       = 0;
-    std::size_t                                raw_nnz = 0;
-    std::vector<std::pair<uint32_t, uint32_t>> edges;
-    if (!load_mtx_edges(path, n, raw_nnz, edges)) {
+    spla::MtxLoader loader;
+    if (!loader.load(path, true, false, false)) {// keep graph as is: directed, loops kept
+        std::cerr << "failed to load " << path << "\n";
         return 1;
     }
 
+    const std::size_t n       = std::max<std::size_t>(loader.get_n_rows(), loader.get_n_cols());
+    const std::size_t raw_nnz = loader.get_n_values();
+    const auto&       Ai      = loader.get_Ai();
+    const auto&       Aj      = loader.get_Aj();
+
     if (semiring == "pair_min" || semiring == "pair_plus") {
         CSR<GalaticPair> hA;
-        build_csr_from_edges(n, edges, hA, [](const std::pair<uint32_t, uint32_t>& e) {
-            return GalaticPair{1.0f, static_cast<int32_t>(e.second)};
+        build_csr(n, Ai, Aj, hA, [](spla::uint, spla::uint c) {
+            return GalaticPair{1.0f, static_cast<int32_t>(c)};
         });
         if (semiring == "pair_min") {
             return run_bench<PairMinSR>(path, semiring, hA, raw_nnz, warmup, niters, verify_each_iter);
@@ -429,7 +383,7 @@ int main(int argc, char** argv) {
     }
 
     CSR<int32_t> hA;
-    build_csr_from_edges(n, edges, hA, [](const std::pair<uint32_t, uint32_t>&) { return 1; });
+    build_csr(n, Ai, Aj, hA, [](spla::uint, spla::uint) { return 1; });
 
     if (semiring == "plus_times") {
         return run_bench<PlusTimesSR>(path, semiring, hA, raw_nnz, warmup, niters, verify_each_iter);
