@@ -4,6 +4,7 @@ graphblas_install/
 matrices/
 build/
 __pycache__/
+results/
 mxm_galatic
 mxm_spla
 mxm_graphblas

@@ -1,39 +1,11 @@
 // Small spla OpenCL mxm benchmark: R = A * A
 // usage: mxm_spla <file.mtx> [semiring=plus_times|min_plus|lor_land|pair_min|pair_plus] [warmup=2] [niters=5] [--verify-each-iter]
+#include "mxm_bench_common.hpp"
 #include <spla.hpp>
 
 #include <algorithm>
-#include <cstdint>
-#include <cstdlib>
-#include <cstring>
-#include <iostream>
 #include <limits>
-#include <string>
 #include <vector>
-
-static inline std::uint64_t splitmix64(std::uint64_t x) {
-    x += 0x9e3779b97f4a7c15ULL;
-    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
-    return x ^ (x >> 31);
-}
-
-static inline std::uint64_t hash_tuple_int(std::uint32_t r, std::uint32_t c, std::int32_t v) {
-    std::uint64_t h = splitmix64(r);
-    h               = splitmix64(h ^ c);
-    h               = splitmix64(h ^ static_cast<std::uint32_t>(v));
-    return h;
-}
-
-static inline std::uint64_t hash_tuple_pair(std::uint32_t r, std::uint32_t c, float w, std::int32_t v) {
-    std::uint32_t wb = 0;
-    std::memcpy(&wb, &w, sizeof(wb));
-    std::uint64_t h = splitmix64(r);
-    h               = splitmix64(h ^ c);
-    h               = splitmix64(h ^ wb);
-    h               = splitmix64(h ^ static_cast<std::uint32_t>(v));
-    return h;
-}
 
 struct IterMetrics {
     std::size_t   nnz      = 0;
@@ -67,23 +39,15 @@ static IterMetrics read_spla_metrics(const spla::ref_ptr<spla::Matrix>& R, bool 
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::cerr << "usage: mxm_spla <file.mtx> [plus_times|min_plus|lor_land|pair_min|pair_plus] [warmup] [niters]\n";
+    BenchArgs args;
+    if (!parse_bench_args(argc, argv, "mxm_spla", args)) {
         return 2;
     }
-    const std::string path     = argv[1];
-    const std::string semiring = argc > 2 ? argv[2] : "plus_times";
-    const int         warmup   = argc > 3 ? std::atoi(argv[3]) : 2;
-    const int         niters   = argc > 4 ? std::atoi(argv[4]) : 5;
-    bool              verify_each_iter = false;
-    if (const char* env_v = std::getenv("VERIFY_EACH_ITER")) {
-        verify_each_iter = (std::string(env_v) == "1");
-    }
-    for (int a = 5; a < argc; ++a) {
-        if (std::string(argv[a]) == "--verify-each-iter") {
-            verify_each_iter = true;
-        }
-    }
+    const std::string& path             = args.path;
+    const std::string& semiring         = args.semiring;
+    const int          warmup           = args.warmup;
+    const int          niters           = args.niters;
+    const bool         verify_each_iter = args.verify_each_iter;
 
     // operators are created by the library on first use: init it before touching spla::MULT_INT etc.
     spla::Library* library = spla::Library::get();

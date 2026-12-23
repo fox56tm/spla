@@ -69,9 +69,9 @@ This builds all 3 benchmarks, downloads any missing matrices, runs 5 warmup + 30
 
 **GraphBLAS / Repo Overrides:** `--graphblas-dir PATH` (or `GRAPHBLAS_DIR`), `ENABLE_GALATIC`, `ENABLE_SPLA`, `ENABLE_GRAPHBLAS`, `GALATIC_REPO`, `GALATIC_DIR`, `GRAPHBLAS_REPO`, `GRAPHBLAS_SRC_DIR`, `SPLA_BENCH_DATA`, `MATRICES_DIR`, `CUDA_ARCH`
 
-## Outputs
-- `results_{galatic,spla,graphblas}.csv` — per-case summary (`mean_ms`, `min_ms`, `nnz_R`, `checksum`, `hash`)
-- `iter_checks_{galatic,spla,graphblas}.csv` — raw per-iteration measurements (`iter`, `warmup`, `time_ms`, `nnz_R`, `checksum`, `hash`)
-- `mxm_bench_results.md` / `mxm_bench_results.csv` (includes detected CPU & GPU hardware info)
-- `mismatch.md` (created **only** if any iteration or final result differs across the 3 implementations)
-- `bench_errors.log` (details on failed runs, if any)
+## Outputs (stored in `results/` by default, override via `RESULTS_DIR`)
+- `results/results_{galatic,spla,graphblas}.csv` — per-case summary (`mean_ms`, `min_ms`, `nnz_R`, `checksum`, `hash`)
+- `results/iter_checks_{galatic,spla,graphblas}.csv` — raw per-iteration measurements (`iter`, `warmup`, `time_ms`, `nnz_R`, `checksum`, `hash`)
+- `results/mxm_bench_results.md` / `results/mxm_bench_results.csv` (includes detected CPU & GPU hardware info)
+- `results/mismatch.md` (created **only** if any iteration or final result differs across the 3 implementations)
+- `results/bench_errors.log` (details on failed runs, if any)

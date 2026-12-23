@@ -289,13 +289,20 @@ def main():
     ]
     semirings = args.semirings.split()
 
-    out_gal_csv = DIR / "results_galatic.csv"
-    out_spla_csv = DIR / "results_spla.csv"
-    out_gb_csv = DIR / "results_graphblas.csv"
-    out_gal_iters = DIR / "iter_checks_galatic.csv"
-    out_spla_iters = DIR / "iter_checks_spla.csv"
-    out_gb_iters = DIR / "iter_checks_graphblas.csv"
-    err_log = DIR / "bench_errors.log"
+    results_dir = Path(os.environ.get("RESULTS_DIR", str(DIR / "results")))
+    results_dir.mkdir(parents=True, exist_ok=True)
+    build_dir = DIR / "build"
+
+    out_gal_csv = results_dir / "results_galatic.csv"
+    out_spla_csv = results_dir / "results_spla.csv"
+    out_gb_csv = results_dir / "results_graphblas.csv"
+    out_gal_iters = results_dir / "iter_checks_galatic.csv"
+    out_spla_iters = results_dir / "iter_checks_spla.csv"
+    out_gb_iters = results_dir / "iter_checks_graphblas.csv"
+    err_log = results_dir / "bench_errors.log"
+    out_md = results_dir / "mxm_bench_results.md"
+    out_csv = results_dir / "mxm_bench_results.csv"
+    mismatch_md = results_dir / "mismatch.md"
 
     init_csv_files([out_gal_csv, out_spla_csv, out_gb_csv], SUMMARY_HEADER, force=args.fresh)
     init_csv_files([out_gal_iters, out_spla_iters, out_gb_iters], ITERS_HEADER, force=args.fresh)
@@ -351,19 +358,19 @@ def main():
             if enable_galatic:
                 run_one_impl(
                     "GALATIC CUDA", "galatic", gname, sr, out_gal_csv, out_gal_iters, err_log,
-                    [str(DIR / "mxm_galatic"), *common_args], os.environ.copy(),
+                    [str(build_dir / "mxm_galatic"), *common_args], os.environ.copy(),
                     resume, args.stop_on_error, failed_items, observed_envs,
                 )
             if enable_spla:
                 run_one_impl(
                     "spla OpenCL", "spla", gname, sr, out_spla_csv, out_spla_iters, err_log,
-                    [str(DIR / "mxm_spla"), *common_args], spla_env,
+                    [str(build_dir / "mxm_spla"), *common_args], spla_env,
                     resume, args.stop_on_error, failed_items, observed_envs,
                 )
             if enable_graphblas:
                 run_one_impl(
                     "GraphBLAS CPU", "graphblas", gname, sr, out_gb_csv, out_gb_iters, err_log,
-                    [str(DIR / "mxm_graphblas"), *common_args], os.environ.copy(),
+                    [str(build_dir / "mxm_graphblas"), *common_args], os.environ.copy(),
                     resume, args.stop_on_error, failed_items, observed_envs,
                 )
         started_sr = True
@@ -392,13 +399,13 @@ def main():
                 str(DIR / "compare_results.py"),
                 str(out_gal_csv),
                 str(out_spla_csv),
-                str(DIR / "mxm_bench_results.md"),
-                str(DIR / "mxm_bench_results.csv"),
+                str(out_md),
+                str(out_csv),
                 str(out_gal_iters),
                 str(out_spla_iters),
                 str(out_gb_csv) if enable_graphblas else "",
                 str(out_gb_iters) if enable_graphblas else "",
-                str(DIR / "mismatch.md"),
+                str(mismatch_md),
             ],
             env=comp_env,
             check=True,
@@ -415,10 +422,10 @@ def main():
         print(f"  spla device:    {observed_envs['spla OpenCL']}")
     print("Main results:")
     if enable_spla and enable_galatic:
-        print(f"  {DIR / 'mxm_bench_results.md'}   — summary table (mean ± std, speedups, verification)")
-        print(f"  {DIR / 'mxm_bench_results.csv'}  — summary table in CSV")
-        if (DIR / "mismatch.md").exists():
-            print(f"  {DIR / 'mismatch.md'}            — per-iteration mismatch details (which fields differed)")
+        print(f"  {out_md}   — summary table (mean ± std, speedups, verification)")
+        print(f"  {out_csv}  — summary table in CSV")
+        if mismatch_md.exists():
+            print(f"  {mismatch_md}            — per-iteration mismatch details (which fields differed)")
     else:
         if enable_galatic:
             print(f"  {out_gal_csv}  — GALATIC summary results")

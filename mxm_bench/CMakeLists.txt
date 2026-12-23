@@ -37,7 +37,7 @@ set(SPLA_BUILD_OPENCL ON CACHE BOOL "" FORCE)
 set(SPLA_FORCE_SIMD16 OFF CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/.." "${CMAKE_CURRENT_BINARY_DIR}/spla")
 
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
 if(ENABLE_GALATIC)
     if(NOT EXISTS "${GALATIC_DIR}/include")
@@ -150,6 +150,5 @@ add_custom_target(clean_bench
         "${CMAKE_CURRENT_SOURCE_DIR}/mxm_galatic"
         "${CMAKE_CURRENT_SOURCE_DIR}/mxm_spla"
         "${CMAKE_CURRENT_SOURCE_DIR}/mxm_graphblas"
-        "${CMAKE_CURRENT_SOURCE_DIR}/bench_errors.log"
-    COMMENT "Cleaning downloaded repos (GALATIC, GraphBLAS), matrices, binaries, and temp files"
+    COMMENT "Cleaning downloaded repos (GALATIC, GraphBLAS), matrices, and temp files"
 )
