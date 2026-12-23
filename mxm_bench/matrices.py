@@ -8,14 +8,14 @@ import urllib.request
 from pathlib import Path
 
 DEFAULT_GRAPHS = [
-    "road_usa",
-    "road_central",
-    "rgg_n_2_24_s0",
-    "nlpkkt160",
-    "nlpkkt200",
-    "Flan_1565",
-    "amazon-2008",
-    "amazon0302",
+    # "road_usa",
+    # "road_central",
+    # "rgg_n_2_24_s0",
+    # "nlpkkt160",
+    # "nlpkkt200",
+    # "Flan_1565",
+    # "amazon-2008",
+    # "amazon0302",
     "roadNet-CA",
     "coAuthorsCiteseer",
     "belgium_osm",
