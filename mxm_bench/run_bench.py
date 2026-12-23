@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from hw_info import get_hardware_info
+from hw_info import find_nvidia_opencl_target, get_hardware_info
 from matrices import DEFAULT_GRAPHS, resolve_or_download_mtx
 
 DIR = Path(__file__).resolve().parent
@@ -189,6 +189,7 @@ def run_one_impl(
     resume: bool,
     stop_on_error: bool,
     failed_items: list,
+    observed_envs: dict,
 ):
     if resume and is_completed(out_csv, gname, sr):
         print(f"[SKIP] {gname} [{sr}] ({impl}) — already completed")
@@ -211,7 +212,10 @@ def run_one_impl(
     assert proc.stdout is not None
     for line in proc.stdout:
         sys.stdout.write(line)
-        lines.append(line.rstrip("\n"))
+        stripped = line.rstrip("\n")
+        lines.append(stripped)
+        if impl not in observed_envs and stripped.startswith("env: "):
+            observed_envs[impl] = stripped[5:]
     rc = proc.wait()
 
     full_output = "\n".join(lines)
@@ -300,6 +304,7 @@ def main():
 
     verify_args = ["--verify-each-iter"] if args.verify_each_iter == 1 else []
     failed_items = []
+    observed_envs = {}
 
     print(f"=== [2/2] Running benchmarks (verify_each_iter={args.verify_each_iter}, resume={int(resume)}) ===")
     started_graph = not bool(args.from_graph)
@@ -316,6 +321,16 @@ def main():
         "SPLA_MXM_MAX_CHUNKS_GENERALIZED": str(args.max_chunks_gen),
         "SPLA_MXM_PATH_OPTIONS": str(args.path_options),
     })
+    if enable_spla and "SPLA_OPENCL_PLATFORM" not in spla_env:
+        nv_target = find_nvidia_opencl_target()
+        if nv_target is not None:
+            plat_idx, dev_idx, dev_name = nv_target
+            spla_env["SPLA_OPENCL_PLATFORM"] = str(plat_idx)
+            spla_env.setdefault("SPLA_OPENCL_DEVICE", str(dev_idx))
+            print(
+                f"=== OpenCL target for spla: platform={plat_idx} "
+                f"device={spla_env['SPLA_OPENCL_DEVICE']} ({dev_name}) ==="
+            )
 
     for mtx in graph_files:
         gname = mtx.stem
@@ -337,19 +352,19 @@ def main():
                 run_one_impl(
                     "GALATIC CUDA", "galatic", gname, sr, out_gal_csv, out_gal_iters, err_log,
                     [str(DIR / "mxm_galatic"), *common_args], os.environ.copy(),
-                    resume, args.stop_on_error, failed_items,
+                    resume, args.stop_on_error, failed_items, observed_envs,
                 )
             if enable_spla:
                 run_one_impl(
                     "spla OpenCL", "spla", gname, sr, out_spla_csv, out_spla_iters, err_log,
                     [str(DIR / "mxm_spla"), *common_args], spla_env,
-                    resume, args.stop_on_error, failed_items,
+                    resume, args.stop_on_error, failed_items, observed_envs,
                 )
             if enable_graphblas:
                 run_one_impl(
                     "GraphBLAS CPU", "graphblas", gname, sr, out_gb_csv, out_gb_iters, err_log,
                     [str(DIR / "mxm_graphblas"), *common_args], os.environ.copy(),
-                    resume, args.stop_on_error, failed_items,
+                    resume, args.stop_on_error, failed_items, observed_envs,
                 )
         started_sr = True
 
@@ -368,6 +383,8 @@ def main():
             "PATH_OPTIONS": str(args.path_options),
             "CPU_INFO": cpu_info,
             "GPU_INFO": gpu_info,
+            "GALATIC_GPU": observed_envs.get("GALATIC CUDA", ""),
+            "SPLA_GPU": observed_envs.get("spla OpenCL", ""),
         })
         subprocess.run(
             [
@@ -389,9 +406,13 @@ def main():
 
     print("")
     print("=== Benchmark finished ===")
-    print(f"Hardware:")
+    print("Hardware:")
     print(f"  CPU: {cpu_info}")
     print(f"  GPU: {gpu_info}")
+    if "GALATIC CUDA" in observed_envs:
+        print(f"  GALATIC device: {observed_envs['GALATIC CUDA']}")
+    if "spla OpenCL" in observed_envs:
+        print(f"  spla device:    {observed_envs['spla OpenCL']}")
     print("Main results:")
     if enable_spla and enable_galatic:
         print(f"  {DIR / 'mxm_bench_results.md'}   — summary table (mean ± std, speedups, verification)")

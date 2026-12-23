@@ -200,13 +200,23 @@ def main():
     hw_cpu, hw_gpu = get_hardware_info()
     cpu_info = os.environ.get("CPU_INFO") or hw_cpu
     gpu_info = os.environ.get("GPU_INFO") or hw_gpu
+    gal_gpu = os.environ.get("GALATIC_GPU", "")
+    spla_gpu = os.environ.get("SPLA_GPU", "")
+
+    hw_lines = [
+        f"- Процессор (CPU): `{cpu_info}`",
+        f"- Видеокарта (GPU): `{gpu_info}`",
+    ]
+    if gal_gpu:
+        hw_lines.append(f"- GALATIC: `{gal_gpu}`")
+    if spla_gpu:
+        hw_lines.append(f"- spla: `{spla_gpu}`")
 
     if has_gb:
         md_lines = [
             "# Сравнение GALATIC (CUDA) vs spla (OpenCL) vs SuiteSparse:GraphBLAS (CPU)",
             "",
-            f"- Процессор (CPU): `{cpu_info}`",
-            f"- Видеокарта (GPU): `{gpu_info}`",
+            *hw_lines,
             f"- Общий тайл GPU: `{tile_desc}`",
             "",
             "| Граф | Полукольцо | GALATIC (`mean ± std`) | spla OpenCL (`mean ± std`) | GraphBLAS CPU (`mean ± std`) | spla / GALATIC (`mean` / `min`) | spla / GB (`mean` / `min`) | Совпадение 3-way (`nnz` / `checksum` / `hash`) |",
@@ -216,8 +226,7 @@ def main():
         md_lines = [
             "# Сравнение GALATIC (CUDA) vs spla (OpenCL) на одной GPU",
             "",
-            f"- Процессор (CPU): `{cpu_info}`",
-            f"- Видеокарта (GPU): `{gpu_info}`",
+            *hw_lines,
             f"- Общий тайл: `{tile_desc}`",
             "",
             "| Граф | Полукольцо | GALATIC (`mean ± std`) | spla OpenCL (`mean ± std`) | spla / GALATIC (`mean`) | spla / GALATIC (`min`) | Совпадение (`nnz` / `checksum` / `hash`) |",

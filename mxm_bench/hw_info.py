@@ -98,3 +98,56 @@ def detect_gpu():
 def get_hardware_info():
     """Return (cpu_str, gpu_str)."""
     return detect_cpu(), detect_gpu()
+
+
+def _active_cuda_gpu_name():
+    """Return the name of CUDA device 0 (respecting CUDA_VISIBLE_DEVICES)."""
+    if not shutil.which("nvidia-smi"):
+        return ""
+    out = _run_cmd(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"])
+    names = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    if not names:
+        return ""
+    vis = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if vis:
+        first = vis.split(",")[0].strip()
+        if first.isdigit() and int(first) < len(names):
+            return names[int(first)]
+    return names[0]
+
+
+def _parse_clinfo_platforms():
+    if not shutil.which("clinfo"):
+        return []
+    out = _run_cmd(["clinfo", "-l"])
+    if not out:
+        return []
+    platforms = []
+    cur = None
+    for line in out.splitlines():
+        pm = re.match(r"^\s*Platform #(\d+):\s*(.+?)\s*$", line)
+        if pm:
+            cur = {"idx": int(pm.group(1)), "name": pm.group(2), "devices": []}
+            platforms.append(cur)
+            continue
+        dm = re.search(r"Device #(\d+):\s*(.+?)\s*$", line)
+        if dm and cur is not None:
+            cur["devices"].append((int(dm.group(1)), dm.group(2)))
+    return platforms
+
+
+def find_nvidia_opencl_target():
+    """Return (platform_idx, device_idx, device_name) for the NVIDIA OpenCL device matching CUDA device 0, or None."""
+    platforms = _parse_clinfo_platforms()
+    nv_plat = next((p for p in platforms if "nvidia" in p["name"].lower() and p["devices"]), None)
+    if nv_plat is None:
+        return None
+
+    cuda_name = _active_cuda_gpu_name().lower()
+    if cuda_name:
+        for dev_idx, dev_name in nv_plat["devices"]:
+            if cuda_name in dev_name.lower() or dev_name.lower() in cuda_name:
+                return nv_plat["idx"], dev_idx, dev_name
+
+    dev_idx, dev_name = nv_plat["devices"][0]
+    return nv_plat["idx"], dev_idx, dev_name
