@@ -49,9 +49,14 @@ if(ENABLE_GALATIC)
             GIT_TAG        HEAD
             GIT_SHALLOW    TRUE
             SOURCE_DIR     "${GALATIC_DIR}"
-            PATCH_COMMAND  sed -i "s|^\\([[:space:]]*\\)printf(\"colRange: %u rowRange: %u|\\1// printf(\"colRange: %u rowRange: %u|" include/device/acSpGEMM_SpGEMM.cuh
         )
         FetchContent_Populate(galatic)
+        set(_galatic_spgemm_cuh "${GALATIC_DIR}/include/device/acSpGEMM_SpGEMM.cuh")
+        if(EXISTS "${_galatic_spgemm_cuh}")
+            file(READ "${_galatic_spgemm_cuh}" _galatic_src)
+            string(REPLACE "printf(\"colRange: %u rowRange: %u" "// printf(\"colRange: %u rowRange: %u" _galatic_src "${_galatic_src}")
+            file(WRITE "${_galatic_spgemm_cuh}" "${_galatic_src}")
+        endif()
     endif()
 
     enable_language(CUDA)
