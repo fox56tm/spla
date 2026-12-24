@@ -69,6 +69,13 @@ This builds all 3 benchmarks, downloads any missing matrices, runs 5 warmup + 30
 
 **GraphBLAS / Repo Overrides:** `--graphblas-dir PATH` (or `GRAPHBLAS_DIR`), `ENABLE_GALATIC`, `ENABLE_SPLA`, `ENABLE_GRAPHBLAS`, `GALATIC_REPO`, `GALATIC_DIR`, `GRAPHBLAS_REPO`, `GRAPHBLAS_SRC_DIR`, `SPLA_BENCH_DATA`, `MATRICES_DIR`, `CUDA_ARCH`
 
+### GPU / OpenCL Device Selection
+- **Default:** `GALATIC` uses CUDA device `0` (respecting `CUDA_VISIBLE_DEVICES`). If `SPLA_OPENCL_PLATFORM` is unset, `run_bench.py` auto-selects the NVIDIA OpenCL platform/device matching the active CUDA GPU by name (`nvidia-smi` + `clinfo -l`), avoiding accidental iGPU selection. Otherwise `spla` defaults to OpenCL platform `0`, GPU device `0`.
+- **Manual override:**
+  - `CUDA_VISIBLE_DEVICES=1 ./run_bench.py` — run both on GPU `1` (auto-matches `spla` by name for distinct GPU models).
+  - `CUDA_VISIBLE_DEVICES=1 SPLA_OPENCL_DEVICE=1 ./run_bench.py` — required for two identical NVIDIA GPUs (matched by name otherwise).
+  - `SPLA_OPENCL_PLATFORM=<P> SPLA_OPENCL_DEVICE=<D> ./run_bench.py` — force exact OpenCL platform/device for `spla` (see `clinfo -l`).
+
 ## Outputs (stored in `results/` by default, override via `RESULTS_DIR`)
 - `results/results_{galatic,spla,graphblas}.csv` — per-case summary (`mean_ms`, `min_ms`, `nnz_R`, `checksum`, `hash`)
 - `results/iter_checks_{galatic,spla,graphblas}.csv` — raw per-iteration measurements (`iter`, `warmup`, `time_ms`, `nnz_R`, `checksum`, `hash`)
