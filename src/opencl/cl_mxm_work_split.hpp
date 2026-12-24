@@ -90,6 +90,13 @@ namespace spla {
                 config.threads == 0 || config.nnz_per_thread == 0 ||
                 input.a_rows > static_cast<uint>(max_int) ||
                 input.nnz_a > static_cast<uint>(max_int) || input.offsets_a.get() == nullptr) {
+                LOG_MSG(Status::InvalidArgument,
+                        "determine_block_starts: invalid input/config a_rows=" << input.a_rows
+                                                                               << " a_cols=" << input.a_cols
+                                                                               << " b_rows=" << input.b_rows
+                                                                               << " nnz_a=" << input.nnz_a
+                                                                               << " threads=" << config.threads
+                                                                               << " nnz_per_thread=" << config.nnz_per_thread);
                 return Status::InvalidArgument;
             }
 
@@ -105,12 +112,19 @@ namespace spla {
             const auto max_int64            = static_cast<std::uint64_t>(max_int);
             if (state.last_shared_rows > static_cast<uint>(max_int) ||
                 chunk_alloc_budget > max_int64 || chunk_element_budget > max_int64) {
+                LOG_MSG(Status::InvalidArgument,
+                        "determine_block_starts: budget exceeds INT_MAX last_shared_rows=" << state.last_shared_rows
+                                                                                           << " chunk_alloc_budget=" << chunk_alloc_budget
+                                                                                           << " chunk_element_budget=" << chunk_element_budget);
                 return Status::InvalidArgument;
             }
             const auto chunk_alloc_slots   = static_cast<std::size_t>(chunk_alloc_budget);
             const auto chunk_element_slots = static_cast<std::size_t>(chunk_element_budget);
 
             if (input.offsets_a.getInfo<CL_MEM_SIZE>() < offset_bytes) {
+                LOG_MSG(Status::InvalidArgument,
+                        "determine_block_starts: offsets_a buffer too small (" << input.offsets_a.getInfo<CL_MEM_SIZE>()
+                                                                               << " < " << offset_bytes << ")");
                 return Status::InvalidArgument;
             }
 
@@ -119,6 +133,8 @@ namespace spla {
             }
             if (state.block_starts.get() == nullptr ||
                 state.block_starts.getInfo<CL_MEM_SIZE>() < block_bytes) {
+                LOG_MSG(Status::InvalidArgument,
+                        "determine_block_starts: block_starts buffer missing or smaller than " << block_bytes);
                 return Status::InvalidArgument;
             }
 
@@ -138,6 +154,10 @@ namespace spla {
                 !buffer_ok(state.shared_rows_handled, state.last_shared_rows, sizeof(uint)) ||
                 !buffer_ok(state.restart_completion, state.last_shared_rows, sizeof(uint)) ||
                 !buffer_ok(state.chunk_element_info, chunk_element_slots, sizeof(uint))) {
+                LOG_MSG(Status::InvalidArgument,
+                        "determine_block_starts: state buffer check failed a_rows=" << input.a_rows
+                                                                                    << " block_slots=" << block_slots
+                                                                                    << " last_shared_rows=" << state.last_shared_rows);
                 return Status::InvalidArgument;
             }
 

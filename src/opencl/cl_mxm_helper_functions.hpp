@@ -20,13 +20,16 @@ namespace spla {
 
         static inline Status validate_mxm_helper_functions_config(const HelperFunctionsConfig& config) {
             if (config.value_type.get() == nullptr) {
+                LOG_MSG(Status::InvalidArgument, "validate_mxm_helper_functions_config: value_type is null");
                 return Status::InvalidArgument;
             }
             const std::string& cpp_type = config.value_type->get_cpp();
             if (cpp_type != "uint" && cpp_type != "int") {
+                LOG_MSG(Status::InvalidArgument, "validate_mxm_helper_functions_config: unsupported cpp_type=" << cpp_type);
                 return Status::InvalidArgument;
             }
             if (config.value_count == 0u || config.value_count > 8u) {
+                LOG_MSG(Status::InvalidArgument, "validate_mxm_helper_functions_config: invalid value_count=" << config.value_count);
                 return Status::InvalidArgument;
             }
             return Status::Ok;

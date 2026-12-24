@@ -182,20 +182,27 @@ namespace spla {
                 config.add_op->get_type_res().get() == nullptr ||
                 config.add_op->get_type_res()->get_cpp() != config.value_type->get_cpp() ||
                 config.additive_identity.empty()) {
+                LOG_MSG(Status::InvalidArgument, "validate_merge_simple_config: invalid type/op or empty identity");
                 return Status::InvalidArgument;
             }
             const auto value_size = static_cast<std::size_t>(config.value_type->get_size());
             if (value_size == 0u || value_size > sizeof(std::uint64_t)) {
+                LOG_MSG(Status::InvalidArgument, "validate_merge_simple_config: invalid value_size=" << value_size);
                 return Status::InvalidArgument;
             }
 
             SortAndCombineConfig sac_config;
             if (merge_simple_sort_config(config, sac_config) != Status::Ok) {
+                LOG_MSG(Status::InvalidArgument, "validate_merge_simple_config: merge_simple_sort_config failed");
                 return Status::InvalidArgument;
             }
 
             if (!is_power_of_two(config.threads) || config.threads < 2u || config.threads > limits.max_wgs ||
                 config.input_elements_per_thread == 0u || config.input_elements_per_thread > 4u) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_merge_simple_config: invalid threads=" << config.threads
+                                                                         << " max_wgs=" << limits.max_wgs
+                                                                         << " input_elements_per_thread=" << config.input_elements_per_thread);
                 return Status::InvalidArgument;
             }
 
@@ -203,18 +210,26 @@ namespace spla {
             const auto tile     = static_cast<std::size_t>(config.threads) * elements;
             if (tile == 0u || tile > 0x7fffu ||
                 tile > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+                LOG_MSG(Status::InvalidArgument, "validate_merge_simple_config: invalid tile=" << tile);
                 return Status::InvalidArgument;
             }
 
             if (config.key_bits != 32u && config.key_bits != 64u) {
+                LOG_MSG(Status::InvalidArgument, "validate_merge_simple_config: invalid key_bits=" << config.key_bits);
                 return Status::InvalidArgument;
             }
             const auto col_bits  = merge_simple_col_bits(config);
             const auto sort_bits = merge_simple_sort_bits(config);
             if (col_bits >= config.key_bits || sort_bits == 0u || sort_bits > config.key_bits || col_bits > sort_bits) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_merge_simple_config: invalid bits col=" << col_bits << " sort=" << sort_bits
+                                                                          << " key=" << config.key_bits);
                 return Status::InvalidArgument;
             }
             if (merge_simple_local_memory_bytes(config, limits) > limits.max_local_mem) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_merge_simple_config: local memory exceeds limit ("
+                                << merge_simple_local_memory_bytes(config, limits) << " > " << limits.max_local_mem << ")");
                 return Status::InvalidArgument;
             }
             return Status::Ok;
@@ -226,10 +241,16 @@ namespace spla {
             if (buffers.block_count == 0u || buffers.shared_row_count == 0u || buffers.row_slots == 0u ||
                 buffers.chunk_size == 0u ||
                 buffers.chunk_pointer_capacity == 0u || buffers.chunk_pointer_capacity > 0x7fffffffu) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_merge_simple_buffers: invalid scalar params block_count="
+                                << buffers.block_count << " shared_row_count=" << buffers.shared_row_count
+                                << " row_slots=" << buffers.row_slots << " chunk_size=" << buffers.chunk_size
+                                << " chunk_pointer_capacity=" << buffers.chunk_pointer_capacity);
                 return Status::InvalidArgument;
             }
             const auto handled_slots = static_cast<std::size_t>(buffers.block_count) + buffers.restart_offset;
             if (handled_slots == 0u || handled_slots > static_cast<std::size_t>(std::numeric_limits<uint>::max())) {
+                LOG_MSG(Status::InvalidArgument, "validate_merge_simple_buffers: invalid handled_slots=" << handled_slots);
                 return Status::InvalidArgument;
             }
 
@@ -238,6 +259,7 @@ namespace spla {
             };
             const auto scalar_bytes = sizeof(std::uint32_t);
             if (validate_chunk_segments(buffers.chunks, buffers.chunk_size, buffers.chunk_segments) != Status::Ok) {
+                LOG_MSG(Status::InvalidArgument, "validate_merge_simple_buffers: chunk segment validation failed");
                 return Status::InvalidArgument;
             }
             if (!has_bytes(buffers.block_offsets,
@@ -255,6 +277,9 @@ namespace spla {
                 !has_bytes(buffers.run_flag, scalar_bytes) ||
                 !has_bytes(buffers.shared_rows_handled, handled_slots * scalar_bytes) ||
                 !has_bytes(buffers.chunk_pointer_pos, scalar_bytes)) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_merge_simple_buffers: required buffer missing or undersized block_count="
+                                << buffers.block_count << " shared_row_count=" << buffers.shared_row_count);
                 return Status::InvalidArgument;
             }
             return Status::Ok;
@@ -288,9 +313,13 @@ namespace spla {
             const auto limits = current_merge_simple_limits();
             if (validate_merge_simple_config(config, limits) != Status::Ok ||
                 validate_merge_simple_buffers(config, buffers) != Status::Ok) {
+                LOG_MSG(Status::InvalidArgument, "merge_simple: config or buffer validation failed");
                 return Status::InvalidArgument;
             }
             if (buffers.block_count > std::numeric_limits<uint>::max() / config.threads) {
+                LOG_MSG(Status::InvalidArgument,
+                        "merge_simple: global work size overflow block_count=" << buffers.block_count
+                                                                              << " threads=" << config.threads);
                 return Status::InvalidArgument;
             }
 

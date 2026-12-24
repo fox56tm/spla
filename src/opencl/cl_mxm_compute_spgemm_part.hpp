@@ -201,6 +201,8 @@ namespace spla {
             const auto row_bits = csp_row_bits(config, mode, rows, csp_nnz_per_block(config));
             const auto col_bits = csp_col_bits(cols);
             if (row_bits + col_bits > key_bits) {
+                LOG_MSG(Status::InvalidArgument,
+                        "csp_sort_config: row_bits(" << row_bits << ") + col_bits(" << col_bits << ") > key_bits(" << key_bits << ")");
                 return Status::InvalidArgument;
             }
             result.key_bits            = key_bits;
@@ -304,6 +306,7 @@ namespace spla {
                 config.add_op->get_type_res().get() == nullptr || config.mul_op->get_type_res().get() == nullptr ||
                 config.add_op->get_type_arg_0().get() == nullptr || config.add_op->get_type_arg_1().get() == nullptr ||
                 config.mul_op->get_type_arg_0().get() == nullptr || config.mul_op->get_type_arg_1().get() == nullptr) {
+                LOG_MSG(Status::InvalidArgument, "validate_compute_spgemm_part_config: null type/op or empty identity");
                 return Status::InvalidArgument;
             }
             const auto left_bytes  = csp_type_bytes(config.left_type);
@@ -312,6 +315,10 @@ namespace spla {
             if (left_bytes == 0u || left_bytes > sizeof(std::uint64_t) || right_bytes == 0u ||
                 right_bytes > sizeof(std::uint64_t) || value_bytes == 0u ||
                 value_bytes > sizeof(std::uint64_t)) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_compute_spgemm_part_config: invalid type sizes left=" << left_bytes
+                                                                                        << " right=" << right_bytes
+                                                                                        << " value=" << value_bytes);
                 return Status::InvalidArgument;
             }
             const auto cpp_value = config.value_type->get_cpp();
@@ -321,6 +328,7 @@ namespace spla {
                 config.mul_op->get_type_res()->get_cpp() != cpp_value ||
                 config.mul_op->get_type_arg_0()->get_cpp() != config.left_type->get_cpp() ||
                 config.mul_op->get_type_arg_1()->get_cpp() != config.right_type->get_cpp()) {
+                LOG_MSG(Status::InvalidArgument, "validate_compute_spgemm_part_config: op type mismatch with value_type=" << cpp_value);
                 return Status::InvalidArgument;
             }
             if (!is_power_of_two(config.threads) || config.threads < limits.wave_size ||
@@ -328,25 +336,45 @@ namespace spla {
                 config.nnz_per_thread == 0u || config.input_elements_per_thread == 0u ||
                 config.retain_elements_per_thread == 0u || !is_power_of_two(config.merge_max_path_options) ||
                 config.blocks_per_mp == 0u || (config.index_bits != 32u && config.index_bits != 64u)) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_compute_spgemm_part_config: invalid launch/tile params threads="
+                                << config.threads << " wave=" << limits.wave_size << " max_wgs=" << limits.max_wgs
+                                << " nnz_per_thread=" << config.nnz_per_thread
+                                << " input_per_thread=" << config.input_elements_per_thread
+                                << " retain=" << config.retain_elements_per_thread
+                                << " path_opts=" << config.merge_max_path_options
+                                << " blocks_per_mp=" << config.blocks_per_mp
+                                << " index_bits=" << config.index_bits);
                 return Status::InvalidArgument;
             }
             if (config.sort_type_mode >= 0 && config.sort_type_mode > 2) {
+                LOG_MSG(Status::InvalidArgument, "validate_compute_spgemm_part_config: invalid sort_type_mode=" << config.sort_type_mode);
                 return Status::InvalidArgument;
             }
             SortAndCombineConfig sort_config;
             if (csp_combine_elements_per_thread(config) > 32u ||
                 csp_sort_config(config, rows, cols, sort_config) != Status::Ok) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_compute_spgemm_part_config: invalid sort/combine config combine_per_thread="
+                                << csp_combine_elements_per_thread(config) << " rows=" << rows << " cols=" << cols);
                 return Status::InvalidArgument;
             }
             const auto nnz_slots = static_cast<std::size_t>(csp_nnz_per_block(config));
             if (nnz_slots == 0u || nnz_slots > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+                LOG_MSG(Status::InvalidArgument, "validate_compute_spgemm_part_config: invalid nnz_slots=" << nnz_slots);
                 return Status::InvalidArgument;
             }
             if (csp_merge_elements_per_thread(config) == 0u || csp_cut_off(config, 0u) == 0u) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_compute_spgemm_part_config: zero merge_elements_per_thread or cut_off");
                 return Status::InvalidArgument;
             }
             if (rows != 0u && cols != 0u &&
                 compute_spgemm_part_local_memory_bytes(config, limits, rows, cols) > limits.max_local_mem) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_compute_spgemm_part_config: local memory exceeds limit ("
+                                << compute_spgemm_part_local_memory_bytes(config, limits, rows, cols)
+                                << " > " << limits.max_local_mem << ")");
                 return Status::InvalidArgument;
             }
             return Status::Ok;
@@ -363,6 +391,11 @@ namespace spla {
                 buffers.chunk_pointer_capacity == 0u || csp_cut_off(config, buffers.cut_off) == 0u ||
                 static_cast<std::size_t>(block_count) + 2u >
                         static_cast<std::size_t>(std::numeric_limits<uint>::max())) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_compute_spgemm_part_buffers: invalid scalar/dim params block_count="
+                                << block_count << " rows=" << buffers.rows << " cols=" << buffers.cols
+                                << " chunk_size=" << buffers.chunk_size
+                                << " chunk_pointer_capacity=" << buffers.chunk_pointer_capacity);
                 return Status::InvalidArgument;
             }
 
@@ -393,17 +426,26 @@ namespace spla {
                 !has_bytes(buffers.run_flags, scalar) || !has_bytes(buffers.completion_status, per_group) ||
                 !has_bytes(buffers.chunk_counter, per_group) ||
                 !has_bytes(buffers.chunk_pointer_position, scalar)) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_compute_spgemm_part_buffers: required buffer missing or undersized block_count="
+                                << block_count << " chunk_size=" << buffers.chunk_size);
                 return Status::InvalidArgument;
             }
             if (buffers.direct_indices_count != 0u &&
                 !has_bytes(buffers.direct_indices_base,
                            static_cast<std::size_t>(buffers.direct_indices_count) * index_bytes)) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_compute_spgemm_part_buffers: direct_indices_base missing or undersized count="
+                                << buffers.direct_indices_count);
                 return Status::InvalidArgument;
             }
             if (buffers.direct_values_count != 0u &&
                 !has_bytes(buffers.direct_values_base,
                            static_cast<std::size_t>(buffers.direct_values_count) *
                                    csp_type_bytes(config.right_type))) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_compute_spgemm_part_buffers: direct_values_base missing or undersized count="
+                                << buffers.direct_values_count);
                 return Status::InvalidArgument;
             }
             return Status::Ok;
@@ -468,10 +510,14 @@ namespace spla {
             const auto limits = current_compute_spgemm_part_limits();
             if (validate_compute_spgemm_part_config(config, limits, buffers.rows, buffers.cols) != Status::Ok ||
                 validate_compute_spgemm_part_buffers(config, buffers) != Status::Ok) {
+                LOG_MSG(Status::InvalidArgument, "compute_spgemm_part: config or buffer validation failed");
                 return Status::InvalidArgument;
             }
             const auto block_count = compute_spgemm_part_block_count(config, buffers.nnz_count);
             if (block_count > std::numeric_limits<uint>::max() / config.threads) {
+                LOG_MSG(Status::InvalidArgument,
+                        "compute_spgemm_part: global work size overflow block_count=" << block_count
+                                                                                     << " threads=" << config.threads);
                 return Status::InvalidArgument;
             }
 

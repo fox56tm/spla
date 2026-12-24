@@ -218,6 +218,7 @@ namespace spla {
             if (config.left_type.get() == nullptr || config.right_type.get() == nullptr ||
                 config.value_type.get() == nullptr || config.add_op.get() == nullptr ||
                 config.multiply_op.get() == nullptr || config.additive_identity.empty()) {
+                LOG_MSG(Status::InvalidArgument, "validate_merge_generalized_config: null type/op or empty identity");
                 return Status::InvalidArgument;
             }
             const auto left_bytes  = mgg_type_bytes(config.left_type);
@@ -226,6 +227,10 @@ namespace spla {
             if (left_bytes == 0u || left_bytes > sizeof(std::uint64_t) || right_bytes == 0u ||
                 right_bytes > sizeof(std::uint64_t) || value_bytes == 0u ||
                 value_bytes > sizeof(std::uint64_t)) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_merge_generalized_config: invalid type sizes left=" << left_bytes
+                                                                                      << " right=" << right_bytes
+                                                                                      << " value=" << value_bytes);
                 return Status::InvalidArgument;
             }
             const std::string left_cpp(config.left_type->get_cpp());
@@ -237,6 +242,7 @@ namespace spla {
                 std::string(config.add_op->get_type_res()->get_cpp()) != value_cpp ||
                 std::string(config.add_op->get_type_arg_0()->get_cpp()) != value_cpp ||
                 std::string(config.add_op->get_type_arg_1()->get_cpp()) != value_cpp) {
+                LOG_MSG(Status::InvalidArgument, "validate_merge_generalized_config: add_op type mismatch");
                 return Status::InvalidArgument;
             }
             if (config.multiply_op->get_type_res().get() == nullptr ||
@@ -245,25 +251,36 @@ namespace spla {
                 std::string(config.multiply_op->get_type_res()->get_cpp()) != value_cpp ||
                 std::string(config.multiply_op->get_type_arg_0()->get_cpp()) != left_cpp ||
                 std::string(config.multiply_op->get_type_arg_1()->get_cpp()) != right_cpp) {
+                LOG_MSG(Status::InvalidArgument, "validate_merge_generalized_config: multiply_op type mismatch");
                 return Status::InvalidArgument;
             }
 
             SortAndCombineConfig sort_config;
             if (mgg_sort_config(config, sort_config) != Status::Ok) {
+                LOG_MSG(Status::InvalidArgument, "validate_merge_generalized_config: mgg_sort_config failed");
                 return Status::InvalidArgument;
             }
             if (!is_power_of_two(config.threads) || config.threads < 2u || config.threads > limits.max_wgs ||
                 config.input_elements_per_thread == 0u || config.input_elements_per_thread > 4u) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_merge_generalized_config: invalid threads=" << config.threads
+                                                                              << " max_wgs=" << limits.max_wgs
+                                                                              << " input_elements_per_thread=" << config.input_elements_per_thread);
                 return Status::InvalidArgument;
             }
             const auto elements = static_cast<std::size_t>(mgg_elements_per_thread(config));
             const auto tile     = static_cast<std::size_t>(config.threads) * elements;
             if (tile == 0u || tile > 0x7fffu || tile > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
                 tile < config.max_chunks) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_merge_generalized_config: invalid tile=" << tile << " max_chunks=" << config.max_chunks);
                 return Status::InvalidArgument;
             }
             if (config.max_chunks == 0u || config.max_chunks > 0xffffu || config.path_options == 0u ||
                 config.path_options > 0xffffu) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_merge_generalized_config: invalid max_chunks=" << config.max_chunks
+                                                                                 << " path_options=" << config.path_options);
                 return Status::InvalidArgument;
             }
             const auto samples = static_cast<std::size_t>(config.threads) *
@@ -271,9 +288,14 @@ namespace spla {
             if (samples == 0u || samples > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
                 mgg_wd_scan_sum_size(config) > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
                 mgg_wd_scan_max_size(config) > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+                LOG_MSG(Status::InvalidArgument, "validate_merge_generalized_config: invalid samples or scan size");
                 return Status::InvalidArgument;
             }
             if (merge_generalized_local_memory_bytes(config, limits, multi_segment) > limits.max_local_mem) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_merge_generalized_config: local memory exceeds limit ("
+                                << merge_generalized_local_memory_bytes(config, limits, multi_segment)
+                                << " > " << limits.max_local_mem << ")");
                 return Status::InvalidArgument;
             }
             return Status::Ok;
@@ -285,9 +307,17 @@ namespace spla {
                 buffers.chunk_pointer_capacity == 0u ||
                 buffers.chunk_pointer_capacity > 0x7fffffffu || buffers.direct_indices_count == 0u ||
                 buffers.direct_values_count == 0u) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_merge_generalized_buffers: invalid scalar params block_count="
+                                << buffers.block_count << " row_slots=" << buffers.row_slots
+                                << " chunk_size=" << buffers.chunk_size
+                                << " chunk_pointer_capacity=" << buffers.chunk_pointer_capacity);
                 return Status::InvalidArgument;
             }
             if (buffers.block_count > std::numeric_limits<uint>::max() / config.threads) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_merge_generalized_buffers: global work size overflow block_count="
+                                << buffers.block_count << " threads=" << config.threads);
                 return Status::InvalidArgument;
             }
             const std::size_t handled_slots = static_cast<std::size_t>(buffers.block_count) + buffers.restart_offset;
@@ -296,6 +326,11 @@ namespace spla {
                                            (static_cast<std::size_t>(config.max_chunks) + 4u);
             if (handled_slots == 0u || handled_slots > static_cast<std::size_t>(std::numeric_limits<uint>::max()) ||
                 buffers.restart_sample_offsets_count < sample_slots || buffers.restart_path_count < path_slots) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_merge_generalized_buffers: invalid slot counts handled_slots="
+                                << handled_slots << " sample_offsets_count=" << buffers.restart_sample_offsets_count
+                                << " sample_slots=" << sample_slots
+                                << " path_count=" << buffers.restart_path_count << " path_slots=" << path_slots);
                 return Status::InvalidArgument;
             }
 
@@ -307,6 +342,7 @@ namespace spla {
             const auto path_bytes   = sizeof(std::uint64_t);
             const auto right_bytes  = mgg_type_bytes(config.right_type);
             if (validate_chunk_segments(buffers.chunks, buffers.chunk_size, buffers.chunk_segments) != Status::Ok) {
+                LOG_MSG(Status::InvalidArgument, "validate_merge_generalized_buffers: chunk segment validation failed");
                 return Status::InvalidArgument;
             }
             if (!has_bytes(buffers.block_offsets,
@@ -331,6 +367,9 @@ namespace spla {
                 !has_bytes(buffers.restart_chunk_elements_consumed_and_path,
                            static_cast<std::size_t>(buffers.restart_path_count) * scalar_bytes) ||
                 !has_bytes(buffers.chunk_pointer_pos, scalar_bytes)) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_merge_generalized_buffers: required buffer missing or undersized block_count="
+                                << buffers.block_count << " sample_slots=" << sample_slots);
                 return Status::InvalidArgument;
             }
             return Status::Ok;
@@ -376,6 +415,7 @@ namespace spla {
             const bool multi_segment = buffers.chunk_segments.size() > 1u;
             if (validate_merge_generalized_config(config, limits, multi_segment) != Status::Ok ||
                 validate_merge_generalized_buffers(config, buffers) != Status::Ok) {
+                LOG_MSG(Status::InvalidArgument, "merge_generalized: config or buffer validation failed");
                 return Status::InvalidArgument;
             }
 

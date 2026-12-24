@@ -69,6 +69,7 @@ namespace spla {
 
             auto t = ctx.task.template cast_safe<ScheduleTask_mxm>();
             if (!t) {
+                LOG_MSG(Status::InvalidArgument, "mxm: task is not ScheduleTask_mxm");
                 return Status::InvalidArgument;
             }
 
@@ -80,16 +81,22 @@ namespace spla {
             auto init        = t->init.template cast_safe<TScalar<T>>();
 
             if (!R || !A || !B || !op_multiply || !op_add || !init) {
+                LOG_MSG(Status::InvalidArgument, "mxm: null or mismatched typed matrix/op/scalar argument");
                 return Status::InvalidArgument;
             }
 
             const auto additive_identity = cl_mxm_identity_literal(init->get_value());
             if (additive_identity.empty()) {
+                LOG_MSG(Status::InvalidArgument, "mxm: unsupported additive identity literal");
                 return Status::InvalidArgument;
             }
 
             if (R->get_n_rows() != A->get_n_rows() || R->get_n_cols() != B->get_n_cols() ||
                 A->get_n_cols() != B->get_n_rows()) {
+                LOG_MSG(Status::InvalidArgument,
+                        "mxm: incompatible matrix dimensions R(" << R->get_n_rows() << "x" << R->get_n_cols()
+                                                                 << ") A(" << A->get_n_rows() << "x" << A->get_n_cols()
+                                                                 << ") B(" << B->get_n_rows() << "x" << B->get_n_cols() << ")");
                 return Status::InvalidArgument;
             }
 

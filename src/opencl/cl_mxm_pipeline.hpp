@@ -589,6 +589,8 @@ namespace spla {
                 return Status::NoAcceleration;
             }
             if (a_cols != b_rows || a_rows >= static_cast<uint>(std::numeric_limits<int>::max())) {
+                LOG_MSG(Status::InvalidArgument,
+                        "cl_mxm_execute: invalid dimensions a_rows=" << a_rows << " a_cols=" << a_cols << " b_rows=" << b_rows);
                 return Status::InvalidArgument;
             }
 

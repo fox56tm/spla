@@ -84,15 +84,23 @@ namespace spla {
 
         static inline Status validate_chunk_config(const ChunkConfig& config) {
             if (config.value_type.get() == nullptr) {
+                LOG_MSG(Status::InvalidArgument, "validate_chunk_config: value_type is null");
                 return Status::InvalidArgument;
             }
 
             const int value_size = config.value_type->get_size();
             if ((config.index_bits != 32u && config.index_bits != 64u) || value_size <= 0 || value_size > 8) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_chunk_config: invalid index_bits=" << config.index_bits
+                                                                     << " value_size=" << value_size);
                 return Status::InvalidArgument;
             }
 
-            return chunk_size_fits_uint(config, 0u) ? Status::Ok : Status::InvalidArgument;
+            if (!chunk_size_fits_uint(config, 0u)) {
+                LOG_MSG(Status::InvalidArgument, "validate_chunk_config: chunk header exceeds uint32");
+                return Status::InvalidArgument;
+            }
+            return Status::Ok;
         }
 
         static inline std::uint64_t spla_chunk_pack_pointer(const uint segment, const uint offset) {
@@ -135,6 +143,8 @@ namespace spla {
                 return buffer.get() != nullptr && buffer.getInfo<CL_MEM_SIZE>() >= bytes;
             };
             if (!has_bytes(chunks, chunk_size)) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_chunk_segments: chunks buffer missing or smaller than chunk_size=" << chunk_size);
                 return Status::InvalidArgument;
             }
             if (chunk_segments.size() > 1u) {
@@ -143,6 +153,8 @@ namespace spla {
                 }
                 for (const auto& seg : chunk_segments) {
                     if (!has_bytes(seg, chunk_size)) {
+                        LOG_MSG(Status::InvalidArgument,
+                                "validate_chunk_segments: segment buffer missing or smaller than chunk_size=" << chunk_size);
                         return Status::InvalidArgument;
                     }
                 }

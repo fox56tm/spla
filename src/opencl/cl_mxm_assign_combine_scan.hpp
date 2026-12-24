@@ -152,9 +152,12 @@ namespace spla {
                                                      uint                  depth          = 0u,
                                                      const cl::Buffer*     dummy_override = nullptr) {
                 if (n == 0u || allocator == nullptr) {
+                    LOG_MSG(Status::InvalidArgument,
+                            "assign_scan_inplace: invalid n=" << n << " allocator=" << (allocator != nullptr));
                     return Status::InvalidArgument;
                 }
                 if (n > static_cast<uint>(std::numeric_limits<int>::max())) {
+                    LOG_MSG(Status::InvalidArgument, "assign_scan_inplace: n exceeds INT_MAX: " << n);
                     return Status::InvalidArgument;
                 }
 
@@ -173,10 +176,13 @@ namespace spla {
                     return Status::CompilationError;
                 }
                 if (!assign_scan_buffer_ok(values, n, value_bytes)) {
-
+                    LOG_MSG(Status::InvalidArgument,
+                            "assign_scan_inplace: values buffer missing or undersized for n=" << n
+                                                                                              << " value_bytes=" << value_bytes);
                     return Status::InvalidArgument;
                 }
                 if (depth > 32u) {
+                    LOG_MSG(Status::InvalidArgument, "assign_scan_inplace: recursion depth > 32: " << depth);
                     return Status::InvalidArgument;
                 }
 
@@ -276,6 +282,8 @@ namespace spla {
                     return Status::Ok;
                 }
                 if (n > static_cast<uint>(std::numeric_limits<int>::max()) || allocator == nullptr) {
+                    LOG_MSG(Status::InvalidArgument,
+                            "assign_scan_run: invalid n=" << n << " allocator=" << (allocator != nullptr));
                     return Status::InvalidArgument;
                 }
 
@@ -317,7 +325,10 @@ namespace spla {
                                                                 sizeof(uint)) ||
                                          !assign_scan_buffer_ok(counters, 4u, sizeof(uint)))) ||
                     (store_kind == 3 && !assign_scan_buffer_ok(output, n, value_bytes))) {
-
+                    LOG_MSG(Status::InvalidArgument,
+                            "assign_scan_run: buffer check failed n=" << n
+                                                                      << " load_kind=" << load_kind
+                                                                      << " store_kind=" << store_kind);
                     return Status::InvalidArgument;
                 }
 

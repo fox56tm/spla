@@ -88,19 +88,27 @@ namespace spla {
                 return Status::NoAcceleration;
             }
             if (config.value_type.get() == nullptr || config.direct_value_type.get() == nullptr) {
+                LOG_MSG(Status::InvalidArgument, "validate_chunks_to_csr_config: null value_type or direct_value_type");
                 return Status::InvalidArgument;
             }
             const auto value_size        = static_cast<std::size_t>(config.value_type->get_size());
             const auto direct_value_size = static_cast<std::size_t>(config.direct_value_type->get_size());
             if (value_size == 0u || value_size > sizeof(std::uint64_t) ||
                 direct_value_size == 0u || direct_value_size > sizeof(std::uint64_t)) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_chunks_to_csr_config: invalid value_size=" << value_size
+                                                                             << " direct_value_size=" << direct_value_size);
                 return Status::InvalidArgument;
             }
             if (config.index_bits != 32u && config.index_bits != 64u) {
+                LOG_MSG(Status::InvalidArgument, "validate_chunks_to_csr_config: invalid index_bits=" << config.index_bits);
                 return Status::InvalidArgument;
             }
             const uint max_threads = std::min(256u, limits.max_wgs);
             if (!is_power_of_two(config.threads) || config.threads == 0u || config.threads > max_threads) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_chunks_to_csr_config: invalid threads=" << config.threads
+                                                                          << " max_threads=" << max_threads);
                 return Status::InvalidArgument;
             }
             return Status::Ok;
@@ -109,16 +117,22 @@ namespace spla {
         static inline Status validate_chunks_to_csr_buffers(const ChunksToCsrConfig&  config,
                                                             const ChunksToCsrBuffers& buffers) {
             if (config.value_type.get() == nullptr || config.direct_value_type.get() == nullptr) {
+                LOG_MSG(Status::InvalidArgument, "validate_chunks_to_csr_buffers: null value_type or direct_value_type");
                 return Status::InvalidArgument;
             }
             if (buffers.chunk_pointer_capacity == 0u ||
                 buffers.row_slots >= std::numeric_limits<uint>::max()) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_chunks_to_csr_buffers: invalid chunk_pointer_capacity=" << buffers.chunk_pointer_capacity
+                                                                                          << " row_slots=" << buffers.row_slots);
                 return Status::InvalidArgument;
             }
             ChunkConfig chunk_config;
             chunk_config.value_type = config.value_type;
             chunk_config.index_bits = config.index_bits;
             if (buffers.chunk_size < make_chunk_layout(chunk_config).header_bytes) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_chunks_to_csr_buffers: chunk_size=" << buffers.chunk_size << " smaller than header");
                 return Status::InvalidArgument;
             }
             const auto value_bytes        = static_cast<std::size_t>(config.value_type->get_size());
@@ -132,14 +146,20 @@ namespace spla {
 
             if (buffers.chunk_segments.empty()) {
                 if (!has_bytes(buffers.chunks, buffers.chunk_size)) {
+                    LOG_MSG(Status::InvalidArgument,
+                            "validate_chunks_to_csr_buffers: chunks buffer missing or smaller than chunk_size=" << buffers.chunk_size);
                     return Status::InvalidArgument;
                 }
             } else {
                 if (buffers.chunk_segments.size() > std::numeric_limits<uint>::max()) {
+                    LOG_MSG(Status::InvalidArgument,
+                            "validate_chunks_to_csr_buffers: chunk_segments count exceeds uint32: " << buffers.chunk_segments.size());
                     return Status::InvalidArgument;
                 }
                 for (const auto& seg_buf : buffers.chunk_segments) {
                     if (!has_bytes(seg_buf, buffers.chunk_size)) {
+                        LOG_MSG(Status::InvalidArgument,
+                                "validate_chunks_to_csr_buffers: segment buffer missing or smaller than chunk_size=" << buffers.chunk_size);
                         return Status::InvalidArgument;
                     }
                 }
@@ -158,6 +178,9 @@ namespace spla {
                            static_cast<std::size_t>(buffers.direct_indices_count) * index_bytes) ||
                 !has_bytes(buffers.direct_values_base,
                            static_cast<std::size_t>(buffers.direct_values_count) * direct_value_bytes)) {
+                LOG_MSG(Status::InvalidArgument,
+                        "validate_chunks_to_csr_buffers: required buffer missing or undersized output_count="
+                                << buffers.output_count << " row_slots=" << buffers.row_slots);
                 return Status::InvalidArgument;
             }
             return Status::Ok;
@@ -194,11 +217,13 @@ namespace spla {
                 return status;
             }
             if (validate_chunks_to_csr_buffers(config, buffers) != Status::Ok) {
+                LOG_MSG(Status::InvalidArgument, "chunks_to_csr: buffer validation failed");
                 return Status::InvalidArgument;
             }
 
             const auto global64 = static_cast<std::uint64_t>(chunks_to_csr_global_work_items(config, limits));
             if (global64 == 0u || global64 > std::numeric_limits<uint>::max()) {
+                LOG_MSG(Status::InvalidArgument, "chunks_to_csr: invalid global work items=" << global64);
                 return Status::InvalidArgument;
             }
             const auto global = static_cast<uint>(global64);

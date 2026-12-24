@@ -23,11 +23,18 @@ namespace spla {
                 return Status::NoAcceleration;
             }
             if (tmp_alloc == nullptr || inout.get() == nullptr || c_rows >= max_items) {
+                LOG_MSG(Status::InvalidArgument,
+                        "compute_row_offsets: invalid args tmp_alloc=" << (tmp_alloc != nullptr)
+                                                                       << " inout=" << (inout.get() != nullptr)
+                                                                       << " c_rows=" << c_rows);
                 return Status::InvalidArgument;
             }
 
             const std::size_t required_bytes = (static_cast<std::size_t>(c_rows) + 1u) * sizeof(uint);
             if (inout.getInfo<CL_MEM_SIZE>() < required_bytes) {
+                LOG_MSG(Status::InvalidArgument,
+                        "compute_row_offsets: inout buffer too small (" << inout.getInfo<CL_MEM_SIZE>()
+                                                                        << " < " << required_bytes << ")");
                 return Status::InvalidArgument;
             }
 

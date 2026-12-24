@@ -2,6 +2,7 @@
 #define SPLA_CL_MXM_CHUNK_ESTIMATE_HPP
 
 #include <core/common.hpp>
+#include <core/logger.hpp>
 
 #include <spla/config.hpp>
 
@@ -69,6 +70,14 @@ namespace spla {
             if (input.a_cols != input.b_rows || input.device_global_mem_bytes == 0 ||
                 input.value_bytes == 0 || input.index_bytes == 0 ||
                 traits.threads == 0 || traits.retain_elements_per_thread == 0) {
+                LOG_MSG(Status::InvalidArgument,
+                        "estimate_chunk_pool: invalid input/traits a_cols="
+                                << input.a_cols << " b_rows=" << input.b_rows
+                                << " global_mem=" << input.device_global_mem_bytes
+                                << " value_bytes=" << input.value_bytes
+                                << " index_bytes=" << input.index_bytes
+                                << " threads=" << traits.threads
+                                << " retain=" << traits.retain_elements_per_thread);
                 return Status::InvalidArgument;
             }
 

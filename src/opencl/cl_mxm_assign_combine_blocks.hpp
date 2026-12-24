@@ -53,6 +53,11 @@ namespace spla {
             const uint max_items = static_cast<uint>(std::numeric_limits<int>::max());
             if (tmp_alloc == nullptr || active_rows >= max_items || config.merge_max_chunks == 0u ||
                 config.merge_max_elements == 0u || config.simple_merge_block_size == 0u) {
+                LOG_MSG(Status::InvalidArgument,
+                        "assign_combine_blocks: invalid config/args active_rows=" << active_rows
+                                                                                  << " merge_max_chunks=" << config.merge_max_chunks
+                                                                                  << " merge_max_elements=" << config.merge_max_elements
+                                                                                  << " simple_merge_block_size=" << config.simple_merge_block_size);
                 return Status::InvalidArgument;
             }
 
@@ -70,6 +75,10 @@ namespace spla {
                 !detail::assign_scan_buffer_ok(range_out, active_rows, 2u * sizeof(uint)) ||
                 temp_mem_size < range_bytes || rows_bytes == 0u || offsets_bytes == 0u ||
                 counters_bytes == 0u || range_bytes == 0u) {
+                LOG_MSG(Status::InvalidArgument,
+                        "assign_combine_blocks: invalid or undersized buffers active_rows=" << active_rows
+                                                                                           << " temp_mem_size=" << temp_mem_size
+                                                                                           << " range_bytes=" << range_bytes);
                 return Status::InvalidArgument;
             }
 
@@ -145,6 +154,11 @@ namespace spla {
             const std::size_t marker_offset = static_cast<std::size_t>(3u) * active_rows * sizeof(uint);
             if (comb_shared_rows > active_rows ||
                 per_block_offsets.getInfo<CL_MEM_SIZE>() < marker_offset + marker_bytes) {
+                LOG_MSG(Status::InvalidArgument,
+                        "assign_combine_blocks: invalid comb_shared_rows=" << comb_shared_rows
+                                                                           << " active_rows=" << active_rows
+                                                                           << " per_block_offsets_size=" << per_block_offsets.getInfo<CL_MEM_SIZE>()
+                                                                           << " required=" << (marker_offset + marker_bytes));
                 return Status::InvalidArgument;
             }
 
