@@ -162,19 +162,22 @@ namespace spla {
                 return Status::InvalidArgument;
             }
 
-            cl_buffer_region marker_region{marker_offset, marker_bytes};
-            cl::Buffer       marker_out = per_block_offsets.createSubBuffer(CL_MEM_READ_WRITE,
-                                                                            CL_BUFFER_CREATE_TYPE_REGION,
-                                                                            &marker_region);
-            Status           status     = scan_block_range_pairs(queue,
-                                                                 comb_shared_rows,
-                                                                 per_block_offsets,
-                                                                 max_per_row_elements,
-                                                                 chunk_counter,
-                                                                 range_out,
-                                                                 scan_config,
-                                                                 tmp_alloc,
-                                                                 &dummy);
+            cl::Buffer marker_out = tmp_alloc->alloc(marker_bytes);
+            if (marker_out.get() == nullptr) {
+                LOG_MSG(Status::Error, "assign_combine_blocks: failed to allocate marker_out bytes=" << marker_bytes);
+                return Status::Error;
+            }
+            const uint zero_pattern = 0u;
+            queue.enqueueFillBuffer(marker_out, zero_pattern, 0u, marker_bytes);
+            Status status = scan_block_range_pairs(queue,
+                                                   comb_shared_rows,
+                                                   per_block_offsets,
+                                                   max_per_row_elements,
+                                                   chunk_counter,
+                                                   range_out,
+                                                   scan_config,
+                                                   tmp_alloc,
+                                                   &dummy);
             if (status == Status::Ok) {
                 status = scan_block_marker_pairs(queue,
                                                  comb_shared_rows,
@@ -187,6 +190,10 @@ namespace spla {
                                                  tmp_alloc,
                                                  &dummy);
             }
+            if (status == Status::Ok) {
+                queue.enqueueCopyBuffer(marker_out, per_block_offsets, 0u, marker_offset, marker_bytes);
+            }
+            tmp_alloc->free(marker_out);
             if (status != Status::Ok) {
                 return status;
             }

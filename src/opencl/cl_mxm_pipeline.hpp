@@ -210,6 +210,21 @@ namespace spla {
                 queue.enqueueCopyBuffer(buffer, destination, 0u, 0u, bytes);
             }
 
+            template<typename T, std::size_t N>
+            std::vector<T> read_slots(cl::CommandQueue& queue, const std::array<cl::Buffer, N>& slots) {
+                std::vector<T> result(N);
+                if (N == 0u) {
+                    return result;
+                }
+                const auto total_bytes = N * sizeof(T);
+                reserve(total_bytes);
+                for (std::size_t i = 0u; i < N; ++i) {
+                    queue.enqueueCopyBuffer(slots[i], buffer, 0u, i * sizeof(T), sizeof(T));
+                }
+                queue.enqueueReadBuffer(buffer, CL_TRUE, 0u, total_bytes, result.data());
+                return result;
+            }
+
             const cl::Buffer& handle() const {
                 return buffer;
             }
@@ -373,50 +388,7 @@ namespace spla {
             storage.values = values;
         }
 
-        static inline cl::Buffer cl_mxm_sub_buffer(cl::Buffer  parent,
-                                                   std::size_t offset,
-                                                   std::size_t bytes) {
-            if (bytes == 0u) {
-                return cl::Buffer();
-            }
-            const auto* acc        = get_acc_cl();
-            const uint  addr_align = acc != nullptr ? acc->get_addr_align() : 0u;
-            if (parent.get() == nullptr) {
-                LOG_MSG(Status::InvalidArgument,
-                        "cl_mxm_sub_buffer: parent buffer is null (offset=" << offset << ", bytes=" << bytes
-                                                                            << ", addr_align=" << addr_align << ")");
-                return cl::Buffer();
-            }
-            const std::size_t parent_size = parent.getInfo<CL_MEM_SIZE>();
-            cl_buffer_region  region{offset, bytes};
-            cl_int            err = CL_SUCCESS;
-#ifdef CL_HPP_ENABLE_EXCEPTIONS
-            try {
-#endif
-                cl::Buffer sub = parent.createSubBuffer(CL_MEM_READ_WRITE, CL_BUFFER_CREATE_TYPE_REGION, &region, &err);
-                if (err != CL_SUCCESS || sub.get() == nullptr || sub.getInfo<CL_MEM_SIZE>() < bytes) {
-                    const std::size_t sub_size = sub.get() != nullptr ? sub.getInfo<CL_MEM_SIZE>() : 0u;
-                    LOG_MSG(Status::Error,
-                            "cl_mxm_sub_buffer: invalid sub-buffer err=" << err << " offset=" << offset
-                                                                         << " bytes=" << bytes << " actual=" << sub_size
-                                                                         << " parent_size=" << parent_size
-                                                                         << " addr_align=" << addr_align);
-                }
-                return sub;
-#ifdef CL_HPP_ENABLE_EXCEPTIONS
-            } catch (const cl::Error& e) {
-                LOG_MSG(Status::Error,
-                        "cl_mxm_sub_buffer: createSubBuffer threw err=" << e.err() << " (" << e.what() << ")"
-                                                                        << " offset=" << offset << " bytes=" << bytes
-                                                                        << " parent_size=" << parent_size
-                                                                        << " addr_align=" << addr_align);
-                throw;
-            }
-#endif
-        }
-
         struct ClMxmStatus {
-            cl::Buffer storage;
             cl::Buffer flags;
             cl::Buffer chunk_alloc;
             cl::Buffer chunk_worst_case;
@@ -458,7 +430,17 @@ namespace spla {
             }
 
             std::vector<uint> snapshot(cl::CommandQueue& queue, ClMxmStaging& staging) const {
-                return staging.read<uint>(queue, storage, total_slots());
+                return staging.read_slots<uint>(
+                        queue,
+                        std::array<cl::Buffer, 7u>{
+                                flags,
+                                chunk_alloc,
+                                chunk_worst_case,
+                                pointer_alloc,
+                                pointer_position,
+                                shared_rows_alloc,
+                                output_count,
+                        });
             }
 
             void reset_flags(cl::CommandQueue& queue) const {
@@ -468,20 +450,25 @@ namespace spla {
         };
 
         static inline ClMxmStatus cl_mxm_alloc_status(CLAlloc& allocator, cl::CommandQueue& queue) {
+            auto alloc_slot = [&](const char* name) {
+                cl::Buffer slot = allocator.alloc(sizeof(uint));
+                if (slot.get() == nullptr) {
+                    LOG_MSG(Status::Error, "cl_mxm_alloc_status: failed to allocate '" << name << "'");
+                    return slot;
+                }
+                const uint zero = 0u;
+                queue.enqueueFillBuffer(slot, zero, 0u, sizeof(uint));
+                return slot;
+            };
+
             ClMxmStatus status_layout;
-            status_layout.storage     = cl_mxm_buffer<uint>(allocator, queue, status_layout.total_slots(), 0u);
-            status_layout.flags       = cl_mxm_sub_buffer(status_layout.storage, status_layout.flag_slot() * sizeof(uint), sizeof(uint));
-            status_layout.chunk_alloc = cl_mxm_sub_buffer(status_layout.storage, status_layout.chunk_alloc_slot() * sizeof(uint), sizeof(uint));
-            status_layout.chunk_worst_case =
-                    cl_mxm_sub_buffer(status_layout.storage, status_layout.chunk_worst_case_slot() * sizeof(uint), sizeof(uint));
-            status_layout.pointer_alloc =
-                    cl_mxm_sub_buffer(status_layout.storage, status_layout.pointer_alloc_slot() * sizeof(uint), sizeof(uint));
-            status_layout.pointer_position =
-                    cl_mxm_sub_buffer(status_layout.storage, status_layout.pointer_position_slot() * sizeof(uint), sizeof(uint));
-            status_layout.shared_rows_alloc =
-                    cl_mxm_sub_buffer(status_layout.storage, status_layout.shared_rows_alloc_slot() * sizeof(uint), sizeof(uint));
-            status_layout.output_count =
-                    cl_mxm_sub_buffer(status_layout.storage, status_layout.output_count_slot() * sizeof(uint), sizeof(uint));
+            status_layout.flags             = alloc_slot("flags");
+            status_layout.chunk_alloc       = alloc_slot("chunk_alloc");
+            status_layout.chunk_worst_case  = alloc_slot("chunk_worst_case");
+            status_layout.pointer_alloc     = alloc_slot("pointer_alloc");
+            status_layout.pointer_position  = alloc_slot("pointer_position");
+            status_layout.shared_rows_alloc = alloc_slot("shared_rows_alloc");
+            status_layout.output_count      = alloc_slot("output_count");
             return status_layout;
         }
 
@@ -584,9 +571,8 @@ namespace spla {
                 return Status::Ok;
             }
             queue.enqueueCopyBuffer(source, target, 0u, 0u, static_cast<std::size_t>(rows) * sizeof(uint));
-            auto       tail    = cl_mxm_sub_buffer(target, static_cast<std::size_t>(rows) * sizeof(uint), sizeof(uint));
             const uint pattern = 0u;
-            queue.enqueueFillBuffer(tail, pattern, 0u, sizeof(uint));
+            queue.enqueueFillBuffer(target, pattern, static_cast<std::size_t>(rows) * sizeof(uint), sizeof(uint));
             return Status::Ok;
         }
 
@@ -855,18 +841,28 @@ namespace spla {
                 auto restart_samples      = cl_mxm_uninit_buffer<uint>(allocator, sample_slots);
                 auto restart_paths        = cl_mxm_buffer<uint>(allocator, queue, path_slots, 0u);
 
-                auto simple_block_offsets    = cl_mxm_sub_buffer(per_block_offsets,
-                                                                 static_cast<std::size_t>(num_shared_rows) * 3u * sizeof(uint),
-                                                                 (static_cast<std::size_t>(merge_offsets.shared_rows_simple) + 1u) * sizeof(uint));
-                auto simple_shared_rows      = cl_mxm_sub_buffer(per_block_offsets,
-                                                                 0u,
-                                                                 static_cast<std::size_t>(merge_offsets.shared_rows_simple_rows) * sizeof(uint));
-                auto max_shared_rows         = cl_mxm_sub_buffer(per_block_offsets,
-                                                                 static_cast<std::size_t>(num_shared_rows) * sizeof(uint),
-                                                                 static_cast<std::size_t>(merge_offsets.shared_rows_max_chunks) * sizeof(uint));
-                auto generalized_shared_rows = cl_mxm_sub_buffer(per_block_offsets,
-                                                                 static_cast<std::size_t>(num_shared_rows) * 2u * sizeof(uint),
-                                                                 static_cast<std::size_t>(merge_offsets.shared_rows_generalized) * sizeof(uint));
+                auto slice_uints = [&](std::size_t src_offset_bytes, std::size_t count) -> cl::Buffer {
+                    if (count == 0u) {
+                        return cl::Buffer();
+                    }
+                    auto dst = cl_mxm_uninit_buffer<uint>(allocator, count);
+                    queue.enqueueCopyBuffer(per_block_offsets, dst, src_offset_bytes, 0u, count * sizeof(uint));
+                    return dst;
+                };
+                auto simple_block_offsets = slice_uints(
+                        static_cast<std::size_t>(num_shared_rows) * 3u * sizeof(uint),
+                        merge_offsets.shared_rows_simple != 0u
+                                ? static_cast<std::size_t>(merge_offsets.shared_rows_simple) + 1u
+                                : 0u);
+                auto simple_shared_rows = slice_uints(
+                        0u,
+                        static_cast<std::size_t>(merge_offsets.shared_rows_simple_rows));
+                auto max_shared_rows = slice_uints(
+                        static_cast<std::size_t>(num_shared_rows) * sizeof(uint),
+                        static_cast<std::size_t>(merge_offsets.shared_rows_max_chunks));
+                auto generalized_shared_rows = slice_uints(
+                        static_cast<std::size_t>(num_shared_rows) * 2u * sizeof(uint),
+                        static_cast<std::size_t>(merge_offsets.shared_rows_generalized));
 
                 status_layout.reset_flags(queue);
                 ClMxmMergeQueues merge_queues(queue);
