@@ -379,8 +379,40 @@ namespace spla {
             if (bytes == 0u) {
                 return cl::Buffer();
             }
-            cl_buffer_region region{offset, bytes};
-            return parent.createSubBuffer(CL_MEM_READ_WRITE, CL_BUFFER_CREATE_TYPE_REGION, &region);
+            const auto* acc        = get_acc_cl();
+            const uint  addr_align = acc != nullptr ? acc->get_addr_align() : 0u;
+            if (parent.get() == nullptr) {
+                LOG_MSG(Status::InvalidArgument,
+                        "cl_mxm_sub_buffer: parent buffer is null (offset=" << offset << ", bytes=" << bytes
+                                                                            << ", addr_align=" << addr_align << ")");
+                return cl::Buffer();
+            }
+            const std::size_t parent_size = parent.getInfo<CL_MEM_SIZE>();
+            cl_buffer_region  region{offset, bytes};
+            cl_int            err = CL_SUCCESS;
+#ifdef CL_HPP_ENABLE_EXCEPTIONS
+            try {
+#endif
+                cl::Buffer sub = parent.createSubBuffer(CL_MEM_READ_WRITE, CL_BUFFER_CREATE_TYPE_REGION, &region, &err);
+                if (err != CL_SUCCESS || sub.get() == nullptr || sub.getInfo<CL_MEM_SIZE>() < bytes) {
+                    const std::size_t sub_size = sub.get() != nullptr ? sub.getInfo<CL_MEM_SIZE>() : 0u;
+                    LOG_MSG(Status::Error,
+                            "cl_mxm_sub_buffer: invalid sub-buffer err=" << err << " offset=" << offset
+                                                                         << " bytes=" << bytes << " actual=" << sub_size
+                                                                         << " parent_size=" << parent_size
+                                                                         << " addr_align=" << addr_align);
+                }
+                return sub;
+#ifdef CL_HPP_ENABLE_EXCEPTIONS
+            } catch (const cl::Error& e) {
+                LOG_MSG(Status::Error,
+                        "cl_mxm_sub_buffer: createSubBuffer threw err=" << e.err() << " (" << e.what() << ")"
+                                                                        << " offset=" << offset << " bytes=" << bytes
+                                                                        << " parent_size=" << parent_size
+                                                                        << " addr_align=" << addr_align);
+                throw;
+            }
+#endif
         }
 
         struct ClMxmStatus {

@@ -400,16 +400,27 @@ namespace spla {
             }
 
             auto check_buf = [](const char* name, const cl::Buffer& buffer, std::size_t bytes) {
+                const auto* acc        = get_acc_cl();
+                const uint  addr_align = acc != nullptr ? acc->get_addr_align() : 0u;
                 if (buffer.get() == nullptr) {
                     LOG_MSG(Status::InvalidArgument,
-                            "validate_compute_spgemm_part_buffers: buffer '" << name << "' is null (required=" << bytes << ")");
+                            "validate_compute_spgemm_part_buffers: buffer '" << name << "' is null (required=" << bytes
+                                                                             << ", addr_align=" << addr_align << ")");
                     return false;
                 }
                 const auto actual = buffer.getInfo<CL_MEM_SIZE>();
                 if (actual < bytes) {
+                    cl_mem      parent_mem = nullptr;
+                    std::size_t sub_offset = 0u;
+                    const bool  is_sub =
+                            (::clGetMemObjectInfo(buffer(), CL_MEM_ASSOCIATED_MEMOBJECT, sizeof(parent_mem), &parent_mem, nullptr) == CL_SUCCESS) &&
+                            parent_mem != nullptr &&
+                            (::clGetMemObjectInfo(buffer(), CL_MEM_OFFSET, sizeof(sub_offset), &sub_offset, nullptr) == CL_SUCCESS);
                     LOG_MSG(Status::InvalidArgument,
                             "validate_compute_spgemm_part_buffers: buffer '" << name << "' undersized (" << actual
-                                                                             << " < " << bytes << ")");
+                                                                             << " < " << bytes << ", is_sub=" << (is_sub ? 1 : 0)
+                                                                             << ", offset=" << sub_offset
+                                                                             << ", addr_align=" << addr_align << ")");
                     return false;
                 }
                 return true;
