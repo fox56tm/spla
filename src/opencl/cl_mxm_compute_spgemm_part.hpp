@@ -399,53 +399,60 @@ namespace spla {
                 return Status::InvalidArgument;
             }
 
-            auto has_bytes = [](const cl::Buffer& buffer, std::size_t bytes) {
-                return buffer.get() != nullptr && buffer.getInfo<CL_MEM_SIZE>() >= bytes;
+            auto check_buf = [](const char* name, const cl::Buffer& buffer, std::size_t bytes) {
+                if (buffer.get() == nullptr) {
+                    LOG_MSG(Status::InvalidArgument,
+                            "validate_compute_spgemm_part_buffers: buffer '" << name << "' is null (required=" << bytes << ")");
+                    return false;
+                }
+                const auto actual = buffer.getInfo<CL_MEM_SIZE>();
+                if (actual < bytes) {
+                    LOG_MSG(Status::InvalidArgument,
+                            "validate_compute_spgemm_part_buffers: buffer '" << name << "' undersized (" << actual
+                                                                             << " < " << bytes << ")");
+                    return false;
+                }
+                return true;
             };
-            if (!has_bytes(buffers.values_a, static_cast<std::size_t>(buffers.nnz_count) *
-                                                     csp_type_bytes(config.left_type)) ||
-                !has_bytes(buffers.indices_a, static_cast<std::size_t>(buffers.nnz_count) * index_bytes) ||
-                !has_bytes(buffers.offsets_a, (static_cast<std::size_t>(buffers.rows) + 1u) * sizeof(uint)) ||
-                !has_bytes(buffers.values_b, static_cast<std::size_t>(buffers.nnz_b_count) *
-                                                     csp_type_bytes(config.right_type)) ||
-                !has_bytes(buffers.indices_b, static_cast<std::size_t>(buffers.nnz_b_count) * index_bytes) ||
-                !has_bytes(buffers.offsets_b, (static_cast<std::size_t>(buffers.cols) + 1u) * sizeof(uint)) ||
-                !has_bytes(buffers.starting_ids, (static_cast<std::size_t>(block_count) + 2u) * scalar) ||
-                !has_bytes(buffers.chunks, buffers.chunk_size) ||
-                !has_bytes(buffers.chunk_alloc, scalar) || !has_bytes(buffers.chunk_worst_case, scalar) ||
-                !has_bytes(buffers.chunks_pointers,
+            if (!check_buf("values_a", buffers.values_a,
+                           static_cast<std::size_t>(buffers.nnz_count) * csp_type_bytes(config.left_type)) ||
+                !check_buf("indices_a", buffers.indices_a, static_cast<std::size_t>(buffers.nnz_count) * index_bytes) ||
+                !check_buf("offsets_a", buffers.offsets_a, (static_cast<std::size_t>(buffers.rows) + 1u) * sizeof(uint)) ||
+                !check_buf("values_b", buffers.values_b,
+                           static_cast<std::size_t>(buffers.nnz_b_count) * csp_type_bytes(config.right_type)) ||
+                !check_buf("indices_b", buffers.indices_b, static_cast<std::size_t>(buffers.nnz_b_count) * index_bytes) ||
+                !check_buf("offsets_b", buffers.offsets_b, (static_cast<std::size_t>(buffers.cols) + 1u) * sizeof(uint)) ||
+                !check_buf("starting_ids", buffers.starting_ids, (static_cast<std::size_t>(block_count) + 2u) * scalar) ||
+                !check_buf("chunks", buffers.chunks, buffers.chunk_size) ||
+                !check_buf("chunk_alloc", buffers.chunk_alloc, scalar) ||
+                !check_buf("chunk_worst_case", buffers.chunk_worst_case, scalar) ||
+                !check_buf("chunks_pointers", buffers.chunks_pointers,
                            static_cast<std::size_t>(buffers.chunk_pointer_capacity) * sizeof(std::uint64_t)) ||
-                !has_bytes(buffers.chunk_pointer_alloc, scalar) ||
-                !has_bytes(buffers.output_row_count, static_cast<std::size_t>(buffers.row_slots) * scalar) ||
-                !has_bytes(buffers.output_row_list_heads,
+                !check_buf("chunk_pointer_alloc", buffers.chunk_pointer_alloc, scalar) ||
+                !check_buf("output_row_count", buffers.output_row_count,
+                           static_cast<std::size_t>(buffers.row_slots) * scalar) ||
+                !check_buf("output_row_list_heads", buffers.output_row_list_heads,
                            static_cast<std::size_t>(buffers.row_slots) * sizeof(std::uint64_t)) ||
-                !has_bytes(buffers.output_row_chunk_count, static_cast<std::size_t>(buffers.row_slots) * scalar) ||
-                !has_bytes(buffers.shared_rows_tracker,
+                !check_buf("output_row_chunk_count", buffers.output_row_chunk_count,
+                           static_cast<std::size_t>(buffers.row_slots) * scalar) ||
+                !check_buf("shared_rows_tracker", buffers.shared_rows_tracker,
                            static_cast<std::size_t>(buffers.shared_row_capacity) * scalar) ||
-                !has_bytes(buffers.shared_rows_alloc, scalar) ||
-                !has_bytes(buffers.run_flags, scalar) || !has_bytes(buffers.completion_status, per_group) ||
-                !has_bytes(buffers.chunk_counter, per_group) ||
-                !has_bytes(buffers.chunk_pointer_position, scalar)) {
-                LOG_MSG(Status::InvalidArgument,
-                        "validate_compute_spgemm_part_buffers: required buffer missing or undersized block_count="
-                                << block_count << " chunk_size=" << buffers.chunk_size);
+                !check_buf("shared_rows_alloc", buffers.shared_rows_alloc, scalar) ||
+                !check_buf("run_flags", buffers.run_flags, scalar) ||
+                !check_buf("completion_status", buffers.completion_status, per_group) ||
+                !check_buf("chunk_counter", buffers.chunk_counter, per_group) ||
+                !check_buf("chunk_pointer_position", buffers.chunk_pointer_position, scalar)) {
                 return Status::InvalidArgument;
             }
             if (buffers.direct_indices_count != 0u &&
-                !has_bytes(buffers.direct_indices_base,
+                !check_buf("direct_indices_base", buffers.direct_indices_base,
                            static_cast<std::size_t>(buffers.direct_indices_count) * index_bytes)) {
-                LOG_MSG(Status::InvalidArgument,
-                        "validate_compute_spgemm_part_buffers: direct_indices_base missing or undersized count="
-                                << buffers.direct_indices_count);
                 return Status::InvalidArgument;
             }
             if (buffers.direct_values_count != 0u &&
-                !has_bytes(buffers.direct_values_base,
+                !check_buf("direct_values_base", buffers.direct_values_base,
                            static_cast<std::size_t>(buffers.direct_values_count) *
                                    csp_type_bytes(config.right_type))) {
-                LOG_MSG(Status::InvalidArgument,
-                        "validate_compute_spgemm_part_buffers: direct_values_base missing or undersized count="
-                                << buffers.direct_values_count);
                 return Status::InvalidArgument;
             }
             return Status::Ok;
